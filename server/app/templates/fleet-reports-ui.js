@@ -8,6 +8,312 @@
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 
+  function initCvePatchHistory(ctx) {
+    const form = document.getElementById('reports-cve-history-form');
+    if (!form) return () => {};
+    const field = (name) => document.getElementById(`reports-cve-history-${name}`);
+    const htmlReport = field('html');
+    const pdfReport = field('pdf');
+    const actions = field('exports');
+    const matchingActions = field('matching-actions');
+    const selectedActions = field('selected-actions');
+    const selection = field('selection');
+    const selectPage = field('select-page');
+    const body = field('body');
+    const status = field('status');
+    const pages = field('pages');
+    const previous = field('prev');
+    const next = field('next');
+    const limit = 50;
+    const selected = new Set();
+    const blankFilters = { cve: '', host: '', distribution: '' };
+    let filters = blankFilters;
+    let offset = 0;
+    let total = 0;
+    let loading = false;
+    let requestId = 0;
+
+    const visibleCheckboxes = () => Array.from(body.querySelectorAll('[data-history-record]'));
+    const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const readFilters = () => ({
+      cve: field('query').value.trim().toUpperCase(),
+      host: field('host').value.trim(),
+      distribution: field('distribution').value.trim(),
+    });
+
+    function syncSelection() {
+      const visible = visibleCheckboxes();
+      const count = visible.filter(box => {
+        box.checked = selected.has(box.value);
+        return box.checked;
+      }).length;
+      selectPage.disabled = !visible.length;
+      selectPage.checked = count > 0 && count === visible.length;
+      selectPage.indeterminate = count > 0 && count < visible.length;
+      actions.hidden = loading || (!total && !selected.size);
+      matchingActions.hidden = selected.size > 0;
+      selectedActions.hidden = selected.size === 0;
+      selection.textContent = selected.size
+        ? `${selected.size} selected`
+        : `All ${total} matching records`;
+    }
+
+    async function load(query, start = 0) {
+      const id = ++requestId;
+      if (Object.keys(query).some(key => query[key] !== filters[key])) selected.clear();
+      filters = query;
+      offset = start;
+      total = 0;
+      loading = true;
+      pages.hidden = true;
+      body.innerHTML = '';
+      syncSelection();
+      if (filters.cve && !/^CVE-\d{4}-\d{4,}$/.test(filters.cve)) {
+        status.textContent = 'Enter a CVE ID such as CVE-2026-66046.';
+        loading = false;
+        return;
+      }
+      status.textContent = 'Loading patch history…';
+      try {
+        const params = new URLSearchParams({ ...filters, limit: String(limit), offset: String(offset) });
+        const response = await fetch(`/reports/cve-patch-history?${params}`, { credentials: 'include' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        if (id !== requestId) return;
+        const rows = data.items || [];
+        total = data.total;
+        const reportParams = new URLSearchParams({ ...filters, tz: timeZone() });
+        htmlReport.href = `/reports/cve-patch-history.html?${reportParams}`;
+        pdfReport.href = `/reports/cve-patch-history.pdf?${reportParams}`;
+        const results = {
+          applied: ['Packages upgraded', 'status-ok'],
+          no_change: ['No package changes', 'status-muted'],
+          failed: ['Failed', 'status-error'],
+          completed: ['Completed, change unverified', 'status-warn'],
+        };
+        body.innerHTML = rows.map((row) => {
+          const [label, style] = results[row.outcome] || results.completed;
+          const stamp = row.installed_at || row.finished_at;
+          const date = new Date(stamp);
+          const event = row.installed_at ? 'Installed' : 'Job finished';
+          const distro = [row.os_id, row.os_version].filter(Boolean).join(' ') ||
+            ({ apt: 'Debian family (APT)', rpm: 'RPM family' })[row.package_manager] || '—';
+          return `<tr>
+            <td><input type="checkbox" data-history-record value="${esc(row.record_id)}" aria-label="Select ${esc(row.cve)} on ${esc(row.hostname)}" /></td>
+            <td><time datetime="${esc(stamp)}" title="${esc(stamp)}">${esc(date.toLocaleString())}</time><div class="status-muted">${event}</div></td>
+            <td><code>${esc(row.cve)}</code></td>
+            <td><b>${esc(row.hostname)}</b>${row.ip_address ? `<div class="status-muted">${esc(row.ip_address)}</div>` : ''}${row.host_removed ? '<div class="status-muted">Removed from inventory</div>' : ''}</td>
+            <td>${esc(distro)}</td>
+            <td>${row.packages.map(pkg => `<code>${esc(pkg)}</code>`).join('<br>') || '—'}${row.before_version ? `<div class="status-muted">${esc(row.before_version)} → ${esc(row.after_version)}</div>` : ''}</td>
+            <td><span class="${style}">${esc(label)}</span></td>
+            <td>${row.source === 'portal' ? 'Portal' : esc(row.source)}</td>
+            <td>${esc(row.initiated_by)}</td>
+            <td>${row.job_id ? `<button class="btn" type="button" data-cve-history-job="${esc(row.job_id)}">View job</button>` : '—'}</td>
+          </tr>`;
+        }).join('');
+        status.textContent = rows.length
+          ? `${offset + 1}–${offset + rows.length} of ${total} records`
+          : 'No matching CVE patch history found.';
+        previous.disabled = offset === 0;
+        next.disabled = offset + rows.length >= total;
+        pages.hidden = previous.disabled && next.disabled;
+        loading = false;
+        syncSelection();
+      } catch (e) {
+        if (id === requestId) {
+          loading = false;
+          status.textContent = 'Could not load CVE patch history.';
+        }
+      }
+    }
+
+    async function downloadSelection(button) {
+      const format = button.dataset.historyExport;
+      const snapshot = { ...filters, tz: timeZone(), format, record_ids: Array.from(selected) };
+      button.disabled = true;
+      try {
+        const response = await fetch('/reports/cve-patch-history/export', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': ctx.getCookie?.('fleet_csrf') || '' },
+          body: JSON.stringify(snapshot),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${snapshot.cve || 'cve'}-patch-report.${format}`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (error) {
+        ctx.showToast?.('Could not export the selected CVE history.', 'error');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void load(readFilters());
+    });
+    form.addEventListener('reset', () => {
+      selected.clear();
+      void load(blankFilters);
+    });
+    previous.addEventListener('click', () => { void load(filters, Math.max(0, offset - limit)); });
+    next.addEventListener('click', () => { void load(filters, offset + limit); });
+    body.addEventListener('change', (event) => {
+      const box = event.target.closest('[data-history-record]');
+      if (!box) return;
+      if (box.checked) selected.add(box.value);
+      else selected.delete(box.value);
+      syncSelection();
+    });
+    selectPage.addEventListener('change', () => {
+      for (const box of visibleCheckboxes()) {
+        if (selectPage.checked) selected.add(box.value);
+        else selected.delete(box.value);
+      }
+      syncSelection();
+    });
+    field('clear-selection').addEventListener('click', () => {
+      selected.clear();
+      syncSelection();
+    });
+    selectedActions.querySelectorAll('[data-history-export]').forEach(button => {
+      button.addEventListener('click', () => { void downloadSelection(button); });
+    });
+    body.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-cve-history-job]');
+      if (button) window.openJobDetailModal?.(button.dataset.cveHistoryJob);
+    });
+    return () => load(readFilters());
+  }
+
+  function initPackageHistory() {
+    const field = (name) => document.getElementById(`reports-pkg-history-${name}`);
+    const form = field('form');
+    if (!form) return () => {};
+    const status = field('status');
+    const pageSize = 50;
+    let filters = new URLSearchParams({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' });
+    let offset = 0;
+    let request = 0;
+
+    async function load(start = offset) {
+      const id = ++request;
+      offset = start;
+      status.textContent = 'Loading package history…';
+      field('body').innerHTML = '';
+      field('exports').hidden = true;
+      field('pages').hidden = true;
+      try {
+        const query = new URLSearchParams(filters);
+        query.set('limit', String(pageSize));
+        query.set('offset', String(offset));
+        const response = await fetch(`/reports/package-history?${query}`, { credentials: 'include' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const { items, total, hosts, export_limit: exportLimit } = await response.json();
+        if (id !== request) return;
+        field('body').innerHTML = items.map(row => {
+          const stamp = new Date(row.occurred_at);
+          const versions = [row.before_version, row.after_version].map(version => esc(version || '—'));
+          const transaction = row.transaction_id ? `<div class="status-muted">Transaction ${esc(row.transaction_id)}</div>` : '';
+          const count = row.dependency_count;
+          const dependencyLabel = `+ ${count} ${count === 1 ? 'dependency' : 'dependencies'}`;
+          let dependencies = '';
+          if (row.dependencies?.length) {
+            dependencies = `<details class="report-history-dependencies">
+              <summary title="Dependencies installed in the same transaction">${dependencyLabel}</summary>
+              <ul>${row.dependencies.map(name => `<li><code>${esc(name)}</code></li>`).join('')}</ul>
+            </details>`;
+          } else if (count) {
+            dependencies = `<div class="report-history-dependencies status-muted" title="Search by package name to see dependency names">${dependencyLabel}</div>`;
+          }
+          return `<tr>
+            <td><time datetime="${esc(row.occurred_at)}" title="${esc(row.occurred_at)}">${esc(stamp.toLocaleString())}</time></td>
+            <td><b>${esc(row.hostname)}</b>${row.ip_address ? `<div class="status-muted">${esc(row.ip_address)}</div>` : ''}</td>
+            <td>${esc(row.distribution)}</td>
+            <td><code>${esc(row.package)}</code>${row.arch ? `<div class="status-muted">${esc(row.arch)}</div>` : ''}${dependencies}</td>
+            <td>${esc(row.action_label)}</td>
+            <td><code>${versions.join(' → ')}</code></td>
+            <td>${esc(row.source)}${transaction}</td>
+            <td>${esc(row.initiated_by)}</td>
+          </tr>`;
+        }).join('');
+        status.textContent = items.length
+          ? `${offset + 1}–${offset + items.length} of ${total} records · ${hosts} ${hosts === 1 ? 'host' : 'hosts'}`
+          : 'No matching package events. History appears after agents upload available package logs.';
+        if (total > exportLimit) status.textContent += `. Refine the search to export up to ${exportLimit} records.`;
+        field('html').href = `/reports/package-history.html?${filters}`;
+        field('pdf').href = `/reports/package-history.pdf?${filters}`;
+        field('exports').hidden = !total || total > exportLimit;
+        field('prev').disabled = offset === 0;
+        field('next').disabled = offset + pageSize >= total;
+        field('pages').hidden = total <= pageSize && offset === 0;
+      } catch (error) {
+        if (id === request) status.textContent = `Could not load package history (${error.message}).`;
+      }
+    }
+
+    function search() {
+      const next = new URLSearchParams({ tz: filters.get('tz') });
+      for (const [name, value] of new FormData(form)) {
+        if (value.trim()) next.set(name, value.trim());
+      }
+      if (next.has('since') && next.has('until') && next.get('since') > next.get('until')) {
+        ++request;
+        status.textContent = 'Choose a start date on or before the end date.';
+        field('body').innerHTML = '';
+        field('exports').hidden = true;
+        field('pages').hidden = true;
+        return;
+      }
+      filters = next;
+      void load(0);
+    }
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      search();
+    });
+    form.addEventListener('reset', () => setTimeout(search, 0));
+    field('prev').addEventListener('click', () => { void load(Math.max(0, offset - pageSize)); });
+    field('next').addEventListener('click', () => { void load(offset + pageSize); });
+    return load;
+  }
+
+  function initHistoryTabs(loadCve, loadPackages) {
+    const tabs = Array.from(document.querySelectorAll('.report-history-tabs [role="tab"]'));
+    let activeIndex = 0;
+    const loaders = [loadCve, loadPackages];
+    function select(index) {
+      if (index === activeIndex) return;
+      activeIndex = index;
+      tabs.forEach((tab, i) => {
+        const selected = i === index;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        tab.classList.toggle('btn-primary', selected);
+        document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+      });
+      void loaders[index]();
+    }
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => select(index));
+      tab.addEventListener('keydown', (event) => {
+        const indices = { ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 };
+        if (!Object.hasOwn(indices, event.key)) return;
+        event.preventDefault();
+        select(indices[event.key]);
+        tabs[indices[event.key]].focus();
+      });
+    });
+    return () => loaders[activeIndex]();
+  }
+
   async function loadHighSeverityCveReport(ctx, showToastOnManual = false) {
     const bodyEl = document.getElementById('reports-cve-table-body');
     const statusEl = document.getElementById('reports-cve-status');
@@ -54,6 +360,7 @@
   }
 
   function initReportsControls(ctx) {
+    const loadHistory = initHistoryTabs(initCvePatchHistory(ctx), initPackageHistory());
     document.getElementById('reports-cve-refresh')?.addEventListener('click', (e) => {
       e.preventDefault();
       void loadHighSeverityCveReport(ctx, true);
@@ -83,6 +390,7 @@
     }
 
     document.getElementById('nav-reports')?.addEventListener('click', () => {
+      void loadHistory();
       void loadHighSeverityCveReport(ctx, false);
     });
   }

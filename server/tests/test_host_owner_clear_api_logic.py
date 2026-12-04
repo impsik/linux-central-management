@@ -33,7 +33,7 @@ def test_update_host_metadata_clears_owner_when_owner_field_is_present_and_empty
     from app.routers import hosts as hosts_router
     from app.schemas import HostMetadataUpdate
 
-    host = SimpleNamespace(agent_id='agent-1', hostname='srv-1', labels={'owner': 'imre', 'team': 'ops'})
+    host = SimpleNamespace(agent_id='agent-1', hostname='srv-1', labels={'owner': 'operator-a', 'team': 'ops'})
     db = _HostLookupDB(host)
     user = SimpleNamespace(username='admin')
 

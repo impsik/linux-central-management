@@ -1,6 +1,8 @@
 import bz2
 import gc
 import logging
+import json
+import re
 import asyncio
 import os
 import tempfile
@@ -38,9 +40,15 @@ def _local_tag(tag: str) -> str:
     return tag.split('}')[-1] if '}' in tag else tag
 
 
-# Official Ubuntu OVAL definitions
-SUPPORTED_RELEASES = ["focal", "jammy", "noble"]
+# Official distribution OVAL definitions
+DEBIAN_RELEASES = {"bookworm", "trixie"}
+TRACKER_RELEASES = ("forky", "sid")
+SUPPORTED_RELEASES = ["focal", "jammy", "noble", "resolute", *sorted(DEBIAN_RELEASES), *TRACKER_RELEASES]
+DEBIAN_TRACKER_URL = "https://security-tracker.debian.org/tracker/data/json"
+TRACKER_CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
+TRACKER_FIXED_VERSION = re.compile(r"[0-9][0-9A-Za-z.+:~-]*")
 OVAL_URL_TEMPLATE = "https://security-metadata.canonical.com/oval/com.ubuntu.{}.cve.oval.xml.bz2"
+DEBIAN_OVAL_URL_TEMPLATE = "https://www.debian.org/security/oval/oval-definitions-{}.xml.bz2"
 CVE_SYNC_HTTP_TIMEOUT_SECONDS = 30
 
 
@@ -121,13 +129,57 @@ async def _replace_release_lookup(db: AsyncSession, codename: str, cve_map: dict
         await db.execute(stmt, lookup_rows)
 
 
-async def sync_cve_definitions(db: AsyncSession):
+def _parse_debian_tracker(encoded: bytes, releases: tuple[str, ...]) -> dict:
+    tracker = json.loads(encoded)
+    result = {release: {} for release in releases}
+    for package, entries in tracker.items():
+        for cve, entry in entries.items():
+            if not TRACKER_CVE_ID.fullmatch(cve):
+                continue
+            details = entry.get("releases", {})
+            for release in releases:
+                info = details.get(release)
+                if not isinstance(info, dict):
+                    continue
+                fixed = info.get("fixed_version") or ""
+                status = info.get("status")
+                if status == "resolved":
+                    if not isinstance(fixed, str) or not TRACKER_FIXED_VERSION.fullmatch(fixed):
+                        continue
+                    status = "not-affected" if fixed == "0" else "released"
+                elif status in {"open", "undetermined"}:
+                    fixed = "0"
+                else:
+                    continue
+                cve_data = result[release].setdefault(cve, {release: {"packages": {}}})
+                cve_data[release]["packages"][package] = {"fixed_version": fixed, "status": status}
+                if severity := parse_ubuntu_severity(info.get("urgency")):
+                    cve_data["severity"] = max(severity, cve_data.get("severity", 0))
+    return result
+
+
+async def _store_release_cves(db: AsyncSession, release: str, release_cve_map: dict) -> int:
+    if not release_cve_map:
+        logger.warning("No CVE data collected for %s.", release)
+        return 0
+    logger.info("Upserting %s CVE definitions for %s...", len(release_cve_map), release)
+    await _upsert_cve_definitions(db, release_cve_map)
+    await _replace_release_lookup(db, release, release_cve_map)
+    await db.commit()
+    return len(release_cve_map)
+
+
+async def sync_cve_definitions(db: AsyncSession, *, releases=None):
     total_cves = 0
+    releases = SUPPORTED_RELEASES if releases is None else releases
 
     timeout = aiohttp.ClientTimeout(total=CVE_SYNC_HTTP_TIMEOUT_SECONDS)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        for codename in SUPPORTED_RELEASES:
-            url = OVAL_URL_TEMPLATE.format(codename)
+        for codename in releases:
+            if codename in TRACKER_RELEASES:
+                continue
+            template = DEBIAN_OVAL_URL_TEMPLATE if codename in DEBIAN_RELEASES else OVAL_URL_TEMPLATE
+            url = template.format(codename)
             logger.info(f"Downloading OVAL data for {codename} from {url}...")
             release_cve_map = {}
             
@@ -155,18 +207,22 @@ async def sync_cve_definitions(db: AsyncSession):
                 logger.error(f"Error processing {codename}: {e}")
                 continue
 
-            if not release_cve_map:
-                logger.warning(f"No CVE data collected for {codename}.")
-                continue
-
-            logger.info(f"Upserting {len(release_cve_map)} CVE definitions for {codename}...")
-            await _upsert_cve_definitions(db, release_cve_map)
-            logger.info(f"Populating CVE lookup table for {codename}...")
-            await _replace_release_lookup(db, codename, release_cve_map)
-            await db.commit()
-            total_cves += len(release_cve_map)
+            total_cves += await _store_release_cves(db, codename, release_cve_map)
             release_cve_map.clear()
             gc.collect()
+
+        tracker_releases = tuple(release for release in releases if release in TRACKER_RELEASES)
+        if tracker_releases:
+            try:
+                async with session.get(DEBIAN_TRACKER_URL) as response:
+                    response.raise_for_status()
+                    encoded = await response.read()
+                tracker_maps = await run_blocking(_parse_debian_tracker, encoded, tracker_releases)
+            except Exception:
+                logger.exception("Unable to load Debian Security Tracker data")
+            else:
+                for release, records in tracker_maps.items():
+                    total_cves += await _store_release_cves(db, release, records)
 
     if not total_cves:
         logger.warning("No CVE data collected.")

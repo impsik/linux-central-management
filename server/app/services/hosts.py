@@ -1,9 +1,75 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import and_
 
 from ..config import settings
-from ..models import Host
+from ..models import Host, HostPackage, HostPackageUpdate
+from ..schemas import RebootCheck
+
+
+UPDATE_CHECK_MAX_AGE = timedelta(hours=24)
+
+
+def join_pending_package_updates(stmt):
+    return stmt.join(
+        HostPackageUpdate,
+        and_(HostPackageUpdate.host_id == HostPackage.host_id, HostPackageUpdate.name == HostPackage.name),
+    ).where(
+        HostPackageUpdate.update_available.is_(True),
+        HostPackageUpdate.candidate_version != HostPackage.version,
+    )
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def package_update_check_state(checked_at: datetime | None, now: datetime) -> str:
+    if checked_at is None:
+        return "not_checked"
+    return "stale" if now - _utc(checked_at) >= UPDATE_CHECK_MAX_AGE else "fresh"
+
+
+def _record_reboot_flag(host: Host, required: bool, checked_at: datetime) -> None:
+    host.reboot_required = required
+    host.reboot_required_since = (host.reboot_required_since or checked_at) if required else None
+
+
+def record_reboot_check(host: Host, check: RebootCheck) -> None:
+    if host.reboot_checked_at and check.checked_at < _utc(host.reboot_checked_at):
+        return
+    host.reboot_checked_at = check.checked_at
+    host.reboot_status_known = check.reboot_required is not None
+    if check.reboot_required is not None:
+        _record_reboot_flag(host, check.reboot_required, check.checked_at)
+
+
+def reboot_state(host: Host) -> str:
+    if host.reboot_checked_at and not host.reboot_status_known:
+        return "unknown"
+    if host.reboot_required:
+        return "required"
+    return "not_required" if host.reboot_status_known else "unknown"
+
+
+def record_package_update_check(
+    host: Host, checked_at: datetime, reboot_required: bool | None, reboot_check: RebootCheck | None = None,
+) -> bool:
+    if reboot_check is not None:
+        record_reboot_check(host, reboot_check)
+    checked_at = _utc(checked_at)
+    previous_check = host.package_updates_checked_at
+    if previous_check is not None:
+        if checked_at < _utc(previous_check):
+            return False
+
+    host.package_updates_checked_at = checked_at
+    # Legacy package snapshots carry no reliable timestamp for the reboot probe.
+    if reboot_required is not None and host.reboot_checked_at is None:
+        _record_reboot_flag(host, reboot_required, checked_at)
+    return True
 
 
 def is_host_online(host: Host, now: datetime | None = None) -> bool:

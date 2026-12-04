@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/assets/fleet-theme-tokens.css?v=__ASSET_VERSION__" />
   <link rel="stylesheet" href="/static/css/xterm.css" />
   <script src="/static/js/xterm.js"></script>
+  <script src="/assets/fleet-phase3.js?v=__ASSET_VERSION__"></script>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; height: 100vh; background: var(--bg); color: var(--text); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
@@ -48,9 +49,14 @@
       throw new Error("Missing agent_id");
     }
 
-    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${location.host}/ws/terminal/${encodeURIComponent(agentId)}`);
-    ws.binaryType = "arraybuffer";
+    let ws;
+    window.connectTerminalSession({
+      agentId,
+      term,
+      getWs: () => ws,
+      setWs: next => { ws = next; },
+      isActive: () => true,
+    });
 
     // Send keystrokes to the backend
     term.onData(data => {
@@ -67,10 +73,6 @@
       try { term.focus(); } catch { }
     }
 
-    ws.onopen = () => {
-      term.write(`Connected to ${agentId}\\r\\n`);
-      try { term.focus(); } catch { }
-    };
     const runBtn = document.getElementById('run');
     const copyBtn = document.getElementById('copy');
     if (cmd) {
@@ -89,15 +91,6 @@
       });
     }
 
-    ws.onmessage = (e) => {
-      if (e.data instanceof ArrayBuffer) {
-        term.write(new TextDecoder().decode(e.data));
-      } else {
-        term.write(e.data);
-      }
-    };
-    ws.onerror = () => term.write("\\r\\n[ERROR] WebSocket error\\r\\n");
-    ws.onclose = (e) => term.write(`\\r\\nConnection closed (code: ${e.code}, reason: ${e.reason || 'unknown'})\\r\\n`);
   </script>
 </body>
 </html>

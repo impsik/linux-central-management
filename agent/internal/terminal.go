@@ -1,7 +1,11 @@
 package internal
 
 import (
+	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -10,6 +14,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
@@ -266,6 +272,108 @@ func RunTerminalSSHLoginFromArgs(args []string) bool {
 	return true
 }
 
+func relayTerminalOutput(terminal io.Reader, sessionDone <-chan struct{}, running func() bool, send func([]byte) error) {
+	buf := make([]byte, 8192)
+	for {
+		n, err := terminal.Read(buf)
+		if n > 0 && send(buf[:n]) != nil {
+			return
+		}
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, syscall.EIO) {
+			return
+		}
+
+		// util-linux login can close and reopen the PTY slave after agetty.
+		// The master reports EIO during that interval and after process exit.
+		retry := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-sessionDone:
+			retry.Stop()
+			return
+		case <-retry.C:
+		}
+		if !running() {
+			return
+		}
+	}
+}
+
+func startLoginPTY() (*os.File, func() bool, func(), error) {
+	cmd := loginCommand()
+	if os.Geteuid() == 0 && !prefersSSHConsoleBackend() {
+		_, selinux := os.Stat("/sys/fs/selinux/enforce")
+		_, systemd := os.Stat("/run/systemd/system")
+		if selinux == nil && systemd == nil {
+			return startSystemdLoginPTY(cmd)
+		}
+	}
+
+	master, err := pty.Start(cmd)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	running := func() bool {
+		select {
+		case <-done:
+			return false
+		default:
+			return true
+		}
+	}
+	return master, running, func() { master.Close() }, nil
+}
+
+func startSystemdLoginPTY(login *exec.Cmd) (*os.File, func() bool, func(), error) {
+	// Starting getty directly would inherit the agent's SELinux domain.
+	// PID 1 can start getty in its normal domain and PAM can then open the user shell.
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, nil, nil, err
+	}
+	unit := fmt.Sprintf("fleet-console-%x.service", id)
+	master, tty, err := pty.Open()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer tty.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// PID 1 can open a login PTY with the user terminal type. A PTY
+	// allocated by the agent service has the generic devpts_t type.
+	if output, err := exec.CommandContext(ctx, "chcon", "-t", "user_devpts_t", "--", tty.Name()).CombinedOutput(); err != nil {
+		master.Close()
+		return nil, nil, nil, fmt.Errorf("label local login PTY: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+
+	runSystemctl := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "systemctl", args...).Run()
+	}
+	stop := func() {
+		_ = runSystemctl("stop", unit)
+		_ = master.Close()
+	}
+	args := []string{"--quiet", "--collect", "--no-ask-password", "--service-type=exec", "--unit=" + unit,
+		"-p", "TimeoutStartSec=5s", "-p", "TTYPath=" + tty.Name(), "-p", "StandardInput=tty-fail",
+		"-p", "StandardOutput=tty", "-p", "StandardError=tty", "--", login.Path}
+	args = append(args, login.Args[1:]...)
+	if output, err := exec.CommandContext(ctx, "systemd-run", args...).CombinedOutput(); err != nil {
+		stop()
+		return nil, nil, nil, fmt.Errorf("start local login service: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	running := func() bool { return runSystemctl("is-active", "--quiet", unit) == nil }
+	return master, running, stop, nil
+}
+
 func StartTerminalServer() {
 	// Terminal feature is intentionally opt-in.
 	// Back-compat env var names:
@@ -306,25 +414,23 @@ func StartTerminalServer() {
 
 		// VMware-console style: always present a real login prompt. agetty is
 		// preferred because direct login(1) can attach silently on some RHEL PTYs.
-		cmd := loginCommand()
-		ptmx, err := pty.Start(cmd)
+		ptmx, running, stop, err := startLoginPTY()
 		if err != nil {
+			log.Printf("Cannot start Console login: %v", err)
 			// Best-effort error to the client before closing.
 			conn.WriteMessage(websocket.TextMessage, []byte("[ERROR] Cannot start login. Ensure agent runs as root or allow sudo NOPASSWD for login/agetty.\r\n"))
 			return
 		}
-		defer ptmx.Close()
+		defer stop()
+		sessionDone := make(chan struct{})
+		defer close(sessionDone)
 
 		// PTY → Browser
 		go func() {
-			buf := make([]byte, 8192)
-			for {
-				n, err := ptmx.Read(buf)
-				if err != nil {
-					break
-				}
-				conn.WriteMessage(websocket.BinaryMessage, buf[:n])
-			}
+			defer conn.Close()
+			relayTerminalOutput(ptmx, sessionDone, running, func(data []byte) error {
+				return conn.WriteMessage(websocket.BinaryMessage, data)
+			})
 		}()
 
 		// Browser → PTY

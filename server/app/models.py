@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, DateTime, Integer, ForeignKey, JSON, Text, UniqueConstraint, Boolean, Index
+from sqlalchemy import Column, String, DateTime, Integer, ForeignKey, JSON, Text, UniqueConstraint, Boolean, Index, Uuid, false
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from .db import Base
@@ -14,13 +14,25 @@ class Host(Base):
     os_id = Column(String)
     os_version = Column(String)
     kernel = Column(String)
+    virtual_machine = Column(Boolean)
     agent_version = Column(String)
+    agent_update_key = Column(String(64))
     agent_token_hash = Column(String, nullable=True, index=True)
     labels = Column(JSON, nullable=False, default=dict)
     last_seen = Column(DateTime(timezone=True))
     reboot_required = Column(Boolean, nullable=False, default=False)
+    reboot_required_since = Column(DateTime(timezone=True))
+    reboot_checked_at = Column(DateTime(timezone=True))
+    reboot_status_known = Column(Boolean, nullable=False, default=False)
+    package_updates_checked_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+class PortalTelemetry(Base):
+    __tablename__ = "portal_telemetry"
+    id = Column(Integer, primary_key=True)
+    portal_id = Column(Uuid(as_uuid=True), nullable=False, default=uuid.uuid4)
+
 
 class HostPackage(Base):
     __tablename__ = "host_packages"
@@ -30,6 +42,55 @@ class HostPackage(Base):
     version = Column(String, nullable=False)
     manager = Column(String, nullable=False)
     collected_at = Column(DateTime(timezone=True), nullable=False)
+
+class HostPackageEvent(Base):
+    __tablename__ = "host_package_events"
+
+    id = Column(String(64), primary_key=True)
+    agent_id = Column(String, nullable=False)
+    occurred_at = Column(DateTime(timezone=True), nullable=False)
+    manager = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    transaction_id = Column(String)
+    transaction_key = Column(String)
+    initiator = Column(String)
+    is_dependency = Column(Boolean, nullable=False, default=False, server_default=false())
+    action = Column(String, nullable=False)
+    package = Column(String, nullable=False)
+    arch = Column(String, nullable=False)
+    before_version = Column(String)
+    after_version = Column(String)
+    host_snapshot = Column(JSON, nullable=False)
+
+    __table_args__ = (
+        Index("ix_host_package_events_time", "occurred_at", "id"),
+        Index("ix_host_package_events_package_time", "package", "occurred_at"),
+        Index("ix_host_package_events_agent_time", "agent_id", "occurred_at"),
+        Index("ix_host_package_events_transaction", "agent_id", "transaction_key", "is_dependency"),
+    )
+
+
+class CVEPackageHistory(Base):
+    __tablename__ = "cve_package_history"
+
+    id = Column(String(64), primary_key=True)
+    agent_id = Column(String, nullable=False)
+    cve = Column(String, nullable=False)
+    installed_at = Column(DateTime(timezone=True), nullable=False)
+    source = Column(String, nullable=False)
+    manager = Column(String, nullable=False)
+    package = Column(String, nullable=False)
+    before_version = Column(String, nullable=False)
+    after_version = Column(String, nullable=False)
+    fixed_version = Column(String, nullable=False)
+    host_snapshot = Column(JSON, nullable=False)
+
+    __table_args__ = (
+        Index("ix_cve_package_history_cve_installed", "cve", "installed_at"),
+        Index("ix_cve_package_history_agent", "agent_id"),
+        Index("ix_cve_package_history_installed", "installed_at"),
+    )
+
 
 class HostPackageUpdate(Base):
     __tablename__ = "host_package_updates"
@@ -108,6 +169,7 @@ class JobRun(Base):
     stdout = Column(Text)
     stderr = Column(Text)
     error = Column(Text)
+    result = Column(JSON, nullable=True)
     __table_args__ = (
         UniqueConstraint("job_id","agent_id", name="uq_job_agent"),
         Index("ix_job_runs_status_finished_id", "status", "finished_at", "id"),
@@ -151,6 +213,8 @@ class AppUser(Base):
     oidc_subject = Column(String, nullable=True, index=True)
     role = Column(String, nullable=False, default="operator", index=True)  # admin|operator|readonly
     is_active = Column(Boolean, nullable=False, default=True)
+
+    console_ssh_keys = Column(JSON, nullable=False, default=dict, server_default="{}")
 
     # MFA (TOTP)
     mfa_enabled = Column(Boolean, nullable=False, default=False)
@@ -344,7 +408,7 @@ class CronJob(Base):
     run_at = Column(DateTime(timezone=True), nullable=False, index=True)
 
     # what to do
-    action = Column(String, nullable=False, index=True)  # dist-upgrade|inventory-now|security-campaign
+    action = Column(String, nullable=False, index=True)  # dist-upgrade|inventory-now|security-campaign|cve-auto-patch
     payload = Column(JSON, nullable=False, default=dict)
 
     # who to target
@@ -513,7 +577,8 @@ class CVEDefinition(Base):
 class CVEPackage(Base):
     __tablename__ = "cve_packages"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Use character affinity for SQLite so scientific-looking UUIDs stay text.
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     cve_id = Column(String, ForeignKey("cve_definitions.cve_id", ondelete="CASCADE"), nullable=False, index=True)
     
     package_name = Column(String, nullable=False, index=True)

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from typing import Literal
+from cryptography.hazmat.primitives import serialization
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -44,6 +45,65 @@ def _fingerprint(pubkey: str) -> str:
 class SSHKeyAdd(BaseModel):
     name: str = Field(default="")
     public_key: str
+
+
+class ConsoleSSHKey(BaseModel):
+    public_key: str = Field(min_length=1, max_length=8192)
+
+
+def console_key_limit(user: AppUser) -> int:
+    return 2 if user.role == 'admin' else 1
+
+
+def personal_console_keys(user: AppUser) -> dict:
+    keys = user.console_ssh_keys or {}
+    return {str(slot): keys[str(slot)] for slot in range(1, 1 + console_key_limit(user)) if str(slot) in keys}
+
+
+@router.get('/console')
+def list_console_keys(user: AppUser = Depends(require_ui_user)):
+    return {'limit': console_key_limit(user), 'keys': personal_console_keys(user)}
+
+
+def update_console_slot(db: Session, user_id, slot: int, key: dict | None):
+    with transaction(db):
+        user = db.scalar(select(AppUser).where(AppUser.id == user_id).with_for_update()
+                         .execution_options(populate_existing=True))
+        if user is None or not 1 <= slot <= console_key_limit(user):
+            raise HTTPException(404, 'Unknown Console SSH key slot')
+        keys = dict(user.console_ssh_keys or {})
+        if key is None:
+            keys.pop(str(slot), None)
+        else:
+            for other, item in list(keys.items()):
+                if other != str(slot) and item['fingerprint'] == key['fingerprint']:
+                    if int(other) <= console_key_limit(user):
+                        raise HTTPException(409, 'This key is already saved in another slot')
+                    del keys[other]
+            keys[str(slot)] = key
+        user.console_ssh_keys = keys
+
+
+@router.put('/console/{slot}')
+def save_console_key(slot: int, payload: ConsoleSSHKey, db: Session = Depends(get_db),
+                     user: AppUser = Depends(require_ui_user)):
+    pub = payload.public_key.strip()
+    if not pub or pub.split(maxsplit=1)[0] not in ('ssh-ed25519', 'ssh-rsa') or '\n' in pub or '\r' in pub:
+        raise HTTPException(400, 'Paste a single Ed25519 or RSA OpenSSH public key (.pub)')
+    try:
+        key = serialization.load_ssh_public_key(pub.encode())
+        canonical = key.public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode()
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, 'Invalid OpenSSH public key') from exc
+    result = {'public_key': canonical, 'fingerprint': _fingerprint(canonical)}
+    update_console_slot(db, user.id, slot, result)
+    return result
+
+
+@router.delete('/console/{slot}')
+def remove_console_key(slot: int, db: Session = Depends(get_db), user: AppUser = Depends(require_ui_user)):
+    update_console_slot(db, user.id, slot, None)
+    return {'ok': True}
 
 
 @router.get("")

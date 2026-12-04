@@ -23,7 +23,7 @@ def run(helper, tmp_path, body):
 
 def test_working_key_never_prompts(helper, tmp_path):
     result = run(helper, tmp_path, '''
-ansible_user=imre
+ansible_user=operator-a
 python3() { :; }
 ssh() { printf '%s\\n' "$*"; }
 confirm_access() { exit 91; }
@@ -37,7 +37,7 @@ prepare_host_access node.example.test
 @pytest.mark.parametrize('host', ['-oProxyCommand=oops', 'node:all', 'node;touch', 'node$(id)'])
 def test_invalid_hosts_fail_before_network(helper, tmp_path, host):
     result = run(helper, tmp_path, f'''
-ansible_user=imre
+ansible_user=operator-a
 python3() {{ echo NETWORK_CALLED; }}
 prepare_host_access '{host}'
 ''')
@@ -52,7 +52,7 @@ def test_missing_key_offers_copy_and_rechecks(helper, tmp_path):
     copy.write_text('#!/bin/sh\nprintf "COPY:%s\\n" "$*"\ntouch copied\n')
     copy.chmod(0o755)
     result = run(helper, tmp_path, f'''
-ansible_user=imre
+ansible_user=operator-a
 ssh_identity='{key}'
 python3() {{ :; }}
 is_tty() {{ return 1; }}
@@ -70,7 +70,7 @@ prepare_host_access node.example.test
 
 def test_unreachable_node_never_copies_key(helper, tmp_path):
     result = run(helper, tmp_path, '''
-ansible_user=imre
+ansible_user=operator-a
 python3() { return 1; }
 ssh() { echo COPIED; }
 prepare_host_access node.example.test
@@ -85,7 +85,7 @@ umask 077
 credentials_file="$PWD/credentials.json"
 ansible_pass='ssh $secret with spaces'
 become_pass=''
-ansible_user=imre
+ansible_user=operator-a
 target_pattern=node
 HOSTS_FILE=hosts
 is_tty() { return 0; }

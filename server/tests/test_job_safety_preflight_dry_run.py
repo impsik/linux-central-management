@@ -114,3 +114,39 @@ def test_pkg_upgrade_dry_run_returns_predicted_packages(monkeypatch):
         assert after.status_code == 200, after.text
         after_count = int(after.json().get("total", 0))
         assert after_count == before_count
+
+        for agent_id, os_id, version in (("srv-rhel", "rhel", "9.9"), ("srv-debian", "debian", "13")):
+            registered = client.post("/agent/register", json={
+                "agent_id": agent_id, "hostname": agent_id, "os_id": os_id, "os_version": version,
+                "kernel": "test", "labels": {"env": "test"},
+            })
+            assert registered.status_code == 200, registered.text
+
+        plan = {"srv-001": ["libssl3"], "srv-rhel": ["openssl-libs.x86_64"]}
+        body = {"agent_ids": ["srv-001", "srv-rhel", "srv-debian"], "cve": "cve-2026-1234", "packages_by_agent": plan}
+        dry_run = client.post("/jobs/pkg-upgrade", json={**body, "dry_run": True}, headers=headers)
+        assert dry_run.status_code == 200, dry_run.text
+        assert dry_run.json()["type"] == "cve-upgrade"
+        assert {action["agent_id"]: action["packages"] for action in dry_run.json()["predicted_actions"]} == plan
+
+        missing_plan = client.post("/jobs/pkg-upgrade", json={**body, "packages_by_agent": {}}, headers=headers)
+        assert missing_plan.status_code == 400
+        created = client.post("/jobs/pkg-upgrade", json=body, headers=headers)
+        assert created.status_code == 200, created.text
+        job = client.get(f"/jobs/{created.json()['job_id']}", headers=headers).json()
+        assert job["type"] == "cve-upgrade"
+        assert job["payload"]["cve"] == "CVE-2026-1234"
+        assert job["payload"]["packages_by_agent"] == plan
+        assert {run["agent_id"] for run in job["runs"]} == set(plan)
+
+        from sqlalchemy import select
+        from app.db import SessionLocal
+        from app.models import Job
+        from app.services.jobs import build_agent_job_payload
+
+        with SessionLocal() as db:
+            queued = db.scalar(select(Job).where(Job.job_key == created.json()["job_id"]))
+            polled = build_agent_job_payload(queued, "srv-rhel")
+        assert polled["type"] == "cve-upgrade"
+        assert polled["cve"] == "CVE-2026-1234"
+        assert polled["packages"] == ["openssl-libs.x86_64"]

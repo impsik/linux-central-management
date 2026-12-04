@@ -191,7 +191,7 @@ def create_security_updates_campaign(
     with transaction(db):
         c = create_patch_campaign(
             db=db,
-            created_by=str(payload.get("created_by") or "ui"),
+            created_by=getattr(user, "username", None) or "ui",
             kind="security-updates",
             labels=labels,
             agent_ids=scoped_targets,

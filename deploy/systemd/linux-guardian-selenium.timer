@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for Linux Guardian test portal deployments
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

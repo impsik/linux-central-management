@@ -12,10 +12,15 @@ body {
 html,
 body {
   max-width: 100%;
-  /* Firefox can still expose xterm's far-offscreen measurement helpers when
-     overflow is clipped. Hidden consistently suppresses document scrolling
-     while table-level overflow containers remain scrollable. */
+}
+
+html {
   overflow-x: hidden;
+}
+
+body {
+  /* Clip offscreen content without creating a scroll container for sticky UI. */
+  overflow: clip visible;
 }
 
 .header {
@@ -70,6 +75,7 @@ body {
   background: transparent;
   box-shadow: none;
   flex-direction: column;
+  flex-wrap: nowrap;
   gap: 0.18rem !important;
 }
 
@@ -116,6 +122,7 @@ body {
 }
 
 .fleet-app-version {
+  flex-shrink: 0;
   margin-top: auto;
   padding: 0.85rem 1.5rem 1.05rem;
   border-top: 1px solid color-mix(in srgb, var(--app-sidebar-border) 78%, transparent);
@@ -166,19 +173,6 @@ body {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-text);
-}
-
-#server-info-header .server-info-title {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 520px);
-  gap: .9rem;
-  align-items: start;
-}
-
-#server-info-header .host-metadata-card {
-  justify-self: end;
-  width: 100%;
-  max-width: 520px;
 }
 
 .metric-card,
@@ -337,7 +331,6 @@ body {
 
 :root[data-theme="light"] .header {
   box-shadow: 0 8px 18px var(--shadow);
-  background: color-mix(in srgb, var(--panel) 97%, var(--bg));
 }
 
 :root[data-theme="light"] #fleet-actions {
@@ -418,14 +411,6 @@ body {
     grid-template-columns: 1fr !important;
   }
 
-  #server-info-header .server-info-title {
-    grid-template-columns: 1fr;
-  }
-
-  #server-info-header .host-metadata-card {
-    justify-self: stretch;
-    max-width: none;
-  }
 }
 
 /* --------------------------------------------------------------------------
@@ -433,6 +418,10 @@ body {
    Keep this as the final v2 layer so it can flatten legacy dashboard styling
    without changing view wiring.
 --------------------------------------------------------------------------- */
+
+:root {
+  --fleet-header-height: 56px;
+}
 
 body {
   font-family: "RedHatText", "Noto Sans", "Liberation Sans", Arial, sans-serif;
@@ -442,7 +431,7 @@ body {
 }
 
 .header {
-  min-height: 52px;
+  min-height: var(--fleet-header-height);
   padding: 0.65rem 1rem;
   border-bottom: 1px solid var(--app-sidebar-border);
   box-shadow: none;
@@ -464,19 +453,22 @@ body {
 
 .main-content {
   grid-template-columns: 15rem minmax(0, 1fr);
-  min-height: calc(100vh - 52px);
+  min-height: calc(100vh - var(--fleet-header-height));
   background: var(--bg);
 }
 
 .fleet-sidebar-shell {
-  top: 52px;
-  min-height: calc(100vh - 52px);
+  top: var(--fleet-header-height);
+  min-height: 0;
+  height: calc(100vh - var(--fleet-header-height));
+  height: calc(100dvh - var(--fleet-header-height));
   background: var(--app-sidebar);
 }
 
 #fleet-actions {
   padding: 1rem 0.75rem !important;
   gap: 0 !important;
+  overflow-y: auto;
 }
 
 .fleet-app-version {
@@ -517,7 +509,7 @@ body {
 
 .fleet-main-shell {
   margin: 0;
-  min-height: calc(100vh - 52px);
+  min-height: calc(100vh - var(--fleet-header-height));
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -528,8 +520,8 @@ body {
 .fleet-main-shell:has(#terminal-tab.active) {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 52px);
-  min-height: calc(100vh - 52px);
+  height: calc(100vh - var(--fleet-header-height));
+  min-height: calc(100vh - var(--fleet-header-height));
   overflow: hidden;
 }
 
@@ -883,7 +875,6 @@ table {
 
 .service-status,
 .status-pill,
-.detail-pill,
 .host-context-bar,
 .new-user-badge {
   border-radius: 3px;
@@ -914,11 +905,6 @@ table {
   color: color-mix(in srgb, var(--warning) 70%, var(--text));
 }
 
-.hosts-top-filters {
-  background: var(--bg);
-  box-shadow: none;
-}
-
 .filter-section {
   background: var(--panel) !important;
 }
@@ -939,10 +925,6 @@ table {
 #server-info-placeholder .admin-card-title {
   margin: -1rem -1rem 1rem;
   padding: 0.75rem 1rem;
-}
-
-#server-info-header .server-info-title {
-  gap: 1rem;
 }
 
 .overview-cards-grid,
@@ -967,11 +949,12 @@ a,
   }
 
   .fleet-sidebar-shell {
-    min-height: auto;
+    height: auto;
   }
 
   #fleet-actions {
     padding: 0.75rem !important;
+    overflow-y: visible;
   }
 
   .fleet-app-version {
@@ -984,6 +967,6 @@ a,
 
   .fleet-main-shell:has(#terminal-tab.active) {
     height: auto;
-    min-height: calc(100vh - 52px);
+    min-height: calc(100vh - var(--fleet-header-height));
   }
 }

@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .db import Base, SessionLocal, engine
 from .deps import sha256_hex
-from .routers import agent, ansible, approvals, audit, auth, backup_verification, cronjobs, dashboard, hosts, jobs, maintenance_windows, migrations, mfa, onboarding, enrollment, patching, reports, reports_html, search, sshkeys, terminal_ws, ui
+from .routers import agent, agent_releases, ansible, approvals, audit, auth, backup_verification, cronjobs, dashboard, hosts, jobs, maintenance_windows, migrations, mfa, onboarding, enrollment, patching, reports, reports_html, search, sshkeys, terminal_ws, ui
 
 logger = logging.getLogger(__name__)
 
@@ -257,8 +257,18 @@ def _startup() -> None:
             host_cols = {c.get("name") for c in insp.get_columns("hosts")}
             if "agent_version" not in host_cols:
                 stmts.append("ALTER TABLE hosts ADD COLUMN agent_version TEXT")
+            if "agent_update_key" not in host_cols:
+                stmts.append("ALTER TABLE hosts ADD COLUMN agent_update_key VARCHAR(64)")
             if "agent_token_hash" not in host_cols:
                 stmts.append("ALTER TABLE hosts ADD COLUMN agent_token_hash TEXT")
+            if "reboot_required_since" not in host_cols:
+                stmts.append("ALTER TABLE hosts ADD COLUMN reboot_required_since TIMESTAMP WITH TIME ZONE")
+            if "package_updates_checked_at" not in host_cols:
+                stmts.append("ALTER TABLE hosts ADD COLUMN package_updates_checked_at TIMESTAMP WITH TIME ZONE")
+            if "reboot_checked_at" not in host_cols:
+                stmts.append("ALTER TABLE hosts ADD COLUMN reboot_checked_at TIMESTAMP WITH TIME ZONE")
+            if "reboot_status_known" not in host_cols:
+                stmts.append("ALTER TABLE hosts ADD COLUMN reboot_status_known BOOLEAN NOT NULL DEFAULT false")
             if cve_definition_cols and "severity" not in cve_definition_cols:
                 stmts.append("ALTER TABLE cve_definitions ADD COLUMN severity TEXT")
             if cve_package_cols and "severity" not in cve_package_cols:
@@ -381,7 +391,7 @@ async def lifespan(app: FastAPI):
         task4 = None
 
     # Background hourly CVE report loop
-    if settings.cve_reporting_enabled:
+    if settings.cve_reporting_enabled and settings.cve_report_recipient:
         try:
             from .services.cve_reporting import cve_reporting_loop
             task5 = asyncio.create_task(cve_reporting_loop(stop_event))
@@ -397,11 +407,18 @@ async def lifespan(app: FastAPI):
     from .services.job_retention import job_retention_loop
     retention_task = asyncio.create_task(job_retention_loop(stop_event))
 
+    telemetry_task = None
+    if settings.fleet_telemetry_enabled:
+        from .services.telemetry import telemetry_loop
+        telemetry_task = asyncio.create_task(telemetry_loop(stop_event))
+
     try:
         yield
     finally:
         stop_event.set()
         tasks = [task, retention_task]
+        if telemetry_task is not None:
+            tasks.append(telemetry_task)
         try:
             if task2:
                 tasks.append(task2)
@@ -497,8 +514,10 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
-        # Agents must be able to operate without UI auth
+        # Agent and provisioning handlers enforce their own header authentication.
         path = request.url.path or ""
+        if request.method == "POST" and path == enrollment.PROVISIONING_PATH:
+            return await call_next(request)
         if path.startswith("/agent/") or path.startswith("/patching/cve/") or path == "/health" or path.startswith("/auth/") or path == "/login":
             return await call_next(request)
 
@@ -516,7 +535,7 @@ def create_app() -> FastAPI:
         auth_state = await run_blocking(_resolve_ui_auth_state, token)
         if auth_state is None:
             if path == "/":
-                return RedirectResponse(url="/login", status_code=302)
+                return RedirectResponse(url=ui.login_url_for_request(request), status_code=302)
             return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
 
         # The auth worker has closed its transaction before downstream handlers
@@ -568,6 +587,8 @@ def create_app() -> FastAPI:
         # - websockets
         # - login (no session yet)
         # - logout (safe to allow without CSRF to prevent MFA lock-in loops)
+        if method == "POST" and path == enrollment.PROVISIONING_PATH:
+            return await call_next(request)
         if path.startswith("/agent/") or path == "/health" or path.startswith("/ws/") or path in ("/auth/login", "/auth/ad/login", "/auth/logout"):
             return await call_next(request)
 
@@ -625,6 +646,7 @@ def create_app() -> FastAPI:
     app.include_router(ui.router)
     app.include_router(onboarding.router)
     app.include_router(enrollment.router)
+    app.include_router(agent_releases.router)
     app.include_router(auth.router)
     app.include_router(mfa.router)
     app.include_router(approvals.router)

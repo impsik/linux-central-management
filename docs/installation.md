@@ -10,6 +10,7 @@ unless a step explicitly says to run them on a managed host.
 - [Install the admin node](#install-the-admin-node)
 - [Connect your first host](#connect-your-first-host)
 - [Join without SSH access from the Master](#join-from-the-managed-host-without-ssh-access-from-the-master)
+- [Automated VM enrollment with cloud-init](#automated-vm-enrollment-with-cloud-init)
 - [Add more hosts over SSH](#add-more-hosts-later)
 - [Update an existing installation](#update-an-existing-installation)
 - [Non-interactive defaults](#non-interactive-defaults)
@@ -33,6 +34,8 @@ Managed hosts:
 
 - SSH access from the admin node when using SSH-based installation or agent updates;
   the one-time join-command workflow does not require this access;
+- If building the agent from source for SSH attachment, a Go 1.26 or newer toolchain
+  on the admin node. HTTPS enrollment serves the agent built by Docker;
 - root or `sudo` access for the initial agent installation;
 - network access to the admin node's HTTPS endpoint;
 - network access from the admin node to TCP port `18080` on managed hosts when
@@ -153,8 +156,6 @@ sudo dnf install -y \
   ca-certificates \
   python3 \
   openssl \
-  ansible-core \
-  golang \
   docker-ce \
   docker-ce-cli \
   containerd.io \
@@ -164,6 +165,9 @@ sudo dnf install -y \
 sudo systemctl enable --now docker
 sudo usermod -aG docker "$USER"
 ```
+
+Install `ansible-core` and `golang` on the Master if you plan to attach hosts
+over SSH. SSH agent updates require `ansible-core` to read saved inventory.
 
 Log out and back in after adding the current user to the `docker` group, or
 start a new group-aware shell with `newgrp docker`. Confirm that Docker works
@@ -215,6 +219,17 @@ For a downloaded installer, pass the option to `sh`:
 curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh | sh -s -- --check
 ```
 
+If you already copied or prepared the application checkout on the admin node,
+use its `install.sh` with `--local-checkout`. This uses the files as they are on
+disk, including local changes. It skips Git network access and leaves the
+branch and working tree in place. The installer still uses package repositories
+and Docker Hub for dependencies.
+
+```bash
+~/linux-central-management/install.sh --local-checkout --check
+~/linux-central-management/install.sh --local-checkout
+```
+
 A failed preflight explains how to resolve each problem. Rerun the same command
 after fixing it. Missing DNS produces a warning because the installer supports
 a local hosts-file fallback; a hostname resolving to a different IP blocks
@@ -235,9 +250,6 @@ The standard installation asks for these settings:
 4. **Console** — enable browser terminal access now? The default is `no`.
    Choosing `yes` generates the Master Console token. Hosts added afterwards
    receive Console configuration through the host attachment/enrollment flow.
-5. **First managed hosts** — on a new installation, optionally enter host
-   addresses for SSH-based deployment and an SSH username. Leave blank to add
-   hosts from the web UI after signing in.
 
 The server IPv4 address is detected automatically and the internal CA defaults
 to `/etc/fleet-pki/fleet-ca.crt`. Use `FLEET_SERVER_IP` or `FLEET_CA_CERT` to
@@ -257,11 +269,10 @@ For additional options:
 ./install.sh --advanced
 ```
 
-Advanced mode includes server IP and CA-path questions, explicit secret-rotation
-choices and initial agent deployment options (also offered on a fresh installation).
-`ATTACH_HOSTS` and `ANSIBLE_USER` remain available for scripted deployments in
-either mode. Rotating agent or terminal tokens requires redeploying affected
-agents; rotating the MFA key can invalidate enrollments.
+Advanced mode includes server IP and CA-path questions and explicit secret-rotation
+choices. To opt in to SSH attachment during installation, set `ATTACH_HOSTS` and
+optionally `ANSIBLE_USER` in either mode. Rotating agent or terminal tokens
+requires redeploying affected agents. Rotating the MFA key can invalidate enrollments.
 
 #### Connect your first host
 
@@ -338,7 +349,8 @@ If installation fails, fix the reported problem and run:
 ```
 
 Resume restores the saved hostname, IP, CA path, proxy choice and any selected
-node addresses/SSH username. Existing account credentials and tokens are kept;
+node addresses/SSH username. It also remembers `--local-checkout` if selected.
+Existing account credentials and tokens are kept;
 SSH/sudo passwords must be provided again when needed. `--advanced` cannot be
 combined with `--resume`, so resuming never prompts to rotate credentials.
 
@@ -388,25 +400,64 @@ now uses the repository root and produces both agent architectures. The installe
 mounts the required Master CA certificate and terminal signing CA into the server
 container under `/run/fleet-enrollment`; it also supplies the Master IPv4 address.
 Enrollment commands can use that address to bootstrap DNS and add a managed
-`/etc/hosts` entry on the node when needed. The terminal signing key remains on
+`/etc/hosts` entry on the node. The fallback is also written to any cloud-init
+hosts templates so it survives boot-time regeneration of `/etc/hosts` without
+disabling cloud-init's hosts management. The terminal signing key remains on
 the Master. No shared agent or shared Console token is distributed to new nodes.
 
 After a local installation error, retry the same command to finish a saved
-incomplete enrollment. If the initial enrollment response was lost before local
-credentials could be saved, generate a new command. Enrollment only installs new
-agents; it does not update a completed installation. Preserve the node's generated
-identity and credentials when updating its binary. `install.sh` now updates
-registered agents through existing Master SSH access (see below). Certificate
-renewal is not yet part of this workflow.
+incomplete enrollment. The bootstrap can retry a lost redemption response with
+the same locally generated credential before the enrollment expires. Use the
+[agent update workflow](#agent-updates-over-https) for completed installations.
 
 An existing reverse proxy must overwrite `X-Real-IP` with the connecting node's
 address. The supplied nginx and Caddy configurations already do this; enrollment
 does not use a client-supplied `X-Forwarded-For` prefix for certificate identities.
 
+### Automated VM enrollment with cloud-init
+
+Set `FLEET_PUBLIC_URL` to the Master HTTPS URL in `deploy/docker/.env`. The
+installer sets this value automatically. Generate a high-entropy token on the
+provisioning system and set its SHA-256 digest as `FLEET_PROVISIONING_TOKEN_SHA256`
+on the Master. Recreate the server container after updating its environment.
+Store the bearer token itself in the provisioning system's secret store.
+
+For example, generate a local provisioning token once with
+`(umask 077; openssl rand -hex 32 > provisioner.token)`. Compute the digest with
+`tr -d '\n' < provisioner.token | sha256sum` and copy the first field to the Master.
+Immediately before creating each VM, fetch its user data from the provisioning
+system. The example uses `jq` and bash:
+
+```bash
+set -euo pipefail
+umask 077
+printf 'header = "Authorization: Bearer %s"\n' "$(cat provisioner.token)" |
+  curl --fail --silent --show-error --cacert master-ca.crt --config - --request POST \
+    'https://fleet.example.internal/provisioning/enrollments' |
+  jq -er '.user_data' > user-data.yaml
+```
+
+Pass `user-data.yaml` as that instance's cloud-init user data. Use a separate
+response for each VM and keep it out of reusable templates, source control and
+provisioning logs. A hypervisor or cloud platform may retain a copy of user data.
+The VM's one-time code expires after 15 minutes. The long-lived provisioning
+token can issue codes only and stays on the provisioning system. An administrator
+can also request cloud-init data with `POST /onboarding/enrollments?cloud_init=true`
+using their existing session and CSRF token.
+
+Use a cloud-init image with systemd and repository access for the required
+packages. On first boot, cloud-init passes the code through a private file and
+removes that temporary copy. The bootstrap validates the Master CA and its own
+checksum before sending the code. Check `cloud-init status --long` on the VM and
+look for its inventory in the Master UI. If the VM is created after expiry,
+request fresh user data for that instance.
+
 #### Guided SSH and sudo checks
 
-A fresh installation offers to attach the first managed host; leave the answer
-blank to add it later. The installer and `./add-host.sh` use the same checks:
+For SSH attachment, run `./add-host.sh` or explicitly set `ATTACH_HOSTS` when
+running the installer. Standalone SSH attachment requires Ansible and Go on the
+Master. On Debian and Ubuntu, `install.sh` installs them when `ATTACH_HOSTS` is
+set. Both attachment methods use the same checks:
 
 - Check that the admin node can reach SSH on the host (port 22).
 - Verify SSH access. OpenSSH asks you to verify a new host's fingerprint;
@@ -445,6 +496,34 @@ use local login after updating the agent binary and restarting `fleet-agent`.
 An explicit `FLEET_TERMINAL_BACKEND=ssh` remains an optional SSH backend and obeys
 the target's SSH authentication policy; change it to `login` for local Console
 authentication.
+
+For a Linux account that uses public-key authentication, open **My settings**
+in the portal and save the account's OpenSSH public key. Administrators have
+two key slots and other users have one. In the host's **Console**, choose
+**Use SSH key**, enter the Linux username and select the matching private key
+file. The browser uses the file locally to sign the SSH authentication request.
+Use a trusted portal HTTPS certificate. OpenSSH Ed25519 and RSA private keys
+in the default OpenSSH format work with or without AES-256-CTR encryption.
+
+The portal opens this session to the managed host's SSH service on port 22.
+The public key must already be authorized for the Linux account, for example
+through the existing approved SSH key deployment workflow. The portal never
+adds a user's key to a host automatically.
+
+Before allowing SSH Console sessions for a host, have an administrator verify
+its SSH host key from the host console. Add the verified key type and base64
+value from `/etc/ssh/ssh_host_ed25519_key.pub` to `console-known-hosts` in the
+Master's enrollment PKI directory, prefixed by the host's Fleet agent ID.
+For example, the file contains a line in this format:
+
+```text
+node-example ssh-ed25519 AAAA…
+```
+
+The usual installer directory is `/etc/fleet-pki/enrollment`. Keep the file
+root-owned. An update to the host's SSH key requires updating the verified pin.
+When running the portal directly from source, build the local signing asset
+with `npm ci` and `npm run build:console`.
 
 #### Reverse proxy choices
 
@@ -486,11 +565,6 @@ every client.
 Log in with the bootstrap account. Active Directory/LDAP and OIDC can then be
 configured under **Settings**.
 
-![Active Directory login configuration in Linux Central Management](screenshots/active-directory-settings.png)
-
-*Active Directory settings example. Configure directory authentication after
-local administrator sign-in.*
-
 ## Add More Hosts Later
 
 Run this on the admin node:
@@ -506,12 +580,27 @@ The helper asks for the new host addresses and SSH credentials, then:
 - builds and installs `fleet-agent`;
 - installs the internal CA on the managed host;
 - ensures the application hostname resolves to the admin node when an IP
-  fallback is configured;
+  fallback is configured, including cloud-init hosts templates for persistence
+  across reboots;
 - verifies HTTPS trust before starting the agent;
 - when terminal access is enabled, issues an IP-SAN terminal certificate and
   configures the agent's native WSS listener on TCP port `18080`.
 
 `add-host.sh` does not install nginx on managed hosts.
+
+#### SSH sudo profiles and Ansible passwords
+
+The Restricted sudo profile allows package index refresh (`apt-get update` or
+`dnf`/`yum makecache`) and `systemctl reboot`, each with exact arguments. The
+agent migrates its original restricted sudoers entries on startup after an
+agent update. Review customized entries and permissions granted by other local
+sudoers rules separately.
+
+The `user_access.yml` playbook accepts an optional password via a private UI or
+CLI prompt. For unattended runs pass `user_password` in a protected variables
+file using `-e @private-vars.yml`. Leaving the password blank preserves an
+existing user's password. Rotate any credentials that were printed to task
+output by older versions.
 
 ## Update an Existing Installation
 
@@ -534,14 +623,69 @@ repository or downloaded again with `curl`. For an existing checkout it:
 6. preserves existing configuration and secrets; rotation is offered only in
    advanced mode;
 7. rebuilds and restarts the Docker Compose services;
-8. after the Master health check passes, updates registered agents over SSH using
-   the amd64/arm64 binaries built into that same server image.
+8. with `UPDATE_AGENTS=true`, queues HTTPS updates for compatible registered
+   agents after the Master health check passes.
+
+Updates fetch from the checkout's configured `origin`.
 
 For example, update both the Master and its registered agents from `cleanup`:
 
 ```bash
-INSTALL_REF=cleanup ./install.sh
+UPDATE_AGENTS=true INSTALL_REF=cleanup ./install.sh
 ```
+
+### Agent updates over HTTPS
+
+`UPDATE_AGENTS=true` or `UPDATE_AGENTS=https` queues the amd64 and arm64 builds
+from the running Master release. Follow the reported `job_id` in **Jobs**.
+To start with selected hosts, use the administrator endpoint `POST /agent-updates`
+with a JSON body such as `{"agent_ids":["node-example"]}`. It returns queued,
+already-pending, unsupported and unknown hosts. Agents take work when they poll.
+If the Master changes builds before a node downloads a queued artifact, schedule
+a fresh job for the current build after the earlier job reports failure.
+
+The installer creates an Ed25519 signing key in the Master's enrollment PKI
+directory. Back up `update-signing.key` with the Master. The join bootstrap and
+SSH attachment helper provision the public key at
+`/etc/fleet-agent/update-signing.pub`. Agents verify the signed manifest, artifact
+size and SHA-256 before installing. The systemd update service keeps the previous
+binary and restores it if the replacement fails to start or authenticate with the
+Master. Host identity and credentials remain in their existing files.
+
+This requires a root-run `fleet-agent.service`, the standard binary path and the
+current Master signing key. Use the migration helper once for agents installed
+before HTTPS updates were added.
+
+#### Migrate an existing agent to HTTPS updates
+
+Update the Master first. On each existing node, run the following from its local
+console or through the VM platform's existing provisioning system. Use the same
+Master HTTPS URL and CA that the agent already trusts. The helper requires
+Python 3, OpenSSL 3 and a running agent with an individual token.
+
+```sh
+sudo sh -ec '
+  umask 077
+  script=$(mktemp)
+  trap '\''rm -f "$script"'\'' EXIT
+  curl --proto "=https" --fail --silent --show-error \
+    --cacert /etc/fleet-agent/master-ca.crt \
+    "${1%/}/agent/releases/migrate.py" -o "$script"
+  python3 "$script" migrate-https
+' fleet-migrate https://fleet.example.internal
+```
+
+The helper reads the running service's ID and token file, verifies the signed
+release and pins the Master signing key. It replaces the binary and confirms
+that the same agent registers HTTPS update support. The agent token, environment,
+systemd unit, and CA and Console files are retained. A failed restart or
+registration restores the previous executable and removes a signing pin added
+during that attempt. A successful rerun reports `already_enabled`. The migrated
+agent can take its next update from the normal HTTPS job queue.
+
+### Legacy agent updates over SSH
+
+Run `UPDATE_AGENTS=ssh ./install.sh` to use the legacy transport.
 
 Agent discovery uses the Master's database, including hosts joined through
 **Connect a Linux host**. SSH uses saved inventory usernames, ports and keys;
@@ -569,7 +713,7 @@ An active process check does not prove application compatibility; failed agents
 are never reported as updated. Custom binary paths and inactive agent services
 are left unchanged and reported for review.
 
-To update only the Master, use `UPDATE_AGENTS=false INSTALL_REF=cleanup ./install.sh`.
+To update only the Master, use `INSTALL_REF=cleanup ./install.sh`.
 Set `AGENT_UPDATE_WORKERS=1` for sequential agent updates (maximum: 16).
 
 If tracked files contain local changes, the installer stops before updating.
@@ -603,12 +747,16 @@ also be supplied through environment variables.
   separated by spaces or commas;
 - `ANSIBLE_USER` — SSH user for initial attachment and fallback user for agent updates;
 - `FLEET_SSH_IDENTITY` — private key for SSH attachment and agent updates;
-- `UPDATE_AGENTS` — update registered agents after Master installation, default `true`;
+- `UPDATE_AGENTS` — `true` or `https` to queue signed HTTPS updates, `ssh` for the
+  legacy transport, default `false`;
 - `AGENT_UPDATE_WORKERS` — concurrent SSH updates, default `4` (range 1–16);
 - `INSTALL_DIR` — repository/install directory, defaulting to
   `~/linux-central-management`;
 - `INSTALL_REF` — Git branch or ref to install, defaulting to `main`;
-- `REPO_URL` — alternate Git repository URL.
+- `REPO_URL` — Git URL for a new clone, defaulting to
+  `https://github.com/impsik/linux-central-management.git`. The installer uses
+  the existing checkout's `origin` for updates. An SSH remote requires a Git key.
+  Use `--local-checkout` to install a prepared checkout directly.
 
 ### Install the admin node without attaching an agent
 

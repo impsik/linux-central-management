@@ -1,17 +1,30 @@
 from __future__ import annotations
 
+import logging
 import re
+import time
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet, InvalidToken
-from ldap3 import ALL, NTLM, Connection, Server, Tls
-from ldap3.core.exceptions import LDAPAttributeError, LDAPException
+from ldap3 import ALL, AUTO_BIND_NONE, NTLM, Connection, Server, Tls
+from ldap3.core.exceptions import LDAPAttributeError, LDAPException, LDAPSocketOpenError
+from ldap3.core.results import (
+    RESULT_BUSY,
+    RESULT_INVALID_CREDENTIALS,
+    RESULT_SIZE_LIMIT_EXCEEDED,
+    RESULT_SUCCESS,
+    RESULT_UNAVAILABLE,
+)
 
 from ..config import settings
 
 
 _USER_RE = re.compile(r"^[A-Za-z0-9._@\\-]{1,128}$")
+_LDAP_TIMEOUT = 5
+_LDAP_RETRY_DELAY = 0.25
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -43,7 +56,7 @@ def decrypt_password(token: str | None) -> str:
     try:
         return _fernet().decrypt(str(token).encode("utf-8")).decode("utf-8")
     except InvalidToken as e:
-        raise ValueError("stored AD bind password cannot be decrypted") from e
+        raise RuntimeError("Stored Active Directory bind password cannot be decrypted") from e
 
 
 def normalize_username(username: str) -> str:
@@ -86,7 +99,46 @@ def _server_from_uri(server_uri: str, use_ssl_default: bool) -> Server:
     use_ssl = True if scheme == "ldaps" else False if scheme == "ldap" else bool(use_ssl_default)
     port = parsed.port or (636 if use_ssl else 389)
     tls = Tls(validate=2) if use_ssl else None
-    return Server(host, port=port, use_ssl=use_ssl, tls=tls, get_info=ALL)
+    return Server(host, port=port, use_ssl=use_ssl, tls=tls, get_info=ALL, connect_timeout=_LDAP_TIMEOUT)
+
+
+@contextmanager
+def _bound_connection(server_uri: str, use_ssl: bool, principal: str, password: str, *, verify_user: bool = False):
+    phase = "user bind" if verify_user else "directory lookup bind"
+    options = {"authentication": NTLM} if verify_user and "\\" in principal else {}
+    for attempt in range(2):
+        # ldap3 caches failed addresses in the Server object. A retry needs a fresh one.
+        server = _server_from_uri(server_uri, use_ssl)
+        conn = Connection(server, user=principal, password=password, auto_bind=AUTO_BIND_NONE,
+                          receive_timeout=_LDAP_TIMEOUT, **options)
+        try:
+            try:
+                # The user connection only verifies the password. It needs no schema lookups.
+                bound = conn.bind(read_server_info=not verify_user)
+            except LDAPSocketOpenError as error:
+                reason = type(error).__name__
+            else:
+                if bound:
+                    yield conn
+                    return
+                code = (conn.result or {}).get("result")
+                if verify_user and code == RESULT_INVALID_CREDENTIALS:
+                    raise ValueError("Invalid username or password")
+                reason = f"LDAP result {code}"
+                if code not in (RESULT_BUSY, RESULT_UNAVAILABLE):
+                    break
+        finally:
+            # Explicitly close the socket even if binding did not succeed.
+            if not conn.closed:
+                with suppress(LDAPException):
+                    conn.unbind()
+                if not conn.closed:
+                    conn.strategy.close()
+        if attempt == 0:
+            logger.info("Active Directory %s will retry (%s)", phase, reason)
+            time.sleep(_LDAP_RETRY_DELAY)
+    logger.warning("Active Directory %s failed (%s)", phase, reason)
+    raise RuntimeError("Active Directory is temporarily unavailable")
 
 
 def _search_user(conn: Connection, base_dn: str, search_filter: str) -> None:
@@ -117,7 +169,11 @@ def _search_user(conn: Connection, base_dn: str, search_filter: str) -> None:
             attributes=fallback_attrs,
             size_limit=2,
         )
-    if not ok or len(conn.entries) != 1:
+    code = (conn.result or {}).get("result")
+    if code not in (RESULT_SUCCESS, RESULT_SIZE_LIMIT_EXCEEDED):
+        logger.warning("Active Directory lookup search failed (LDAP result %s)", code)
+        raise RuntimeError("Active Directory is temporarily unavailable")
+    if not ok or code == RESULT_SIZE_LIMIT_EXCEEDED or len(conn.entries) != 1:
         raise ValueError("Invalid username or password")
 
 
@@ -142,29 +198,22 @@ def authenticate_ad(settings_row, username: str, password: str) -> ADAuthResult:
     if not bind_password:
         raise RuntimeError("Active Directory bind password is not configured")
 
-    server = _server_from_uri(server_uri, bool(getattr(settings_row, "ad_use_ssl", True)))
+    use_ssl = bool(getattr(settings_row, "ad_use_ssl", True))
     search_filter = user_filter.replace("{username}", _escape_filter_value(username_norm))
 
     try:
-        with Connection(server, user=bind_dn, password=bind_password, auto_bind=True) as conn:
+        with _bound_connection(server_uri, use_ssl, bind_dn, bind_password) as conn:
             _search_user(conn, base_dn, search_filter)
             entry = conn.entries[0]
             dn = str(getattr(entry, "distinguishedName", "") or entry.entry_dn or "").strip()
             display_name = str(getattr(entry, "displayName", "") or getattr(entry, "cn", "") or "").strip() or None
             email = str(getattr(entry, "mail", "") or "").strip() or None
-    except ValueError:
-        raise
-    except LDAPException as e:
-        raise RuntimeError(f"Active Directory lookup failed: {e}") from e
 
-    principal = _user_principal(username_norm, getattr(settings_row, "ad_domain", None), dn)
-    try:
-        kwargs = {"user": principal, "password": password, "auto_bind": True}
-        if "\\" in principal:
-            kwargs["authentication"] = NTLM
-        with Connection(server, **kwargs):
+        principal = _user_principal(username_norm, getattr(settings_row, "ad_domain", None), dn)
+        with _bound_connection(server_uri, use_ssl, principal, password, verify_user=True):
             pass
     except LDAPException as e:
-        raise ValueError("Invalid username or password") from e
+        logger.warning("Active Directory operation failed (%s)", type(e).__name__)
+        raise RuntimeError("Active Directory is temporarily unavailable") from e
 
     return ADAuthResult(username=username_norm, display_name=display_name, email=email, dn=dn)

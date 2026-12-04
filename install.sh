@@ -25,6 +25,20 @@ info() { printf '%b[INFO]%b %s\n' "$INFO_COLOR" "$INFO_RESET" "$*"; }
 warn() { printf '%b[WARNING]%b %s\n' "$WARN_COLOR" "$WARN_RESET" "$*" >&2; }
 err() { printf '%b[ERROR]%b %s\n' "$ERROR_COLOR" "$ERROR_RESET" "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+uses_apt() (
+  have apt-get || return 1
+  if [ -r /etc/os-release ]; then
+    . /etc/os-release
+  fi
+  for family in ${ID:-} ${ID_LIKE:-}; do
+    case "$family" in
+      debian|ubuntu|linuxmint|pop|raspbian|kali|devuan) return 0 ;;
+      rhel|redhat|fedora|centos|rocky|almalinux|ol|oracle|amzn|scientific|suse|opensuse) return 1 ;;
+    esac
+  done
+  ! have rpm
+)
 is_tty() { ( : < /dev/tty ) 2>/dev/null; }
 
 prompt() {
@@ -173,8 +187,11 @@ preflight() {
   for tool in curl timeout getent ss; do
     have "$tool" || preflight_fail "Missing $tool. Install curl, coreutils, libc utilities and iproute2 (iproute on RPM systems), then rerun."
   done
-  if ! have apt-get; then
-    for tool in git python3 openssl docker ansible go; do
+  if ! uses_apt; then
+    set -- git python3 openssl docker
+    [ -z "$deploy_hosts" ] || set -- "$@" ansible go
+    [ "$update_agents" != "ssh" ] || set -- "$@" ansible-inventory
+    for tool in "$@"; do
       have "$tool" || preflight_fail "Missing $tool. Follow README > Red Hat / Rocky Linux / AlmaLinux preparation, then rerun."
     done
     if have docker; then
@@ -206,7 +223,14 @@ preflight() {
   if [ -f "$fleet_ca_cert" ] && ! sudo_cmd test -f "${fleet_ca_cert%.crt}.key"; then
     preflight_fail "The existing CA has no matching private key (${fleet_ca_cert%.crt}.key). Restore the key before rerunning."
   fi
-  if [ -d "$APP_DIR/.git" ] && have git; then
+  if [ "$local_checkout" = "true" ]; then
+    if ! have git || ! [ -e "$APP_DIR/.git" ] || ! is_application_checkout "$APP_DIR" ||
+       ! git -C "$APP_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+      preflight_fail "--local-checkout requires a complete Git checkout at $APP_DIR. Run that checkout's install.sh or set INSTALL_DIR."
+    else
+      info "Using the existing checkout at $APP_DIR without Git network access"
+    fi
+  elif [ -e "$APP_DIR/.git" ] && have git; then
     if ! git -C "$APP_DIR" diff --quiet || ! git -C "$APP_DIR" diff --cached --quiet; then
       preflight_fail "Tracked changes exist in $APP_DIR. Commit or stash them before installation; preflight has not changed them."
     fi
@@ -234,8 +258,17 @@ preflight() {
       info "DNS: $application_host resolves to $fleet_server_ip"
     fi
   fi
-  if have timeout && have git; then
-    if ! GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --exit-code "$REPO_URL" "$INSTALL_REF" >/dev/null 2>&1; then
+  if [ "$local_checkout" = "true" ]; then
+    :
+  elif have timeout && have git; then
+    if [ -e "$APP_DIR/.git" ]; then
+      git_check_dir="$APP_DIR"
+      git_check_remote="origin"
+    else
+      git_check_dir="."
+      git_check_remote="$REPO_URL"
+    fi
+    if ! GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$git_check_dir" ls-remote --exit-code "$git_check_remote" "$INSTALL_REF" >/dev/null 2>&1; then
       preflight_fail "Cannot reach repository/ref $INSTALL_REF. Check REPO_URL, network access and Git credentials, then rerun."
     else
       info "Git repository and installation ref are reachable"
@@ -260,8 +293,8 @@ preflight() {
 }
 
 install_packages() {
-  if ! have apt-get; then
-    warn "apt-get not found. Please install: git curl ca-certificates docker docker-compose plugin python3 openssl ansible-core golang-go"
+  if ! uses_apt; then
+    info "Using the OS packages checked during preflight"
     return
   fi
 
@@ -277,13 +310,17 @@ install_packages() {
     compose_pkg="docker-compose"
   fi
 
-  ansible_pkg="ansible-core"
-  if ! apt-cache show ansible-core >/dev/null 2>&1 && apt-cache show ansible >/dev/null 2>&1; then
-    ansible_pkg="ansible"
+  set -- git curl openssh-client ca-certificates openssl python3 docker.io
+  [ -z "$compose_pkg" ] || set -- "$@" "$compose_pkg"
+  if [ -n "$deploy_hosts" ] || [ "$update_agents" = "ssh" ]; then
+    ansible_pkg="ansible-core"
+    if ! apt-cache show ansible-core >/dev/null 2>&1 && apt-cache show ansible >/dev/null 2>&1; then
+      ansible_pkg="ansible"
+    fi
+    set -- "$@" "$ansible_pkg"
   fi
-
-  # ansible-core and golang-go are used by optional agent deployment.
-  run_logged "Installing required packages" sudo_cmd apt-get install -y git curl openssh-client ca-certificates openssl python3 docker.io "$ansible_pkg" golang-go $compose_pkg
+  [ -z "$deploy_hosts" ] || set -- "$@" golang-go
+  run_logged "Installing required packages" sudo_cmd apt-get install -y "$@"
 
   if have systemctl; then
     sudo_cmd systemctl enable --now docker >/dev/null 2>&1 || true
@@ -291,14 +328,9 @@ install_packages() {
 }
 
 ensure_repo() {
-  if [ -f "server/app/main.py" ] && [ -f "deploy/docker/docker-compose.yml" ]; then
-    APP_DIR="$(pwd)"
-    update_existing_checkout
-    return
-  fi
-
-  if [ -d "$INSTALL_DIR/.git" ]; then
-    APP_DIR="$INSTALL_DIR"
+  if [ "$local_checkout" = "true" ]; then
+    return 0
+  elif [ -e "$APP_DIR/.git" ]; then
     update_existing_checkout
     return
   fi
@@ -307,6 +339,10 @@ ensure_repo() {
   mkdir -p "$(dirname "$INSTALL_DIR")"
   run_logged "Downloading application code" git clone --branch "$INSTALL_REF" "$REPO_URL" "$INSTALL_DIR"
   APP_DIR="$INSTALL_DIR"
+}
+
+is_application_checkout() {
+  [ -f "$1/server/app/main.py" ] && [ -f "$1/deploy/docker/docker-compose.yml" ]
 }
 
 update_existing_checkout() {
@@ -388,10 +424,6 @@ write_inventory() {
       fi
     fi
   done
-}
-
-should_deploy_agents() {
-  [ "$advanced" != "true" ] || confirm "Build and deploy fleet-agent to listed hosts now?" "y"
 }
 
 docker_compose() {
@@ -509,10 +541,10 @@ prepare_https() (
     sudo_cmd install -m 0644 "$ca_cert" /etc/pki/ca-trust/source/anchors/fleet-internal-ca.crt
     sudo_cmd update-ca-trust extract
   fi
-  if ! getent hosts "$server_host" 2>/dev/null | awk -v ip="$server_ip" '$1 == ip {found=1} END {exit !found}'; then
-    info "Adding local fallback resolution for $server_host"
-    printf '%s %s\n' "$server_ip" "$server_host" | sudo_cmd tee -a /etc/hosts >/dev/null
-  fi
+  info "Persisting local fallback resolution for $server_host"
+  sudo_cmd python3 -c "$(cat "$APP_DIR/server/app/templates/master-hosts.py")
+import sys
+ensure_master_hosts(sys.argv[1], sys.argv[2])" "$server_host" "$server_ip"
 
   cat > "$work_dir/server-ext.cnf" <<EOF
 basicConstraints=critical,CA:FALSE
@@ -547,12 +579,12 @@ EOF
       err "TCP port 443 is already in use by another service. Choose the externally managed reverse proxy option."
     fi
   fi
-  if have apt-get; then
+  if uses_apt; then
     run_logged "Installing nginx" sudo_cmd apt-get install -y nginx
   elif ! have nginx; then
-    err "nginx is not installed and apt-get is unavailable"
+    err "Install nginx with your distribution's package manager, then rerun the installer"
   fi
-  if have apt-get; then
+  if uses_apt; then
     sudo_cmd mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
   else
     sudo_cmd mkdir -p /etc/nginx/conf.d
@@ -598,7 +630,7 @@ server {
     }
 }
 EOF
-  if have apt-get; then
+  if uses_apt; then
     sudo_cmd install -m 0644 "$work_dir/nginx-fleet" /etc/nginx/sites-available/fleet
     [ ! -L /etc/nginx/sites-enabled/default ] || sudo_cmd unlink /etc/nginx/sites-enabled/default
     if [ -e /etc/nginx/sites-enabled/fleet ] || [ -L /etc/nginx/sites-enabled/fleet ]; then
@@ -670,7 +702,7 @@ installation_fingerprint() (
   cd "$APP_DIR"
   fingerprint_work="$(mktemp -d)"
   trap 'rm -rf "$fingerprint_work"' EXIT
-  git ls-files --cached --others --exclude-standard -z -- .dockerignore install.sh agent server deploy scripts > "$fingerprint_work/files" || exit 1
+  git ls-files --cached --others --exclude-standard -z -- .dockerignore install.sh package.json package-lock.json agent server deploy scripts > "$fingerprint_work/files" || exit 1
   xargs -0 sha256sum < "$fingerprint_work/files" > "$fingerprint_work/hashes" || exit 1
   sha256sum "$root_env" "$docker_env" >> "$fingerprint_work/hashes" || exit 1
   sha256sum "$fingerprint_work/hashes" | awk '{print $1}'
@@ -744,11 +776,6 @@ attach_hosts_with_recovery() {
 }
 
 update_existing_agents() (
-  case "${UPDATE_AGENTS:-true}" in
-    false|no|0) info "Existing agent updates skipped (UPDATE_AGENTS=false)"; return 0 ;;
-    true|yes|1) ;;
-    *) warn "UPDATE_AGENTS must be true or false"; return 1 ;;
-  esac
   record_install_stage "agent-update"
   update_work="$(mktemp -d)" || return 1
   trap 'rm -rf "$update_work"' EXIT
@@ -794,6 +821,37 @@ with SessionLocal() as db:
     --workers "${AGENT_UPDATE_WORKERS:-4}" --report "$update_report" "$@"
 )
 
+queue_https_agent_updates() (
+  record_install_stage "agent-update"
+  cd "$APP_DIR/deploy/docker" || return 1
+  docker_compose exec -T server python -c '
+import json
+from app.db import SessionLocal
+from app.services.agent_releases import queue_agent_update
+with SessionLocal() as db:
+    print(json.dumps(queue_agent_update(db), indent=2))
+'
+)
+
+prepare_agent_signing_key() {
+  sudo_cmd sh -eu -c '
+    umask 077
+    cd "$1"
+    if [ ! -f update-signing.key ]; then
+      k=$(mktemp .update-signing.XXXXXX)
+      trap '\''rm -f "$k"'\'' EXIT
+      openssl genpkey -algorithm ED25519 -out "$k"
+      ln "$k" update-signing.key || test -s update-signing.key
+    fi
+    chmod 600 update-signing.key
+    p=$(mktemp .update-public.XXXXXX)
+    trap '\''rm -f "${k:-}" "$p"'\'' EXIT
+    openssl pkey -in update-signing.key -pubout -out "$p"
+    chmod 644 "$p"
+    mv -f "$p" update-signing.pub
+  ' sh "$1"
+}
+
 main() {
   say "Linux Central Management installer"
   say "----------------------------------"
@@ -801,17 +859,23 @@ main() {
   advanced="${INSTALL_ADVANCED:-false}"
   check_only="${INSTALL_CHECK_ONLY:-false}"
   resume="${INSTALL_RESUME:-false}"
+  local_checkout=""
   for option in "$@"; do
     case "$option" in
       --advanced) advanced="true" ;;
       --check) check_only="true" ;;
       --resume) resume="true" ;;
+      --local-checkout) local_checkout="true" ;;
       --help|-h)
-        say "Usage: sh install.sh [--check] [--advanced] [--resume]"
+        say "Usage: sh install.sh [--check] [--advanced] [--resume] [--local-checkout]"
         say "  --check     Run preflight only; do not install or write configuration"
-        say "  --advanced  Include CA/IP, token rotation and initial agent options"
+        say "  --advanced  Include CA/IP and token rotation options"
         say "  --resume    Reuse saved answers/ref and skip rebuilding an unchanged healthy Master"
-        say "  Existing agents are updated over SSH by default (UPDATE_AGENTS=false to skip)."
+        say "  --local-checkout  Install the existing checkout without fetching or changing Git files"
+        say "  Add hosts over HTTPS from Connect a Linux host in the web UI."
+        say "  Optional SSH/Ansible attachment: ./add-host.sh or ATTACH_HOSTS=host ./install.sh"
+        say "  Queue signed HTTPS agent updates: UPDATE_AGENTS=true ./install.sh"
+        say "  Legacy SSH agent updates: UPDATE_AGENTS=ssh ./install.sh"
         return 0 ;;
       *) err "Unknown option: $option. Run sh install.sh --help." ;;
     esac
@@ -825,7 +889,10 @@ main() {
     *) INSTALL_DIR="$(pwd)/$INSTALL_DIR" ;;
   esac
   APP_DIR="$INSTALL_DIR"
-  if [ -f "server/app/main.py" ] && [ -f "deploy/docker/docker-compose.yml" ]; then
+  script_dir="$(CDPATH='' cd "$(dirname -- "$0")" && pwd -P)"
+  if is_application_checkout "$script_dir"; then
+    APP_DIR="$script_dir"
+  elif is_application_checkout .; then
     APP_DIR="$(pwd)"
   fi
   docker_env="$APP_DIR/deploy/docker/.env"
@@ -833,7 +900,9 @@ main() {
   resume_file="$APP_DIR.install-progress"
   if [ "$resume" = "true" ]; then
     [ -f "$resume_file" ] || err "No saved installation progress. Run ./install.sh normally first."
-    info "Resuming installation from: $(get_env_value "$resume_file" STAGE)"
+    saved_stage="$(get_env_value "$resume_file" STAGE)"
+    info "Resuming installation from: $saved_stage"
+    [ -n "$local_checkout" ] || local_checkout="$(get_env_value "$resume_file" LOCAL_CHECKOUT)"
     if [ -z "$INSTALL_REF_WAS_SET" ]; then
       saved_ref="$(get_env_value "$resume_file" INSTALL_REF)"
       INSTALL_REF="${saved_ref:-$INSTALL_REF}"
@@ -842,9 +911,20 @@ main() {
     FLEET_SERVER_IP="${FLEET_SERVER_IP:-$(get_env_value "$resume_file" FLEET_SERVER_IP)}"
     FLEET_CA_CERT="${FLEET_CA_CERT:-$(get_env_value "$resume_file" FLEET_CA_CERT)}"
     INSTALL_NGINX="${INSTALL_NGINX:-$(get_env_value "$resume_file" INSTALL_NGINX)}"
-    ATTACH_HOSTS="${ATTACH_HOSTS-$(get_env_value "$resume_file" ATTACH_HOSTS)}"
     ANSIBLE_USER="${ANSIBLE_USER:-$(get_env_value "$resume_file" ANSIBLE_USER)}"
+    if [ "$saved_stage" != "complete" ]; then
+      ATTACH_HOSTS="${ATTACH_HOSTS-$(get_env_value "$resume_file" ATTACH_HOSTS)}"
+      UPDATE_AGENTS="${UPDATE_AGENTS-$(get_env_value "$resume_file" UPDATE_AGENTS)}"
+    fi
   fi
+  local_checkout="${local_checkout:-false}"
+  deploy_hosts="${ATTACH_HOSTS:-}"
+  case "${UPDATE_AGENTS:-false}" in
+    false|no|0) update_agents="false" ;;
+    true|yes|1|https) update_agents="https" ;;
+    ssh) update_agents="ssh" ;;
+    *) err "UPDATE_AGENTS must be true (HTTPS), ssh, or false" ;;
+  esac
   docker_env_existing="false"
   [ -f "$docker_env" ] && docker_env_existing="true"
 
@@ -921,10 +1001,13 @@ main() {
   (umask 077; touch "$resume_file")
   chmod 600 "$resume_file"
   set_env_value "$resume_file" INSTALL_REF "$INSTALL_REF"
+  set_env_value "$resume_file" LOCAL_CHECKOUT "$local_checkout"
   set_env_value "$resume_file" FLEET_HOSTNAME "$application_host"
   set_env_value "$resume_file" FLEET_SERVER_IP "$fleet_server_ip"
   set_env_value "$resume_file" FLEET_CA_CERT "$fleet_ca_cert"
   set_env_value "$resume_file" INSTALL_NGINX "$install_nginx"
+  set_env_value "$resume_file" ATTACH_HOSTS "$deploy_hosts"
+  set_env_value "$resume_file" UPDATE_AGENTS "$update_agents"
   trap install_exit_hint EXIT
   trap 'exit 130' INT
   trap 'exit 143' HUP TERM
@@ -963,7 +1046,7 @@ main() {
     bootstrap_password_display="$bootstrap_password"
   else
     bootstrap_password="$current_bootstrap_password"
-    bootstrap_password_display="preserved existing value in $docker_env"
+    bootstrap_password_display=""
     info "Preserved existing BOOTSTRAP_PASSWORD"
   fi
 
@@ -1024,16 +1107,11 @@ main() {
       ;;
   esac
 
-  deploy_hosts="${ATTACH_HOSTS:-}"
-  if [ -z "$deploy_hosts" ] && { [ "$advanced" = "true" ] || [ "$docker_env_existing" = "false" ]; }; then
-    deploy_hosts="$(prompt "First managed host(s) (space/comma separated, blank to add later)" "")"
-  fi
   ansible_user=""
   if [ -n "$deploy_hosts" ]; then
     ansible_user="${ANSIBLE_USER:-$(prompt "SSH username for managed hosts" "$(id -un 2>/dev/null || printf ubuntu)")}"
   fi
 
-  set_env_value "$resume_file" ATTACH_HOSTS "$deploy_hosts"
   set_env_value "$resume_file" ANSIBLE_USER "$ansible_user"
 
   case "$server_url" in
@@ -1092,14 +1170,16 @@ main() {
   sudo_cmd install -m 0644 "$fleet_ca_cert" "$enrollment_pki_dir/master-ca.crt"
   sudo_cmd install -m 0644 "$terminal_ca_cert" "$enrollment_pki_dir/terminal-ca.crt"
   sudo_cmd install -m 0600 "${terminal_ca_cert%.crt}.key" "$enrollment_pki_dir/terminal-ca.key"
+  prepare_agent_signing_key "$enrollment_pki_dir"
   set_env_value "$docker_env" FLEET_ENROLLMENT_PKI_DIR "$enrollment_pki_dir"
   set_env_value "$docker_env" FLEET_ENROLLMENT_MASTER_IP "$fleet_server_ip"
+  set_env_value "$docker_env" FLEET_PUBLIC_URL "$server_url"
   terminal_ca_b64="$(sudo_cmd base64 "$terminal_ca_cert" | tr -d '\r\n')"
   set_env_value "$docker_env" "AGENT_TERMINAL_TLS_CA_B64" "$terminal_ca_b64"
 
   chmod 600 "$docker_env" "$root_env"
 
-  write_inventory "$deploy_hosts" "$ansible_user"
+  [ -z "$deploy_hosts" ] || write_inventory "$deploy_hosts" "$ansible_user"
 
   start_server_stack
   server_ready="true"
@@ -1107,6 +1187,10 @@ main() {
   # An external proxy may still need configuration; return the setup instructions promptly.
   [ "$install_nginx" = "true" ] || health_attempts=1
   if ! wait_for_health "$server_url" "$fleet_ca_cert" "$health_attempts"; then
+    if [ "$install_nginx" = "true" ]; then
+      record_install_stage "server-health"
+      err "Master did not pass the HTTPS health check at $server_url. Check the application and nginx logs."
+    fi
     server_ready="false"
     warn "Agent deployment is deferred until $server_url is reachable with a trusted certificate."
   fi
@@ -1115,24 +1199,28 @@ main() {
   if [ -n "$deploy_hosts" ]; then
     if [ "$server_ready" != "true" ]; then
       warn "Skipped agent deployment. Finish the reverse proxy setup, then run: cd $APP_DIR && ./add-host.sh"
-    elif should_deploy_agents; then
-      attach_hosts_with_recovery
     else
-      node_attach_deferred="true"
-      warn "Skipped agent deploy. You can run it later:"
-      say "  cd $APP_DIR && ./add-host.sh"
+      attach_hosts_with_recovery
+      [ "$node_attach_deferred" = "true" ] || set_env_value "$resume_file" ATTACH_HOSTS ""
     fi
   fi
 
   agent_update_failed="false"
-  if [ "$server_ready" = "true" ]; then
-    info "Checking existing agents for updates"
-    if update_existing_agents; then
-      info "Existing agent update stage completed"
+  if [ "$server_ready" = "true" ] && [ "$update_agents" != "false" ]; then
+    if { [ "$update_agents" = "https" ] && queue_https_agent_updates; } ||
+       { [ "$update_agents" = "ssh" ] && update_existing_agents; }; then
+      if [ "$update_agents" = "https" ]; then
+        info "HTTPS scheduling finished. Follow the job and per-host results in Jobs."
+      else
+        info "Existing agent update stage completed"
+      fi
+      set_env_value "$resume_file" UPDATE_AGENTS false
     else
       agent_update_failed="true"
       warn "Some agents could not be updated. Master remains installed; rerun ./install.sh --resume after resolving the reported errors."
-      warn "Agent update results (when available): $APP_DIR/agent-update-results.json"
+      if [ "$update_agents" = "ssh" ]; then
+        warn "Agent update results (when available): $APP_DIR/agent-update-results.json"
+      fi
     fi
   fi
 
@@ -1161,17 +1249,21 @@ main() {
     say "Expected URL: $server_url/"
     say "Proxy upstream: http://127.0.0.1:18000"
   fi
-  say "Next: sign in, complete MFA setup, then follow Connect your first Linux host."
+  say "Next: sign in, complete MFA setup, then open Connect a Linux host and create a join command."
   if [ -n "$final_terminal_token" ]; then
     say "Console: enabled on Master; managed hosts also need Console configured."
   else
     say "Console: disabled. Rerun ./install.sh to enable it later."
   fi
   say "Trust this CA on your browser machine: $fleet_ca_cert"
-  say "To add a host later: cd $APP_DIR && ./add-host.sh"
+  say "Optional SSH/Ansible attachment: cd $APP_DIR && ./add-host.sh"
   say "Advanced setup remains available with: ./install.sh --advanced"
   say "Login: $bootstrap_user"
-  say "Password: $bootstrap_password_display"
+  if is_tty && [ -n "$bootstrap_password_display" ]; then
+    printf 'Password: %s\n' "$bootstrap_password_display" > /dev/tty
+  else
+    say "Bootstrap password is in the protected configuration file: $docker_env"
+  fi
   say ""
   say "Installation log: ${FLEET_INSTALL_LOG:-not enabled}"
   say "Config files:"

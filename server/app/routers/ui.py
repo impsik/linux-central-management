@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import mimetypes
 from pathlib import Path
+from urllib.parse import urlencode
 
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -16,6 +17,13 @@ from ..version import APP_VERSION
 router = APIRouter(tags=["ui"])
 
 TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
+
+
+def login_url_for_request(request: Request) -> str:
+    job_id = request.query_params.get("job", "")
+    if job_id and len(job_id) <= 128:
+        return "/login?" + urlencode({"job": job_id})
+    return "/login"
 
 
 def _compute_asset_version() -> str:
@@ -87,7 +95,7 @@ def terminal_popup_page(request: Request, user: AppUser = Depends(require_ui_use
 def ui(request: Request, db: Session = Depends(get_db)):
     user = get_current_user_from_request(request, db)
     if not user:
-        return RedirectResponse(url="/login", status_code=302)
+        return RedirectResponse(url=login_url_for_request(request), status_code=302)
 
     # Avoid caching during rapid UI iteration; otherwise browsers may keep old JS.
     return HTMLResponse(

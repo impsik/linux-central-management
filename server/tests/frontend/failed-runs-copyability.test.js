@@ -72,7 +72,8 @@ describe('failed runs copyability UI', () => {
     expect(src).toContain("qs.set('agent_id', agentId)");
     expect(src).toContain("qs.set('created_by', owner)");
     expect(src).toContain("qs.set('attention', attention)");
-    expect(src).toContain('fetch(`/jobs/${encodeURIComponent(jobId)}`');
+    expect(src).toContain("fetch('/jobs/' + encodeURIComponent(session.id)");
+    expect(src).toContain('id="job-detail-runs"');
     expect(src).toContain('old queued');
     expect(src).toContain('is_old_queued');
     expect(src).toContain('queued_warn_after_seconds');

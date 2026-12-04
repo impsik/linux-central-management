@@ -13,12 +13,16 @@ from ..config import settings
 from ..db import SessionLocal, get_db
 from ..dispatcher import dispatcher
 from ..models import HostUser, Host, HostCVEStatus, HostLoadMetric, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun
-from ..schemas import AgentRegister, JobEvent, PackageUpdatesInventory, PackagesInventory
+from ..schemas import AgentRegister, CVEAutoPatchResult, JobEvent, PackageHistoryInventory, PackageUpdatesInventory, PackagesInventory, PatchHistoryInventory, RebootCheck
 from ..services.agents import get_client_ip
+from ..services.package_patch_evidence import record_cve_patch_evidence
+from ..services.package_history import record_package_history
 from ..services.agent_auth import hash_agent_token, require_agent_token_dep
 from ..services.audit import log_event
 from ..services.background import run_blocking
-from ..services.jobs import claim_queued_job_for_agent, create_job_with_runs
+from ..services.hosts import record_package_update_check, record_reboot_check
+from ..services.jobs import CVE_AUTO_PATCH, claim_queued_job_for_agent, create_job_with_runs
+from ..services.package_manager import inventory_package_manager, package_version_comparator
 
 router = APIRouter(prefix="/agent", tags=["agent"], dependencies=[Depends(require_agent_token_dep)])
 
@@ -114,7 +118,9 @@ def agent_register(payload: AgentRegister, request: Request, db: Session = Depen
             "os_id": payload.os_id,
             "os_version": payload.os_version,
             "kernel": payload.kernel,
+            "virtual_machine": payload.virtual_machine,
             "agent_version": payload.agent_version,
+            "agent_update_key": payload.agent_update_key,
             "labels": payload.labels or {},
             "last_seen": now,
         }
@@ -146,8 +152,11 @@ def agent_register(payload: AgentRegister, request: Request, db: Session = Depen
         host.os_id = payload.os_id
         host.os_version = payload.os_version
         host.kernel = payload.kernel
+        if payload.virtual_machine is not None:
+            host.virtual_machine = payload.virtual_machine
         if payload.agent_version:
             host.agent_version = payload.agent_version
+        host.agent_update_key = payload.agent_update_key
 
         # Preserve UI-managed metadata (e.g. role/env) when agent re-registers without labels.
         existing_labels = dict(host.labels or {}) if isinstance(host.labels, dict) else {}
@@ -214,35 +223,67 @@ def agent_heartbeat(
 @router.post("/inventory/packages")
 def agent_inventory_packages(payload: PackagesInventory, request: Request, db: Session = Depends(get_db)):
     _ensure_agent_identity(request, payload.agent_id)
-    host = db.execute(select(Host).where(Host.agent_id == payload.agent_id)).scalar_one_or_none()
+    # Serialize replacement snapshots for this host, including concurrent retries.
+    host = db.scalar(select(Host).where(Host.agent_id == payload.agent_id).with_for_update())
     if not host:
         _audit_unknown_agent(db, request, payload.agent_id, "inventory_packages")
         raise HTTPException(404, "unknown agent")
 
     collected_at = datetime.fromtimestamp(payload.collected_at_unix, tz=timezone.utc)
-    manager = (payload.manager or "dpkg").strip().lower()
-    if manager not in {"dpkg", "rpm"}:
-        manager = "dpkg"
+    try:
+        manager = inventory_package_manager(host.os_id, payload.manager)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    compare_versions = package_version_comparator(manager)
+    packages: dict[tuple[str, str], str] = {}
+    for package in payload.packages:
+        name = package.get("name")
+        version = package.get("version")
+        arch = package.get("arch") or "amd64"
+        if not all(isinstance(value, str) and value for value in (name, version, arch)):
+            continue
+        if manager == "rpm" and name == "gpg-pubkey":
+            continue  # RPM represents imported package-signing keys as entries in its database.
+        key = (name, arch)
+        previous = packages.get(key)
+        # Inventory has one row per package and architecture; RPM can retain several versions.
+        if previous is None or compare_versions(version, previous) > 0:
+            packages[key] = version
 
     db.execute(delete(HostPackage).where(HostPackage.host_id == host.id))
     db.execute(delete(HostCVEStatus).where(HostCVEStatus.host_id == host.id))
-    for p in payload.packages:
-        name = p.get("name")
-        ver = p.get("version")
-        if not name or not ver:
-            continue
-        db.add(
-            HostPackage(
-                host_id=host.id,
-                name=name,
-                version=ver,
-                arch=p.get("arch", "amd64"),
-                manager=manager,
-                collected_at=collected_at,
-            )
+    db.add_all(
+        HostPackage(
+            host_id=host.id, name=name, arch=arch, version=version, manager=manager, collected_at=collected_at,
         )
+        for (name, arch), version in packages.items()
+    )
 
     host.last_seen = datetime.now(timezone.utc)
+    db.commit()
+    return {"ok": True, "packages": len(packages)}
+
+
+@router.post("/inventory/patch-history")
+def agent_inventory_patch_history(payload: PatchHistoryInventory, request: Request, db: Session = Depends(get_db)):
+    _ensure_agent_identity(request, payload.agent_id)
+    host = db.scalar(select(Host).where(Host.agent_id == payload.agent_id))
+    if not host:
+        _audit_unknown_agent(db, request, payload.agent_id, "inventory_patch_history")
+        raise HTTPException(404, "unknown agent")
+    record_cve_patch_evidence(db, host, payload)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/inventory/package-history")
+def agent_inventory_package_history(payload: PackageHistoryInventory, request: Request, db: Session = Depends(get_db)):
+    _ensure_agent_identity(request, payload.agent_id)
+    host = db.scalar(select(Host).where(Host.agent_id == payload.agent_id))
+    if not host:
+        _audit_unknown_agent(db, request, payload.agent_id, "inventory_package_history")
+        raise HTTPException(404, "unknown agent")
+    record_package_history(db, host, payload)
     db.commit()
     return {"ok": True}
 
@@ -250,16 +291,16 @@ def agent_inventory_packages(payload: PackagesInventory, request: Request, db: S
 @router.post("/inventory/package-updates")
 def agent_inventory_package_updates(payload: PackageUpdatesInventory, request: Request, db: Session = Depends(get_db)):
     _ensure_agent_identity(request, payload.agent_id)
-    host = db.execute(select(Host).where(Host.agent_id == payload.agent_id)).scalar_one_or_none()
+    host = db.scalar(select(Host).where(Host.agent_id == payload.agent_id).with_for_update())
     if not host:
         _audit_unknown_agent(db, request, payload.agent_id, "inventory_package_updates")
         raise HTTPException(404, "unknown agent")
 
     checked_at = datetime.fromtimestamp(payload.checked_at_unix, tz=timezone.utc)
 
-    # Persist host-level reboot-needed flag if provided
-    if payload.reboot_required is not None and hasattr(host, "reboot_required"):
-        host.reboot_required = bool(payload.reboot_required)
+    if not record_package_update_check(host, checked_at, payload.reboot_required, payload.reboot_check):
+        db.commit()
+        return {"ok": True, "updates": len(payload.updates), "checked_at": checked_at.isoformat()}
 
     db.execute(delete(HostPackageUpdate).where(HostPackageUpdate.host_id == host.id))
 
@@ -456,9 +497,24 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
             # The savepoint preserves the job result and the previous cache on failure.
             pass
 
+    auto_patch_result = None
+    if host and job.job_type == CVE_AUTO_PATCH and payload.status in ("success", "failed") and payload.stdout:
+        try:
+            auto_patch_result = CVEAutoPatchResult.model_validate_json(payload.stdout)
+        except ValueError:
+            pass  # An older agent may not support this job type.
+        else:
+            run.result = auto_patch_result.model_dump(mode="json")
+            if auto_patch_result.reboot_check:
+                db.flush()
+                db.refresh(host, with_for_update=True)
+                record_reboot_check(host, auto_patch_result.reboot_check)
+
     # Package upgrades change installed versions and may resolve CVEs. Invalidate stale
     # host CVE results immediately and queue inventory so package snapshots catch up.
-    if payload.status == "success" and job.job_type in ("pkg-upgrade", "pkg-install", "pkg-reinstall", "dist-upgrade"):
+    if (payload.status == "success" and job.job_type in (
+        "pkg-upgrade", "cve-upgrade", "pkg-install", "pkg-reinstall", "dist-upgrade", "pkg-autoremove",
+    )) or (auto_patch_result and auto_patch_result.outcome == "applied"):
         try:
             with db.begin_nested():
                 host = db.execute(select(Host).where(Host.agent_id == payload.agent_id)).scalar_one_or_none()
@@ -496,24 +552,19 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
     if payload.status == "success" and job.job_type == "query-pkg-updates" and payload.stdout:
         try:
             with db.begin_nested():
-
-                host = db.execute(select(Host).where(Host.agent_id == payload.agent_id)).scalar_one_or_none()
-                if host:
-                    data = json.loads(payload.stdout or "{}")
-                    checked_at_str = data.get("checked_at")
-                    try:
-                        checked_at = (
-                            datetime.fromisoformat(checked_at_str.replace("Z", "+00:00"))
-                            if checked_at_str
-                            else now
-                        )
-                    except Exception:
-                        checked_at = now
-
-                    # host-level reboot flag
-                    if hasattr(host, "reboot_required"):
-                        host.reboot_required = bool(data.get("reboot_required") or False)
-
+                host = db.scalar(
+                    select(Host).where(Host.agent_id == payload.agent_id).with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                data = json.loads(payload.stdout)
+                checked_at_str = data.get("checked_at")
+                try:
+                    checked_at = datetime.fromisoformat(checked_at_str.replace("Z", "+00:00")) if checked_at_str else now
+                except (AttributeError, ValueError):
+                    checked_at = now
+                reboot_required = data.get("reboot_required")
+                reboot_check = RebootCheck.model_validate(data["reboot_check"]) if data.get("reboot_check") else None
+                if host and record_package_update_check(host, checked_at, reboot_required, reboot_check):
                     updates = data.get("updates", []) or []
                     db.execute(delete(HostPackageUpdate).where(HostPackageUpdate.host_id == host.id))
                     for u in updates:
@@ -536,6 +587,16 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
         except Exception:
             # The savepoint preserves the job result and the previous cache on failure.
             pass
+
+    if host and payload.status == "success" and job.job_type == "check-reboot" and payload.stdout:
+        try:
+            check = RebootCheck.model_validate_json(payload.stdout)
+        except ValueError:
+            pass  # Legacy agents did not send a check timestamp.
+        else:
+            db.flush()
+            db.refresh(host, with_for_update=True)
+            record_reboot_check(host, check)
 
     # Persist a lightweight metrics snapshot when a metrics job completes
     if payload.status == "success" and job.job_type == "query-metrics" and payload.stdout:

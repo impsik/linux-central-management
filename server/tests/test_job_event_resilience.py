@@ -107,11 +107,11 @@ def test_registration_discovers_users_without_live_refresh(job_db):
         job_nonce=job['job_nonce'], status='success', exit_code=0,
         stdout=json.dumps({'users': [
             {'username': 'root', 'uid': '0', 'gid': '0'},
-            {'username': 'imre', 'uid': '1000', 'gid': '1000', 'has_sudo': True},
+            {'username': 'operator-a', 'uid': '1000', 'gid': '1000', 'has_sudo': True},
         ]})), request, job_db)
     job_db.expire_all()
     users = job_db.execute(select(HostUser).order_by(HostUser.uid)).scalars().all()
-    assert [(u.username, u.uid) for u in users] == [('root', 0), ('imre', 1000)]
+    assert [(u.username, u.uid) for u in users] == [('root', 0), ('operator-a', 1000)]
     assert users[1].has_sudo is True
 
 

@@ -86,7 +86,7 @@ def test_existing_binary_but_old_running_process_is_restarted(remote, monkeypatc
 def test_saved_ssh_inventory_and_ipv6_are_supported():
     updater = load('update-agents')
     inventory = {'_meta': {'hostvars': {'node-1': {'ansible_host': '2001:db8::1', 'ansible_user': 'operator', 'ansible_port': 2222}}}}
-    args = updater.target_for({'hostname': 'node-1', 'ip_address': '192.0.2.1'}, inventory, 'imre', None)
+    args = updater.target_for({'hostname': 'node-1', 'ip_address': '192.0.2.1'}, inventory, 'operator-a', None)
     assert args[-1] == 'operator@2001:db8::1'
     assert args[args.index('-p') + 1] == '2222'
     assert 'StrictHostKeyChecking=yes' in args
@@ -97,7 +97,7 @@ def test_saved_ssh_inventory_and_ipv6_are_supported():
 def test_untrusted_inventory_address_is_rejected(address):
     updater = load('update-agents')
     with pytest.raises(ValueError):
-        updater.target_for({'hostname': address}, {}, 'imre', None)
+        updater.target_for({'hostname': address}, {}, 'operator-a', None)
 
 
 def test_matching_disk_and_running_hash_skip_upload(monkeypatch):
@@ -108,7 +108,7 @@ def test_matching_disk_and_running_hash_skip_upload(monkeypatch):
         return {'arch': 'arm64', 'sha256': 'same', 'running_sha256': 'same'}
     monkeypatch.setattr(updater, 'remote', probe)
     result = updater.update_host({'agent_id': 'id', 'hostname': 'node'}, {},
-        SimpleNamespace(ssh_user='imre', identity=None), {'arm64': (b'new', 'same')}, 'helper')
+        SimpleNamespace(ssh_user='operator-a', identity=None), {'arm64': (b'new', 'same')}, 'helper')
     assert result['status'] == 'unchanged'
     assert len(calls) == 1
 
@@ -134,12 +134,12 @@ docker_compose() {
   *) return 9 ;;
  esac
 }
-ANSIBLE_USER=imre
+ANSIBLE_USER=operator-a
 update_existing_agents
 ''', 'sh', str(script), str(app)], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert 'stage:agent-update' in result.stdout
-    assert '--ssh-user imre' in result.stdout
+    assert '--ssh-user operator-a' in result.stdout
     assert '--report' in result.stdout
 
 
@@ -150,7 +150,7 @@ def test_updater_continues_after_one_host_fails_and_reports_it(tmp_path, monkeyp
     for arch in ('amd64', 'arm64'):
         (tmp_path / f'fleet-agent-{arch}').write_bytes(b'new')
     report = tmp_path / 'results.json'
-    monkeypatch.setattr(updater.sys, 'argv', ['update-agents.py', '--hosts', str(hosts), '--artifacts', str(tmp_path), '--ssh-user', 'imre', '--report', str(report)])
+    monkeypatch.setattr(updater.sys, 'argv', ['update-agents.py', '--hosts', str(hosts), '--artifacts', str(tmp_path), '--ssh-user', 'operator-a', '--report', str(report)])
     def update(host, *args):
         if host['agent_id'] == 'offline':
             raise RuntimeError('SSH timed out')

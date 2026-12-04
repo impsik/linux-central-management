@@ -24,7 +24,9 @@
       renderList: ctx.renderSshHostsList,
       selectAll: () => {
         const selectedAgentIds = ctx.getSshSelectedAgentIds();
-        (ctx.getAllHosts() || []).forEach(h => { if (h.agent_id) selectedAgentIds.add(h.agent_id); });
+        document.querySelectorAll('#sshkey-hosts-list input[type="checkbox"]').forEach(checkbox => {
+          if (checkbox.value) selectedAgentIds.add(checkbox.value);
+        });
       },
       clearSelection: () => {
         ctx.setSshSelectedAgentIds(new Set());

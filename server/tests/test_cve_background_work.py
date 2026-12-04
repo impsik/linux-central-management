@@ -125,7 +125,7 @@ def test_report_worker_owns_session_and_finishes_before_loop_exits(monkeypatch, 
         started = asyncio.Event()
         stop = asyncio.Event()
 
-        def report(db):
+        def report(db, *, recipient):
             assert isinstance(db, DB)
             seen.append(("report", threading.get_ident()))
             loop.call_soon_threadsafe(started.set)
@@ -212,6 +212,7 @@ def test_severity_lookup_preserves_legacy_json_fallback_without_loading_document
 
 
 def test_lookup_replacement_batches_parameters_without_expanding_sql():
+    from uuid import UUID
     from sqlalchemy import event, insert, select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from app.models import CVEDefinition, CVEPackage
@@ -223,6 +224,7 @@ def test_lookup_replacement_batches_parameters_without_expanding_sql():
             await connection.run_sync(CVEDefinition.__table__.create)
             await connection.run_sync(CVEPackage.__table__.create)
         statements = []
+        scientific_id = UUID("90000000-0000-4000-8000-000000000e90")
 
         def capture(connection, cursor, statement, parameters, context, executemany):
             if statement.startswith("INSERT INTO cve_packages"):
@@ -236,8 +238,9 @@ def test_lookup_replacement_batches_parameters_without_expanding_sql():
                     for cve_id in ("CVE-test", "CVE-missing-severity")
                 ])
                 await db.execute(insert(CVEPackage), [
-                    {"cve_id": "CVE-test", "package_name": "old", "release": release, "fixed_version": "1"}
-                    for release in ("noble", "jammy")
+                    {"cve_id": "CVE-test", "package_name": "old", "release": "noble", "fixed_version": "1"},
+                    {"id": scientific_id, "cve_id": "CVE-test", "package_name": "old", "release": "jammy",
+                     "fixed_version": "1"},
                 ])
                 await db.commit()
                 event.listen(engine.sync_engine, "before_cursor_execute", capture)
@@ -259,7 +262,9 @@ def test_lookup_replacement_batches_parameters_without_expanding_sql():
                 assert noble["package-5000"].fixed_version == "5000"
                 assert noble["package-0"].severity == "8.9"
                 assert noble["package-6000"].severity is None
-                assert [(row.package_name, row.fixed_version) for row in rows if row.release == "jammy"] == [("old", "1")]
+                assert [(row.id, row.package_name, row.fixed_version) for row in rows if row.release == "jammy"] == [
+                    (scientific_id, "old", "1"),
+                ]
                 assert len({row.id for row in rows}) == len(rows)
             # Bounded SQL text is compiled once per batch, rather than a growing
             # 5000-row VALUES expression tying up the API's event loop.
@@ -269,3 +274,34 @@ def test_lookup_replacement_batches_parameters_without_expanding_sql():
             await engine.dispose()
 
     asyncio.run(exercise())
+
+
+def test_rolling_debian_feed_keeps_fix_and_open_status_by_suite():
+    import json
+
+    from app.services.cve_sync import _parse_debian_tracker
+    from app.services.distro_release import release_key_for_host
+
+    tracked = {
+        "ffmpeg": {
+            "CVE-2026-120243": {"releases": {
+                "forky": {"status": "open"},
+                "sid": {"status": "resolved", "fixed_version": "7:9.1-3"},
+            }},
+            "CVE-2026-120244": {"releases": {
+                "forky": {"status": "resolved", "fixed_version": "0"},
+                "sid": {"status": "undetermined"},
+            }},
+            "TEMP-1234-ABC": {"releases": {"sid": {"status": "open"}}},
+        }
+    }
+    result = _parse_debian_tracker(json.dumps(tracked).encode(), ("forky", "sid"))
+    assert set(result["sid"]) == {"CVE-2026-120243", "CVE-2026-120244"}
+    assert result["sid"]["CVE-2026-120243"]["sid"]["packages"]["ffmpeg"] == {
+        "status": "released", "fixed_version": "7:9.1-3",
+    }
+    assert result["forky"]["CVE-2026-120243"]["forky"]["packages"]["ffmpeg"]["status"] == "open"
+    assert result["forky"]["CVE-2026-120244"]["forky"]["packages"]["ffmpeg"]["status"] == "not-affected"
+    assert release_key_for_host("debian", "sid") == "sid"
+    assert release_key_for_host("debian", "forky/sid") == "forky"
+    assert release_key_for_host("ubuntu", "26.04") == "resolute"

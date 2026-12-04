@@ -20,6 +20,7 @@ def build_jobs_list_query(
     created_by: str | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
+    visible_agent_ids: set[str] | None = None,
 ):
     # Aggregate job run statuses
     agg = (
@@ -30,9 +31,10 @@ def build_jobs_list_query(
             func.sum(case((JobRun.status == "running", 1), else_=0)).label("runs_running"),
             func.sum(case((JobRun.status == "success", 1), else_=0)).label("runs_success"),
         )
-        .group_by(JobRun.job_id)
-        .subquery()
     )
+    if visible_agent_ids is not None:
+        agg = agg.where(JobRun.agent_id.in_(visible_agent_ids))
+    agg = agg.group_by(JobRun.job_id).subquery()
 
     computed_status = case(
         (agg.c.runs_failed > 0, "failed"),
@@ -53,6 +55,8 @@ def build_jobs_list_query(
         .outerjoin(agg, agg.c.job_id == Job.id)
         .order_by(Job.created_at.desc())
     )
+    if visible_agent_ids is not None:
+        q = q.where(agg.c.runs_total.is_not(None))
 
     if job_type:
         q = q.where(Job.job_type == job_type)

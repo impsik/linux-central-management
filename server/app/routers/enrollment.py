@@ -1,6 +1,7 @@
 """Admin-issued one-time enrollment; redemption never uses a shared agent secret."""
 from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 import ipaddress
 import os
 from urllib.parse import urlsplit
@@ -22,14 +23,15 @@ from ..deps import require_admin_user
 from ..models import Host, HostEnrollment
 from ..services.agent_auth import hash_agent_token
 from ..services.audit import log_event
-from ..services.enrollment import artifact_path, bootstrap_source, enrollment_path, node_terminal_token
+from ..services.enrollment import artifact_path, bootstrap_source, cloud_init_source, enrollment_path, node_terminal_token
 from ..services.jobs import create_job_with_runs
 
 router = APIRouter(tags=['enrollment'])
+PROVISIONING_PATH = '/provisioning/enrollments'
 
 
 def base_url(request):
-    url = str(request.base_url).rstrip('/')
+    url = (os.environ.get('FLEET_PUBLIC_URL') or str(request.base_url)).rstrip('/')
     if not url.startswith('https://'):
         raise HTTPException(400, 'Host enrollment requires the public HTTPS URL')
     return url
@@ -39,7 +41,7 @@ def base_url(request):
 def bootstrap(request: Request):
     try:
         body = bootstrap_source(base_url(request))
-    except OSError:
+    except (OSError, ValueError):
         raise HTTPException(503, 'Enrollment files unavailable; update the Master with install.sh')
     return Response(body, media_type='text/plain', headers={'Cache-Control': 'no-store'})
 
@@ -55,39 +57,59 @@ def binary(arch: str):
     return FileResponse(path, media_type='application/octet-stream')
 
 
-@router.post('/onboarding/enrollments')
-def issue(request: Request, db: Session = Depends(get_db), user=Depends(require_admin_user)):
+def issue_enrollment(request, db, actor, *, cloud_init=False):
     url = base_url(request)
+    token = secrets.token_urlsafe(32)
     try:
         script = bootstrap_source(url)
-    except OSError:
+        digest = hashlib.sha256(script).hexdigest()
+        address = os.environ.get('FLEET_ENROLLMENT_MASTER_IP', '')
+        resolve = ''
+        if address:
+            parsed = urlsplit(url)
+            address = str(ipaddress.IPv4Address(address))
+            resolve = '--resolve ' + shlex.quote(f'{parsed.hostname}:{parsed.port or 443}:{address}') + ' '
+        if cloud_init:
+            result = {'user_data': cloud_init_source(url, token, digest, resolve)}
+        else:
+            # The authenticated UI pins the public bootstrap digest before it runs.
+            result = {'command': (
+                '(umask 077; t=$(mktemp) || exit; trap \'rm -f "$t"\' EXIT; '
+                f'curl --proto "=https" --insecure --fail --silent --show-error {resolve}{shlex.quote(url + "/agent/enroll/bootstrap.py")} -o "$t" && '
+                f'printf \'%s  %s\\n\' {shlex.quote(digest)} "$t" | sha256sum --check --status && '
+                f'printf %s {shlex.quote(token)} | sudo python3 "$t")'
+            )}
+    except (OSError, ValueError):
         raise HTTPException(503, 'Enrollment files unavailable; update the Master with install.sh')
-    token = secrets.token_urlsafe(32)
     row = HostEnrollment(token_hash=hash_agent_token(token), agent_id='node-' + secrets.token_hex(12),
-                         created_by=user.username, expires_at=datetime.now(timezone.utc) + timedelta(minutes=15))
+                         created_by=actor.username if actor else 'provisioning',
+                         expires_at=datetime.now(timezone.utc) + timedelta(minutes=15))
     db.add(row)
     db.flush()
-    log_event(db, action='host.enrollment.created', actor=user, request=request,
-              target_type='enrollment', target_id=str(row.id), meta={'agent_id': row.agent_id})
+    log_event(db, action='host.enrollment.created', actor=actor, request=request,
+              target_type='enrollment', target_id=str(row.id),
+              meta={'agent_id': row.agent_id, 'source': 'cloud-init' if cloud_init else 'console'})
     db.commit()
-    digest = hashlib.sha256(script).hexdigest()
-    # The only untrusted-TLS download is public bootstrap code. Its digest from
-    # this authenticated UI is checked BEFORE sudo/execution or token transmission.
-    address = os.environ.get('FLEET_ENROLLMENT_MASTER_IP', '')
-    resolve = ''
-    if address:
-        parsed = urlsplit(url)
-        address = str(ipaddress.IPv4Address(address))
-        resolve = '--resolve ' + shlex.quote(f'{parsed.hostname}:{parsed.port or 443}:{address}') + ' '
-    command = (
-        '(umask 077; t=$(mktemp) || exit; trap \'rm -f "$t"\' EXIT; '
-        f'curl --proto "=https" --insecure --fail --silent --show-error {resolve}{shlex.quote(url + "/agent/enroll/bootstrap.py")} -o "$t" && '
-        f'printf \'%s  %s\\n\' {shlex.quote(digest)} "$t" | sha256sum --check --status && '
-        f'printf %s {shlex.quote(token)} | sudo python3 "$t")'
-    )
     return JSONResponse({'id': str(row.id), 'agent_id': row.agent_id,
-                         'expires_at': row.expires_at.isoformat(), 'command': command},
+                         'expires_at': row.expires_at.isoformat(), **result},
                         headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/onboarding/enrollments')
+def issue(request: Request, cloud_init: bool = False, db: Session = Depends(get_db), user=Depends(require_admin_user)):
+    return issue_enrollment(request, db, user, cloud_init=cloud_init)
+
+
+@router.post(PROVISIONING_PATH)
+def issue_for_provisioner(request: Request, db: Session = Depends(get_db)):
+    expected = os.environ.get('FLEET_PROVISIONING_TOKEN_SHA256', '')
+    if not expected or not os.environ.get('FLEET_PUBLIC_URL'):
+        raise HTTPException(503, 'Automated provisioning is not configured')
+    scheme, _, token = request.headers.get('Authorization', '').partition(' ')
+    if (request.url.scheme != 'https' or scheme.lower() != 'bearer' or not 32 <= len(token) <= 256
+            or not hmac.compare_digest(hash_agent_token(token), expected)):
+        raise HTTPException(401, 'Invalid provisioning credential')
+    return issue_enrollment(request, db, None, cloud_init=True)
 
 
 @router.delete('/onboarding/enrollments/{enrollment_id}')
@@ -103,6 +125,7 @@ class Redeem(BaseModel):
     os_id: str = Field(max_length=64)
     os_version: str = Field(max_length=64)
     csr: str = Field(max_length=8192)
+    agent_credential: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_-]{43,64}$')
 
 
 @router.post('/agent/enroll/redeem')
@@ -116,6 +139,14 @@ def redeem(payload: Redeem, request: Request, db: Session = Depends(get_db)):
         HostEnrollment.token_hash == hash_agent_token(token),
         HostEnrollment.used_at.is_(None), HostEnrollment.expires_at > now,
     ).values(used_at=now).returning(HostEnrollment).execution_options(synchronize_session=False)).scalar_one_or_none()
+    first_redemption = row is not None
+    if not first_redemption and payload.agent_credential:
+        # A node that lost the response can prove it already holds the exact
+        # credential bound to this enrollment. No new host or token is issued.
+        row = db.scalar(select(HostEnrollment).join(Host, Host.agent_id == HostEnrollment.agent_id).where(
+            HostEnrollment.token_hash == hash_agent_token(token), HostEnrollment.expires_at > now,
+            HostEnrollment.used_at.is_not(None), Host.agent_token_hash == hash_agent_token(payload.agent_credential),
+        ))
     if row is None:
         db.rollback()
         raise HTTPException(401, 'Invalid or expired enrollment token')
@@ -145,16 +176,17 @@ def redeem(payload: Redeem, request: Request, db: Session = Depends(get_db)):
                     .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
                     .sign(ca_key, hashes.SHA256()))
             cert_pem = cert.public_bytes(serialization.Encoding.PEM).decode()
-        agent_token = secrets.token_urlsafe(32)
-        if db.scalar(select(Host.id).where(Host.agent_id == row.agent_id)):
-            raise ValueError('host identity already exists')
-        db.add(Host(agent_id=row.agent_id, hostname=payload.hostname, ip_address=address,
-                    os_id=payload.os_id, os_version=payload.os_version, last_seen=now,
-                    agent_token_hash=hash_agent_token(agent_token)))
-        create_job_with_runs(db=db, job_type='query-users', payload={'source': 'enrollment'},
-                             agent_ids=[row.agent_id], created_by='system', commit=False)
-        log_event(db, action='host.enrollment.redeemed', actor=None, request=request,
-                  target_type='host', target_id=row.agent_id, meta={'hostname': payload.hostname})
+        agent_token = payload.agent_credential or secrets.token_urlsafe(32)
+        if first_redemption:
+            if db.scalar(select(Host.id).where(Host.agent_id == row.agent_id)):
+                raise ValueError('host identity already exists')
+            db.add(Host(agent_id=row.agent_id, hostname=payload.hostname, ip_address=address,
+                        os_id=payload.os_id, os_version=payload.os_version,
+                        agent_token_hash=hash_agent_token(agent_token)))
+            create_job_with_runs(db=db, job_type='query-users', payload={'source': 'enrollment'},
+                                 agent_ids=[row.agent_id], created_by='system', commit=False)
+            log_event(db, action='host.enrollment.redeemed', actor=None, request=request,
+                      target_type='host', target_id=row.agent_id, meta={'hostname': payload.hostname})
         db.commit()
     except (ValueError, OSError, TypeError) as exc:
         db.rollback()

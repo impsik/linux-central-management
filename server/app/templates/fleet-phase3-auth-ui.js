@@ -151,6 +151,11 @@ function initAdminPanel() {
         showAdminPage();
       });
 
+      document.getElementById('personal-settings-menu-item')?.addEventListener('click', () => {
+        closeMenu();
+        window.fleetConsoleSettings?.openSettings();
+      });
+
       logoutItem?.addEventListener('click', async (e) => {
         e.preventDefault();
         closeMenu();

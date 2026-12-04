@@ -4,7 +4,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import exists, false, func, select
+from sqlalchemy import exists, false, func, select, true
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -12,12 +12,13 @@ from ..db import get_db
 from ..deps import require_ui_user
 from ..models import HighRiskActionRequest, Host, Job, JobRun
 from ..schemas import JobCreateCVECheck, JobCreateDistUpgrade, JobCreateInventoryNow, JobCreatePkgQuery, JobCreatePkgUpgrade, JobPreflightRequest
+from ..services.cve_patch_history import CVE_ID, snapshot_cve_targets
 from ..services.db_utils import transaction
 from ..services.audit import log_event
 from ..services.high_risk_approval import is_approval_required
-from ..services.jobs import build_agent_job_payload, create_job_with_runs, job_run_observability, push_job_to_agents
+from ..services.jobs import CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, job_run_observability, push_job_to_agents
 from ..services.maintenance import assert_action_allowed_now
-from ..services.rbac import permissions_for
+from ..services.rbac import is_admin, permissions_for
 from ..services.hosts import is_host_online
 from ..services.targets import resolve_agent_ids
 from ..services.user_scopes import filter_agent_ids_for_user, is_host_visible_to_user
@@ -49,11 +50,27 @@ def _require_job_write_access(user) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions to run jobs")
 
 
+def _may_retry_job(user, job: Job) -> bool:
+    permissions = permissions_for(user)
+    if job.job_type in {"pkg-autoremove", CVE_AUTO_PATCH}:
+        return False
+    if job.job_type in {"agent-update", "pkg-remove"}:
+        return permissions["role"] == "admin"
+    return permissions["can_manage_packages"]
+
+
 def _visible_agent_ids_for_user(db: Session, user, agent_ids: list[str]) -> set[str]:
     perms = permissions_for(user)
     if (perms.get("role") or "").lower() == "admin":
         return set(agent_ids)
     return set(filter_agent_ids_for_user(db, user, agent_ids))
+
+
+def _visible_selector(job: Job, visible_agent_ids: set[str] | None) -> dict:
+    selector = job.selector
+    if visible_agent_ids is None or "agent_ids" not in selector:
+        return selector
+    return {**selector, "agent_ids": [aid for aid in selector["agent_ids"] if aid in visible_agent_ids]}
 
 
 def _ensure_agent_visible(db: Session, user, agent_id: str) -> None:
@@ -150,12 +167,21 @@ def list_jobs(
         else:
             status_norm = "queued"
 
+    visible_ids = None
+    if permissions_for(user)["role"] != "admin":
+        known = db.scalars(select(Host.agent_id)).all()
+        visible_ids = _visible_agent_ids_for_user(db, user, known)
+        if not visible_ids or (agent_id and agent_id not in visible_ids):
+            return {"items": [], "total": 0, "limit": limit, "offset": offset}
+    scope = JobRun.agent_id.in_(visible_ids) if visible_ids is not None else true()
+
     q = build_jobs_list_query(
         db=db,
         status=None if status_norm == "__empty__" else status_norm,  # type: ignore[arg-type]
         job_type=type,
         agent_id=agent_id,
         created_by=created_by,
+        visible_agent_ids=visible_ids,
     )
     if status_norm == "__empty__":
         q = q.where(false())
@@ -177,22 +203,13 @@ def list_jobs(
                         JobRun.status == "running",
                         JobRun.started_at.is_not(None),
                         JobRun.started_at <= stale_cutoff,
+                        scope,
                     )
                 )
             )
     elif attention_norm == "requeueable":
         q = q.where(
-            exists(select(1).select_from(JobRun).where(JobRun.job_id == Job.id, JobRun.status == "failed"))
-        )
-
-    perms = permissions_for(user)
-    if (perms.get("role") or "").lower() != "admin":
-        all_agent_ids = db.execute(select(Host.agent_id)).scalars().all()
-        visible_ids = sorted(list(_visible_agent_ids_for_user(db, user, [str(a) for a in all_agent_ids if a])))
-        if not visible_ids:
-            return {"items": [], "total": 0, "limit": limit, "offset": offset}
-        q = q.where(
-            exists(select(1).select_from(JobRun).where(JobRun.job_id == Job.id, JobRun.agent_id.in_(visible_ids)))
+            exists(select(1).select_from(JobRun).where(JobRun.job_id == Job.id, JobRun.status == "failed", scope))
         )
 
     # total count (filters apply)
@@ -202,7 +219,7 @@ def list_jobs(
     job_ids = [job.id for job, *_ in rows]
     run_summary: dict = {}
     if job_ids:
-        run_rows = db.execute(select(JobRun).where(JobRun.job_id.in_(job_ids))).scalars().all()
+        run_rows = db.scalars(select(JobRun).where(JobRun.job_id.in_(job_ids), scope)).all()
         for run in run_rows:
             summary = run_summary.setdefault(
                 run.job_id,
@@ -236,7 +253,7 @@ def list_jobs(
                 "type": job.job_type,
                 "created_by": job.created_by,
                 "created_at": job.created_at,
-                "selector": job.selector,
+                "selector": _visible_selector(job, visible_ids),
                 "status": computed_status,
                 "done": done,
                 "detail_url": f"/jobs/{job.job_key}",
@@ -349,20 +366,35 @@ async def create_pkg_upgrade(payload: JobCreatePkgUpgrade, request: Request, db:
         for aid, pkgs in (payload.packages_by_agent or {}).items()
         if sanitize_package_list(pkgs)
     }
+    cve = (payload.cve or "").strip().upper()
+    job_type = "pkg-upgrade"
+    if payload.cve is not None:
+        if not CVE_ID.fullmatch(cve):
+            raise HTTPException(400, "invalid cve format")
+        if packages or not packages_by_agent:
+            raise HTTPException(400, "CVE upgrades require a per-host package plan")
+        targets = [aid for aid in targets if aid in packages_by_agent]
+        if not targets:
+            raise HTTPException(400, "No targeted hosts have selected CVE packages")
+        packages_by_agent = {aid: packages_by_agent[aid] for aid in targets}
+        job_type = "cve-upgrade"
 
     if not packages and not packages_by_agent:
         raise HTTPException(400, "packages or packages_by_agent is required")
 
-    preflight = preflight_targets(JobPreflightRequest(agent_ids=payload.agent_ids, labels=payload.labels), db, user)
+    preflight = preflight_targets(
+        JobPreflightRequest(agent_ids=targets) if cve else JobPreflightRequest(agent_ids=payload.agent_ids, labels=payload.labels),
+        db, user,
+    )
 
     if payload.dry_run:
         log_event(
             db,
-            action="jobs.pkg-upgrade.dry_run",
+            action=f"jobs.{job_type}.dry_run",
             actor=user,
             request=request,
             target_type="job",
-            target_name="pkg-upgrade",
+            target_name=job_type,
             meta={
                 "mode": "DRY_RUN",
                 "target_count": len(preflight.get("targeted_hosts", [])),
@@ -371,12 +403,12 @@ async def create_pkg_upgrade(payload: JobCreatePkgUpgrade, request: Request, db:
         )
         return {
             "dry_run": True,
-            "type": "pkg-upgrade",
+            "type": job_type,
             "preflight": preflight,
             "predicted_actions": [
                 {
                     "agent_id": aid,
-                    "action": "pkg-upgrade",
+                    "action": job_type,
                     "packages": (packages_by_agent.get(aid) or packages) or [],
                 }
                 for aid in preflight.get("targeted_hosts", [])
@@ -386,24 +418,21 @@ async def create_pkg_upgrade(payload: JobCreatePkgUpgrade, request: Request, db:
     with transaction(db):
         created = create_job_with_runs(
             db=db,
-            job_type="pkg-upgrade",
+            job_type=job_type,
             payload={
                 "packages": packages,
                 "packages_by_agent": packages_by_agent,
                 "dry_run": False,
+                **({"cve": cve, "host_snapshots": snapshot_cve_targets(db, targets)} if cve else {}),
             },
             agent_ids=targets,
+            created_by=getattr(user, "username", None),
             commit=False,
         )
 
-    def build(aid: str):
-        # Prefer per-agent packages if provided; fall back to global packages.
-        pkgs = (packages_by_agent.get(aid) or packages) or []
-        return {"job_id": created.job_key, "type": "pkg-upgrade", "packages": pkgs}
-
     await push_job_to_agents(
         agent_ids=targets,
-        job_payload_builder=build,
+        job_payload_builder=lambda aid: build_agent_job_payload(created.job, aid),
     )
 
     return {"job_id": created.job_key, "targets": targets, "preflight": preflight}
@@ -482,11 +511,11 @@ async def inventory_now(payload: JobCreateInventoryNow, db: Session = Depends(ge
 
 @router.post("/cve-check")
 async def cve_check(payload: JobCreateCVECheck, db: Session = Depends(get_db), user=Depends(require_ui_user)):
-    """Run an Ubuntu-native CVE inspection (pro fix <CVE> --dry-run) on targeted agents."""
+    """Check the CVE against the distribution and enabled repositories of each target."""
     _require_job_write_access(user)
 
     cve = (payload.cve or "").strip().upper()
-    if not cve.startswith("CVE-"):
+    if not CVE_ID.fullmatch(cve):
         raise HTTPException(400, "invalid cve format")
 
     targets = resolve_agent_ids(db, payload.agent_ids, payload.labels, user=user)
@@ -512,7 +541,7 @@ async def cve_check(payload: JobCreateCVECheck, db: Session = Depends(get_db), u
 
 @router.post("/dist-upgrade")
 async def dist_upgrade(payload: JobCreateDistUpgrade, request: Request, db: Session = Depends(get_db), user=Depends(require_ui_user)):
-    """Run apt-get dist-upgrade/full-upgrade on targeted agents."""
+    """Run a full package upgrade using each targeted agent's native package manager."""
     _require_job_write_access(user)
 
     try:
@@ -587,6 +616,7 @@ async def dist_upgrade(payload: JobCreateDistUpgrade, request: Request, db: Sess
             job_type="dist-upgrade",
             payload={"dry_run": False},
             agent_ids=targets,
+            created_by=getattr(user, "username", None),
             commit=False,
         )
 
@@ -610,8 +640,11 @@ def job_status(job_id: str, db: Session = Depends(get_db), user=Depends(require_
     if not runs:
         raise HTTPException(404, "unknown job")
 
+    hosts = {host.agent_id: host for host in db.scalars(
+        select(Host).where(Host.agent_id.in_([run.agent_id for run in runs]))
+    )}
     result_data = {}
-    if job.job_type in ("query-users", "query-services", "query-firewall", "query-pkg-version", "cve-check") and runs:
+    if job.job_type in ("query-users", "query-services", "query-firewall", "query-pkg-version", "cve-check", "pkg-autoremove-preview") and runs:
         run = runs[0]
         if run.status == "success" and run.stdout:
             import json
@@ -637,14 +670,20 @@ def job_status(job_id: str, db: Session = Depends(get_db), user=Depends(require_
         and job_age_seconds >= queued_warn_after
     )
     stdout_full_types = ("query-users", "query-services", "query-firewall", "query-pkg-version", "cve-check")
+    may_retry = _may_retry_job(user, job)
 
     def _run_payload(run: JobRun) -> dict:
         stdout_tail, stdout_tail_truncated = _tail_text(run.stdout)
         stderr_tail, stderr_tail_truncated = _tail_text(run.stderr)
+        host = hosts.get(run.agent_id)
+        observation = job_run_observability(run, now=now)
         return {
             "agent_id": run.agent_id,
+            "hostname": host.hostname if host else run.agent_id,
+            "ip_address": host.ip_address if host else None,
             "status": run.status,
-            **job_run_observability(run),
+            **observation,
+            "can_retry": may_retry and run.status == "failed" and not observation["is_cancelled"],
             "started_at": run.started_at,
             "finished_at": run.finished_at,
             "exit_code": run.exit_code,
@@ -656,11 +695,17 @@ def job_status(job_id: str, db: Session = Depends(get_db), user=Depends(require_
             "stderr_tail_truncated": stderr_tail_truncated,
         }
 
+    payload = {key: value for key, value in job.payload.items() if key != "host_snapshots"}
+    if "packages_by_agent" in payload:
+        payload["packages_by_agent"] = {
+            aid: packages for aid, packages in (payload.get("packages_by_agent") or {}).items() if aid in visible_ids
+        }
+
     return {
         "job_id": job.job_key,
         "type": job.job_type,
-        "payload": job.payload,
-        "selector": job.selector,
+        "payload": payload,
+        "selector": _visible_selector(job, visible_ids),
         "created_at": job.created_at,
         "done": done,
         "observability": {
@@ -680,7 +725,9 @@ def cancel_queued_job(job_id: str, request: Request, db: Session = Depends(get_d
     if not job:
         raise HTTPException(404, "unknown job")
 
-    runs = db.execute(select(JobRun).where(JobRun.job_id == job.id)).scalars().all()
+    if job.job_type == CVE_AUTO_PATCH and not is_admin(user):
+        raise HTTPException(403, "Admin privileges required")
+    runs = db.scalars(select(JobRun).where(JobRun.job_id == job.id).order_by(JobRun.id).with_for_update()).all()
     visible_ids = _visible_agent_ids_for_user(db, user, [r.agent_id for r in runs if getattr(r, "agent_id", None)])
     visible_runs = [r for r in runs if r.agent_id in visible_ids]
     if not visible_runs:
@@ -717,19 +764,32 @@ def cancel_queued_job(job_id: str, request: Request, db: Session = Depends(get_d
 
 
 @router.post("/{job_id}/requeue")
-async def requeue_failed_job(job_id: str, request: Request, db: Session = Depends(get_db), user=Depends(require_ui_user)):
+async def requeue_failed_job(
+    job_id: str, request: Request, agent_id: str | None = None, db: Session = Depends(get_db), user=Depends(require_ui_user),
+):
     _require_job_write_access(user)
     job = db.execute(select(Job).where(Job.job_key == job_id)).scalar_one_or_none()
     if not job:
         raise HTTPException(404, "unknown job")
 
-    runs = db.execute(select(JobRun).where(JobRun.job_id == job.id)).scalars().all()
-    visible_ids = _visible_agent_ids_for_user(db, user, [r.agent_id for r in runs if getattr(r, "agent_id", None)])
+    query = select(JobRun).where(JobRun.job_id == job.id)
+    if agent_id is not None:
+        query = query.where(JobRun.agent_id == agent_id)
+    runs = db.scalars(query.order_by(JobRun.id).with_for_update()).all()
+    visible_ids = _visible_agent_ids_for_user(db, user, [r.agent_id for r in runs if r.agent_id])
     visible_runs = [r for r in runs if r.agent_id in visible_ids]
     if not visible_runs:
         raise HTTPException(404, "unknown job")
+    if not _may_retry_job(user, job):
+        raise HTTPException(403, "Insufficient permissions to retry this job")
+    try:
+        assert_action_allowed_now(job.job_type)
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
-    requeue_runs = [r for r in visible_runs if r.status == "failed"]
+    requeue_runs = [r for r in visible_runs if r.status == "failed" and (
+        agent_id is None or not job_run_observability(r)["is_cancelled"]
+    )]
     requeued_agent_ids = [r.agent_id for r in requeue_runs]
     with transaction(db):
         for run in requeue_runs:
@@ -828,7 +888,7 @@ def download_job_logs(job_id: str, db: Session = Depends(get_db), user=Depends(r
             "type": job.job_type,
             "created_by": job.created_by,
             "created_at": job.created_at.isoformat() if job.created_at else None,
-            "selector": job.selector,
+            "selector": _visible_selector(job, visible_ids),
         }
         z.writestr("job.json", json.dumps(meta, indent=2, default=str))
 

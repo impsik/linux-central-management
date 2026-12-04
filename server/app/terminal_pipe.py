@@ -14,6 +14,8 @@ from .config import settings
 
 logger = logging.getLogger(__name__)
 
+TERMINAL_LOGIN_REOPEN = 4001
+
 
 def _agent_terminal_ssl_context(agent_url: str) -> ssl.SSLContext | None:
     if not str(agent_url or "").lower().startswith("wss://"):
@@ -114,8 +116,10 @@ async def raw_pipe(client_ws, agent_url: str, headers: Any | None = None, *, all
 
     async with agent_ws:
         agent_output_decoder = getincrementaldecoder("utf-8")("replace")
+        submitted_line = False
 
         async def c2a() -> None:
+            nonlocal submitted_line
             try:
                 while True:
                     msg = await client_ws.receive()
@@ -123,16 +127,18 @@ async def raw_pipe(client_ws, agent_url: str, headers: Any | None = None, *, all
                         break
                     if not allow_input:
                         continue
-                    if msg.get("bytes") is not None:
-                        await agent_ws.send(msg["bytes"])
-                    elif msg.get("text") is not None:
-                        await agent_ws.send(msg["text"].encode("utf-8"))
+                    data = msg.get("bytes")
+                    if data is None and msg.get("text") is not None:
+                        data = msg["text"].encode("utf-8")
+                    if data is not None:
+                        submitted_line = submitted_line or b"\r" in data or b"\n" in data
+                        await agent_ws.send(data)
             except (websockets.exceptions.ConnectionClosed, ConnectionError):
                 logger.info("Client WebSocket closed")
             except Exception as e:
                 logger.error("Error forwarding client to agent: %s", e, exc_info=True)
 
-        async def a2c() -> None:
+        async def a2c() -> tuple[int, str]:
             try:
                 async for msg in agent_ws:
                     if isinstance(msg, bytes):
@@ -144,12 +150,19 @@ async def raw_pipe(client_ws, agent_url: str, headers: Any | None = None, *, all
                 remaining = agent_output_decoder.decode(b"", final=True)
                 if remaining:
                     await client_ws.send_text(remaining)
-            except (websockets.exceptions.ConnectionClosed, ConnectionError):
+            except websockets.exceptions.ConnectionClosedOK:
+                return 1000, "Terminal session ended"
+            except websockets.exceptions.ConnectionClosed:
                 logger.info("Agent WebSocket closed")
+                return 1001, "Agent connection closed"
             except Exception as e:
                 logger.error("Error forwarding agent to client: %s", e, exc_info=True)
+                return 1011, "Terminal connection interrupted"
+            return 1000, "Terminal session ended"
 
-        tasks = {asyncio.create_task(c2a()), asyncio.create_task(a2c())}
+        browser_to_agent = asyncio.create_task(c2a())
+        agent_to_browser = asyncio.create_task(a2c())
+        tasks = {browser_to_agent, agent_to_browser}
         try:
             done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -160,6 +173,13 @@ async def raw_pipe(client_ws, agent_url: str, headers: Any | None = None, *, all
                 task.cancel()
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
+            if agent_to_browser in done and browser_to_agent not in done:
+                code, reason = agent_to_browser.result()
+                # Older agents close without a close frame when the login process
+                # exits. Allow a fresh prompt only after input on this connection.
+                if submitted_line and code in (1000, 1001):
+                    code, reason = TERMINAL_LOGIN_REOPEN, "Return to login"
+                await _close_client_ws(client_ws, code=code, reason=reason)
         finally:
             for task in tasks:
                 if not task.done():

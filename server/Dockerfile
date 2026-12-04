@@ -1,8 +1,16 @@
-FROM golang:1.26.6 AS enrollment-agent
+FROM golang:1.27.4 AS enrollment-agent
 WORKDIR /src
 COPY agent/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/fleet-agent-amd64 ./cmd/fleet-agent \
     && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /out/fleet-agent-arm64 ./cmd/fleet-agent
+
+FROM node:24-bookworm-slim AS console-assets
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY server/frontend/console-bcrypt.js ./server/frontend/
+RUN npm run build:console \
+    && cat node_modules/bcrypt-pbkdf/LICENSE node_modules/tweetnacl/LICENSE > /src/console-licenses.txt
 
 FROM python:3.11-slim
 WORKDIR /app
@@ -14,6 +22,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # App code
 COPY server/app ./app
+COPY --from=console-assets /src/server/app/templates/fleet-console-bcrypt.js ./app/templates/
+COPY --from=console-assets /src/console-licenses.txt ./app/templates/fleet-console-licenses.txt
+COPY scripts/update-agent-remote.py ./scripts/update-agent-remote.py
 COPY --from=enrollment-agent /out/ /app/enrollment-agents/
 
 # Alembic migrations

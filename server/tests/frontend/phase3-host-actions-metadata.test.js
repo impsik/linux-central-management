@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-function loadScript(filePath) {
+function loadScript(filePath, globals = {}) {
   const code = fs.readFileSync(filePath, 'utf8');
   const windowObj = {
     window: null,
     document: {},
     console,
+    ...globals,
   };
   windowObj.window = windowObj;
   const context = vm.createContext(windowObj);
@@ -30,7 +31,7 @@ describe('phase3 host metadata payload normalization', () => {
       hostname: '  web-01  ',
       role: '  app  ',
       team: '  Linux, Database  ',
-      owner: '  imre  ',
+      owner: '  operator-a  ',
       env: {
         ' FOO ': '  bar ',
         '': 'x',
@@ -42,7 +43,7 @@ describe('phase3 host metadata payload normalization', () => {
       hostname: 'web-01',
       role: 'app',
       team: 'Linux, Database',
-      owner: 'imre',
+      owner: 'operator-a',
       env: { FOO: 'bar' },
     });
   });
@@ -61,12 +62,33 @@ describe('phase3 host metadata payload normalization', () => {
     expect(got.owner).toBe('');
   });
 
-  it('renders a host owner field in the metadata editor', () => {
+  it('renders labeled metadata fields and a searchable owner selector in the edit dialog', () => {
     const html = fs.readFileSync(indexPath, 'utf8');
+    expect(html).toContain('<dialog id="host-meta-dialog"');
+    expect(html).toContain('<label for="host-meta-team">Team</label>');
     expect(html).toContain('id="host-meta-team"');
-    expect(html).toContain('Team(s), comma-separated');
-    expect(html).toContain('id="host-meta-owner"');
-    expect(html).toContain('Owner username (blank to clear)');
+    expect(html).toContain('id="host-meta-owner-search"');
+    expect(html).toContain('<select id="host-meta-owner"');
+    expect(html).toContain('<option value="">Unassigned</option>');
+    expect(html).toContain('<details id="host-meta-advanced"');
+  });
+
+  it('shows the assigned owner beside the team and displays Unassigned when cleared', () => {
+    const badges = { innerHTML: '' };
+    const ctx = loadScript(scriptPath, {
+      document: { getElementById: id => id === 'server-info-labels' ? badges : null },
+      escapeHtml: value => value.replaceAll('<', '&lt;'),
+    });
+    const render = ctx.phase3HostActions.renderHostAssignments;
+
+    render({ labels: { team: 'OSS', owner: 'user<1' } });
+    expect(badges.innerHTML).toContain('<dt>Team</dt><dd>OSS</dd>');
+    expect(badges.innerHTML).toContain('<dt>Owner</dt><dd>user&lt;1</dd>');
+
+    render({ labels: { team: 'OSS' } });
+    expect(badges.innerHTML).toContain('<dt>Team</dt><dd>OSS</dd>');
+    expect(badges.innerHTML).toContain('<dt>Owner</dt><dd>Unassigned</dd>');
+    expect(badges.innerHTML).toContain('<dt>Server role</dt><dd>Unspecified</dd>');
   });
 
   it('refreshes dashboard host data after metadata save', () => {

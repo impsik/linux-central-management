@@ -43,20 +43,21 @@
       <div class="header-user">
         <div class="header-subtitle" id="current-user">Signed in</div>
         <div class="settings-menu" id="settings-menu-wrap">
-          <button class="icon-btn" id="theme-toggle" type="button" title="Toggle theme" aria-label="Toggle theme">
+          <button class="icon-btn" id="theme-toggle" type="button" title="Toggle theme" aria-label="Toggle theme" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path
                 d="M12 18a6 6 0 1 1 0-12 6 6 0 0 1 0 12zm0-16a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0V3a1 1 0 0 1 1-1zm0 18a1 1 0 0 1 1 1v1a1 1 0 1 1-2 0v-1a1 1 0 0 1 1-1zM4.22 5.64a1 1 0 0 1 1.41 0l.7.7A1 1 0 1 1 4.92 7.75l-.7-.7a1 1 0 0 1 0-1.41zm12.45 12.45a1 1 0 0 1 1.41 0l.7.7a1 1 0 1 1-1.41 1.41l-.7-.7a1 1 0 0 1 0-1.41zM2 12a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2H3a1 1 0 0 1-1-1zm18 0a1 1 0 0 1 1-1h1a1 1 0 1 1 0 2h-1a1 1 0 0 1-1-1zM4.22 18.36a1 1 0 0 1 0-1.41l.7-.7a1 1 0 1 1 1.41 1.41l-.7.7a1 1 0 0 1-1.41 0zM16.67 5.91a1 1 0 0 1 0-1.41l.7-.7a1 1 0 1 1 1.41 1.41l-.7.7a1 1 0 0 1-1.41 0z" />
             </svg>
           </button>
           <button class="icon-btn" id="settings-btn" type="button" aria-haspopup="true" aria-expanded="false"
-            aria-controls="settings-dropdown" title="Settings">
+            aria-controls="settings-dropdown" title="Settings" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path
                 d="M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.47 7.47 0 0 0-1.63-.94l-.36-2.54A.5.5 0 0 0 13.9 1h-3.8a.5.5 0 0 0-.49.41l-.36 2.54a7.47 7.47 0 0 0-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 7.97a.5.5 0 0 0 .12.64l2.03 1.58c-.04.3-.06.62-.06.94s.02.64.06.94L2.83 13.65a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.39 1.05.72 1.63.94l.36 2.54a.5.5 0 0 0 .49.41h3.8a.5.5 0 0 0 .49-.41l.36-2.54c.58-.22 1.13-.55 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.5A3.5 3.5 0 1 1 12 8a3.5 3.5 0 0 1 0 7.5z" />
             </svg>
           </button>
           <div class="settings-dropdown" id="settings-dropdown" role="menu">
+            <button class="settings-item" id="personal-settings-menu-item" type="button" role="menuitem">My settings</button>
             <button class="settings-item" id="admin-menu-item" type="button" role="menuitem">Admin</button>
             <button class="settings-item" id="logout-btn" type="button" role="menuitem">Logout</button>
           </div>
@@ -70,15 +71,15 @@
       <aside class="fleet-sidebar-shell">
       <div class="host-actions" id="fleet-actions" style="display: flex; gap: 0.5rem; margin-bottom: 0.35rem;">
         <div class="fleet-nav-section">System</div>
-        <button class="btn" id="nav-overview" type="button">Dashboard <span id="notifications-badge" class="nav-indicator error" style="display:none;">•</span><span id="approvals-badge" title="Pending high-risk approvals" class="nav-indicator warn" style="display:none;">⚠</span></button>
-        <button class="btn" id="nav-hosts" type="button">Hosts</button>
-        <button class="btn" id="nav-user-management" type="button">User management</button>
-        <button class="btn" id="nav-service-management" type="button">Service management</button>
-        <button class="btn" id="nav-firewall-management" type="button">Firewall management</button>
+        <button class="btn" id="nav-overview" type="button" disabled>Dashboard <span id="notifications-badge" class="nav-indicator error" style="display:none;">•</span><span id="approvals-badge" title="Pending high-risk approvals" class="nav-indicator warn" style="display:none;">⚠</span></button>
+        <button class="btn" id="nav-hosts" type="button" disabled>Hosts</button>
+        <button class="btn" id="nav-user-management" type="button" disabled>User management</button>
+        <button class="btn" id="nav-service-management" type="button" disabled>Service management</button>
+        <button class="btn" id="nav-firewall-management" type="button" disabled>Firewall management</button>
         <div class="fleet-nav-section">Tools</div>
-        <button class="btn" id="nav-sshkeys" type="button">Security <span id="sshkeys-approval-indicator" title="Pending approvals" class="nav-indicator error" style="display:none;">!</span></button>
-        <button class="btn" id="nav-cronjobs" type="button">Automation</button>
-        <button class="btn" id="nav-reports" type="button">Reports</button>
+        <button class="btn" id="nav-sshkeys" type="button" disabled>Security <span id="sshkeys-approval-indicator" title="Pending approvals" class="nav-indicator error" style="display:none;">!</span></button>
+        <button class="btn" id="nav-cronjobs" type="button" disabled>Automation</button>
+        <button class="btn" id="nav-reports" type="button" disabled>Reports</button>
       </div>
       <div class="fleet-app-version">Version: __APP_VERSION__</div>
       </aside>
@@ -98,42 +99,37 @@
       <div class="tab-content-custom active" id="server-info-tab">
         <div class="server-info-content">
           <div id="server-info-header" style="display: none;">
-            <div class="server-info-title">
-              <div>
+            <div class="host-overview-summary">
+              <div class="host-overview-heading">
                 <h2 id="server-info-hostname">Host Details</h2>
-                <div id="server-info-details" class="server-info-details"></div>
-                <div id="server-info-labels" class="label-badges"></div>
+                <code id="host-overview-ip"></code>
+                <span id="host-overview-status" class="host-overview-status"></span>
+                <button class="btn" id="host-meta-edit" type="button" aria-haspopup="dialog">Edit metadata</button>
               </div>
-              <div class="admin-card host-metadata-card" style="margin-top:0;max-width:760px;">
-                <div class="admin-card-title">Host metadata</div>
-                <div class="admin-card-body" style="display:grid;gap:0.45rem;">
-                  <input id="host-meta-name" class="host-search" type="text" placeholder="Agent display name / hostname" />
-                  <input id="host-meta-role" class="host-search" type="text" placeholder="Role (e.g. web, db, worker)" />
-                  <input id="host-meta-team" class="host-search" type="text" placeholder="Team(s), comma-separated (e.g. Linux, Database)" />
-                  <input id="host-meta-owner" class="host-search" type="text" placeholder="Owner username (blank to clear)" />
-                  <div id="host-meta-env-list" style="display:grid;gap:0.35rem;"></div>
-                  <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
-                    <button class="btn" id="host-meta-env-add" type="button">Add env entry</button>
-                    <button class="btn btn-primary" id="host-meta-save" type="button">Save metadata</button>
-                    <button class="btn" id="metrics-debug-toggle" type="button" title="Toggle metrics debug info">Metrics debug</button>
-                    <span id="host-meta-status" class="status-muted" role="status" aria-live="polite" style="font-size:0.85rem;"></span>
+              <dl id="server-info-labels" class="host-overview-fields"></dl>
+              <dl class="host-overview-fields">
+                <div><dt>Restart</dt><dd><span id="host-overview-reboot"></span> <time id="host-overview-reboot-checked" class="status-muted"></time></dd></div>
+              </dl>
+              <details id="host-overview-agent" class="host-overview-agent">
+                <summary>Technical details</summary>
+                <dl class="host-overview-fields">
+                  <div><dt>Operating system</dt><dd id="host-overview-os"></dd></div>
+                  <div><dt>Agent version</dt><dd id="host-overview-version"></dd></div>
+                  <div>
+                    <dt>Agent ID</dt>
+                    <dd class="host-overview-agent-id">
+                      <code id="host-overview-agent-id"></code>
+                      <button class="btn" id="host-overview-copy-id" type="button" aria-label="Copy agent ID">Copy</button>
+                    </dd>
                   </div>
-                </div>
-              </div>
-              <div class="admin-card host-disk-cleanup-card" style="margin-top:0;max-width:760px;">
-                <div class="admin-card-title">Disk cleanup</div>
-                <div class="admin-card-body" style="display:grid;gap:0.55rem;">
-                  <div class="status-muted" style="font-size:0.86rem;">Safe cleanup covers package caches, journald vacuum to 500M, and /home user cache files older than 14 days.</div>
-                  <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
-                    <button class="btn" id="disk-cleanup-dry-run" type="button">Dry run</button>
-                    <button class="btn btn-warning" id="disk-cleanup-apply" type="button">Run cleanup</button>
-                    <span id="disk-cleanup-status" class="status-muted" role="status" aria-live="polite" style="font-size:0.85rem;"></span>
-                  </div>
-                  <pre id="disk-cleanup-output" class="terminal-output" style="display:none;max-height:220px;overflow:auto;white-space:pre-wrap;margin:0;"></pre>
-                </div>
-              </div>
+                </dl>
+              </details>
             </div>
 
+            <div class="host-metrics-heading">
+              <h3>Metrics</h3>
+              <button class="btn" id="metrics-debug-toggle" type="button" aria-controls="metrics-debug-panel" aria-pressed="false">Metrics debug</button>
+            </div>
             <div class="metrics-grid">
               <div class="metric-card" id="disk-card" title="Click for df -h details" style="cursor:pointer;">
                 <div class="metric-label">Disk Usage</div>
@@ -166,12 +162,11 @@
               </div>
             </div>
 
-            <details id="metrics-debug-panel" style="margin:0.4rem 0 0.7rem;display:none;">
-              <summary style="cursor:pointer;color:var(--muted);font-size:0.85rem;">Metrics debug info</summary>
+            <div id="metrics-debug-panel" hidden>
               <pre id="metrics-debug-output" class="pkg-raw" style="margin-top:0.4rem;max-height:200px;overflow:auto;">No debug data yet.</pre>
-            </details>
+            </div>
 
-            <div class="overview-cards-grid" style="margin:0.5rem 0 1rem;grid-template-columns:minmax(280px,1fr) minmax(380px,1.4fr);">
+            <div class="overview-cards-grid host-overview-cards">
               <div class="admin-card">
                 <div class="admin-card-title">Drift v1</div>
                 <div class="admin-card-body">
@@ -236,6 +231,18 @@
                 </div>
               </div>
             </div>
+            <details class="admin-card host-disk-cleanup-card">
+              <summary class="admin-card-title">Disk cleanup</summary>
+              <div class="admin-card-body">
+                <p class="status-muted">Safe cleanup covers package caches, journald vacuum to 500M, and /home user cache files older than 14 days.</p>
+                <div class="host-disk-cleanup-actions">
+                  <button class="btn" id="disk-cleanup-dry-run" type="button">Dry run</button>
+                  <button class="btn btn-warning" id="disk-cleanup-apply" type="button">Run cleanup</button>
+                  <span id="disk-cleanup-status" class="status-muted" role="status"></span>
+                </div>
+                <pre id="disk-cleanup-output" class="terminal-output" style="display:none;max-height:220px;overflow:auto;white-space:pre-wrap;"></pre>
+              </div>
+            </details>
           </div>
 
           <div id="server-info-placeholder" class="empty-state" style="text-align:left;max-width:none;">
@@ -399,9 +406,20 @@
               </div>
             </div>
 
-            <div class="admin-card" id="queue-health-card" style="margin-top:1rem;">
+            <section class="admin-card maintenance-card" id="maintenance-backlog-card" aria-labelledby="maintenance-backlog-title">
+              <div class="admin-card-title maintenance-card-toolbar">
+                <span id="maintenance-backlog-title">Maintenance backlog</span>
+                <button class="btn" id="maintenance-worklog-open" type="button" aria-expanded="false" aria-controls="queue-health-card">Work log</button>
+              </div>
+              <div class="admin-card-body">
+                <div id="maintenance-backlog-status" class="status-muted" role="status">Loading…</div>
+                <ol id="maintenance-backlog-items" class="maintenance-backlog-items" aria-label="Maintenance actions"></ol>
+              </div>
+            </section>
+
+            <div class="admin-card" id="queue-health-card" style="margin-top:1rem;" hidden>
               <div class="admin-card-title" style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
-                <span>Queue health</span>
+                <span>Work log</span>
                 <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
                   <select id="queue-health-status" class="host-search" style="width:auto;padding:0.35rem 0.5rem;">
                     <option value="">All</option>
@@ -548,221 +566,255 @@
 
     <div class="tab-content-custom" id="hosts-table-tab">
       <div class="server-info-content" style="padding-top:0;">
-        <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
-          <div>
-            <h2 style="margin:0 0 0.25rem 0;">Host Inventory</h2>
-            <div style="color:var(--muted-2);font-size:0.95rem;">Live host list with status, patch posture, and quick actions.</div>
-            <div id="hosts-updates-hint" style="color:var(--muted-2);font-size:0.85rem;margin-top:0.25rem;">Updates hint: loading…</div>
+        <h2 class="hosts-title">Host Inventory</h2>
+
+        <section class="hosts-toolbar" aria-label="Host filters">
+          <div class="hosts-filter-bar">
+            <label class="hosts-filter-field hosts-search-field">Find hosts
+              <input id="host-search" class="host-search" type="search" placeholder="Name, IP, agent ID…" />
+            </label>
+            <label class="hosts-filter-field">Distribution
+              <select id="host-distribution" class="host-search"><option value="">All distributions</option></select>
+            </label>
+            <label class="hosts-filter-field">Status
+              <select id="host-status" class="host-search">
+                <option value="">Any status</option><option value="online">Online</option><option value="offline">Offline</option>
+              </select>
+            </label>
+            <label class="hosts-filter-field">Needs attention
+              <select id="host-attention" class="host-search">
+                <option value="">Any condition</option>
+                <option value="security">Security updates</option>
+                <option value="updates">Pending updates</option>
+                <option value="reboot">Restart required</option>
+                <option value="check">Update check due</option>
+              </select>
+            </label>
+            <label class="hosts-filter-field">Saved views
+              <select id="saved-view-select" class="host-search">
+                <option value="">Select saved view</option>
+              </select>
+            </label>
           </div>
-        </div>
-
-        <div class="hosts-top-filters" style="display:grid;gap:0.75rem;">
-          <input id="host-search" class="host-search" type="text" placeholder="Search hosts (name, id, IP)..." />
-
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0.75rem;align-items:start;">
-            <div class="filter-section" id="labels-filter-section" style="margin-top:0;">
-              <div class="filter-section-header" id="labels-filter-toggle">
-                <div class="filter-section-title">Label filters</div>
-                <button class="filter-toggle" type="button" aria-expanded="false" aria-controls="labels-filter-body" id="labels-toggle-btn">+</button>
-              </div>
-
-              <div class="filter-section-body" id="labels-filter-body">
-                <div class="vuln-row">
-                  <select id="label-env" class="host-search">
-                    <option value="">Env: Any</option>
-                  </select>
-                </div>
-                <div class="vuln-row">
-                  <select id="label-role" class="host-search">
-                    <option value="">Role: Any</option>
-                  </select>
-                </div>
-                <div class="vuln-row">
-                  <select id="label-owner" class="host-search">
-                    <option value="">Owner: Any</option>
-                  </select>
-                </div>
-                <div class="vuln-actions">
-                  <button class="btn" id="labels-clear">Clear</button>
-                </div>
-
-                <div style="margin-top:0.6rem;border-top:1px solid var(--border);padding-top:0.6rem;display:grid;gap:0.45rem;">
-                  <div style="font-size:0.82rem;color:var(--muted-2);font-weight:700;">Saved views</div>
-                  <input id="saved-view-name" class="host-search" type="text" placeholder="View name (e.g. Prod DBs)" />
-                  <div style="display:flex;gap:0.4rem;align-items:center;">
-                    <select id="saved-view-select" class="host-search" style="flex:1 1 auto;">
-                      <option value="">Select saved view</option>
-                    </select>
-                  </div>
-                  <label style="display:flex;align-items:center;gap:0.4rem;color:var(--muted-2);font-size:0.82rem;">
-                    <input id="saved-view-shared" type="checkbox" /> Shared (team)
-                  </label>
-                  <label style="display:flex;align-items:center;gap:0.4rem;color:var(--muted-2);font-size:0.82rem;">
-                    <input id="saved-view-default" type="checkbox" /> Default on startup
-                  </label>
-                  <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-                    <button class="btn btn-primary" id="saved-view-save" type="button">Save current</button>
-                    <button class="btn" id="saved-view-apply" type="button">Apply</button>
-                    <button class="btn" id="saved-view-delete" type="button">Delete</button>
-                  </div>
-                  <div id="saved-view-status" class="vuln-status" style="margin-top:0;"></div>
-                </div>
-
-                <div style="margin-top:0.6rem;border-top:1px solid var(--border);padding-top:0.6rem;display:grid;gap:0.45rem;">
-                  <div style="font-size:0.82rem;color:var(--muted-2);font-weight:700;">Create cron from current view</div>
-                  <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-                    <select id="cron-from-filter-action" class="host-search" style="flex:1 1 220px;">
-                      <option value="security-campaign" selected>Security campaign</option>
-                      <option value="inventory-now">Inventory now</option>
-                      <option value="dist-upgrade">Dist-upgrade</option>
-                    </select>
-                    <select id="cron-from-filter-schedule" class="host-search" style="flex:1 1 220px;">
-                      <option value="weekly-sun-0200" selected>Weekly Sunday 02:00</option>
-                      <option value="daily-0600">Daily 06:00</option>
-                      <option value="once-30m">One-time in 30 min</option>
-                    </select>
-                  </div>
-                  <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-                    <button class="btn btn-primary" id="cron-from-filter-open" type="button">Open Cron form with visible hosts</button>
-                    <button class="btn" id="cron-from-filter-run-now" type="button">Run now (visible hosts)</button>
-                  </div>
-                  <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
-                    <button class="btn" id="runbook-inventory-now" type="button">Runbook: Inventory now</button>
-                    <button class="btn" id="runbook-security-now" type="button">Runbook: Security campaign now</button>
-                    <button class="btn" id="runbook-dist-now" type="button">Runbook: Dist-upgrade now</button>
-                  </div>
-                  <div id="cron-from-filter-status" class="vuln-status" style="margin-top:0;"></div>
-                </div>
-              </div>
+          <div class="hosts-filter-actions">
+            <button class="btn" type="button" aria-expanded="false" aria-controls="labels-filter-body" id="labels-toggle-btn">More filters</button>
+            <button class="btn" type="button" aria-expanded="false" aria-controls="vuln-filter-body" id="vuln-toggle-btn">CVE &amp; package search</button>
+            <button class="btn" type="button" aria-expanded="false" aria-controls="hosts-views-panel" id="hosts-views-toggle">Manage views</button>
+          </div>
+          <div id="hosts-active-filters" class="hosts-active-filters" hidden>
+            <div id="hosts-filter-chips" class="hosts-filter-chips" aria-label="Active filters"></div>
+            <button class="btn" type="button" id="hosts-clear-filters">Clear all</button>
+          </div>
+          <div class="hosts-filter-panel hosts-filter-bar" id="labels-filter-body" hidden>
+            <label class="hosts-filter-field">Team
+              <select id="label-team" class="host-search"><option value="">Any team</option></select>
+            </label>
+            <label class="hosts-filter-field">Owner
+              <select id="label-owner" class="host-search"><option value="">Owner: Any</option></select>
+            </label>
+            <label class="hosts-filter-field">Environment
+              <select id="label-env" class="host-search"><option value="">Env: Any</option></select>
+            </label>
+            <label class="hosts-filter-field">Role
+              <select id="label-role" class="host-search"><option value="">Role: Any</option></select>
+            </label>
+            <button class="btn" id="labels-clear" type="button">Clear labels</button>
+          </div>
+          <div class="hosts-filter-panel" id="hosts-views-panel" hidden>
+            <div class="hosts-filter-bar">
+              <label class="hosts-filter-field">View name
+                <input id="saved-view-name" class="host-search" type="text" placeholder="e.g. Production RHEL" maxlength="120" />
+              </label>
+              <label class="vuln-inline"><input id="saved-view-shared" type="checkbox" /> Shared (team)</label>
+              <label class="vuln-inline"><input id="saved-view-default" type="checkbox" /> Default on startup</label>
+              <button class="btn" id="saved-view-save" type="button">Save current</button>
+              <button class="btn" id="saved-view-delete" type="button" disabled>Delete view</button>
             </div>
+          </div>
+          <div id="saved-view-status" role="status" class="vuln-status"></div>
 
-            <div class="filter-section" id="vuln-filter-section" style="margin-top:0;">
-              <div class="filter-section-header" id="vuln-filter-toggle">
-                <div class="filter-section-title">Vulnerability filter</div>
-                <button class="filter-toggle" type="button" aria-expanded="false" aria-controls="vuln-filter-body" id="vuln-toggle-btn">+</button>
+          <div class="hosts-filter-panel" id="vuln-filter-body" hidden>
+            <div class="vuln-filter">
+              <div class="vuln-row">
+                <input id="vuln-cve" aria-label="CVE identifier" class="host-search" type="text" placeholder="CVE (e.g. CVE-2021-45105)" />
               </div>
-
-              <div class="filter-section-body" id="vuln-filter-body">
-                <div class="vuln-filter">
-                  <div class="vuln-row">
-                    <input id="vuln-cve" class="host-search" type="text" placeholder="CVE (e.g. CVE-2021-45105)" />
-                  </div>
-                  <div class="vuln-row">
-                    <input id="vuln-package" class="host-search" type="text" placeholder="Package name (e.g. openssl)" />
-                  </div>
-                  <div class="vuln-row">
-                    <input id="vuln-version" class="host-search" type="text" placeholder="Vulnerable version (exact, e.g. 1.1.1w-0+deb11u1)" />
-                  </div>
-                  <div class="vuln-actions">
-                    <button class="btn btn-primary" id="vuln-apply">Show vulnerable</button>
-                    <button class="btn" id="vuln-clear" disabled>Clear</button>
-                  </div>
-                  <div class="vuln-status" id="vuln-status"></div>
-
-                  <div class="vuln-upgrade">
-                    <label class="vuln-inline">
-                      <input type="checkbox" id="select-visible-hosts" />
-                      Select all visible hosts
-                    </label>
-
-                    <div id="cve-packages-panel" style="display:none;margin:0.5rem 0 0.25rem 0;">
-                      <div style="font-size:0.85rem;color:var(--muted-2);margin-bottom:0.25rem;">Affected packages (CVE)</div>
-                      <div id="cve-packages-list" style="display:flex;flex-direction:column;gap:0.25rem;max-height:220px;overflow:auto;padding:0.25rem 0.25rem;border:1px solid var(--border);border-radius:8px;"></div>
-                      <div id="cve-plan-summary" style="font-size:0.8rem;color:var(--muted-2);margin-top:0.35rem;"></div>
-                      <div style="font-size:0.8rem;color:var(--muted-2);margin-top:0.25rem;">We’ll upgrade the selected packages on each selected host, but only if that host reported the package as affected.</div>
-                    </div>
-
-                    <button class="btn btn-primary" id="upgrade-selected" disabled>Upgrade selected</button>
-                    <div class="vuln-status" id="upgrade-status"></div>
-                  </div>
-                </div>
+              <div class="vuln-row">
+                <input id="vuln-package" aria-label="Package name" class="host-search" type="text" placeholder="Package name (e.g. openssl)" />
               </div>
-            </div>
-
-            <div class="filter-section" id="ansible-filter-section" style="margin-top:0;">
-              <div class="filter-section-header" id="ansible-filter-toggle">
-                <div class="filter-section-title">Ansible hosts</div>
-                <button class="filter-toggle" type="button" aria-expanded="false" aria-controls="ansible-filter-body" id="ansible-toggle-btn">+</button>
+              <div class="vuln-row">
+                <input id="vuln-version" aria-label="Package version" class="host-search" type="text" placeholder="Vulnerable version (exact, e.g. 1.1.1w-0+deb11u1)" />
               </div>
-              <div class="filter-section-body" id="ansible-filter-body">
-                <div class="vuln-row">
-                  <select id="ansible-playbook" class="host-search">
-                    <option value="">Select playbook</option>
-                  </select>
+              <div class="vuln-actions">
+                <button class="btn btn-primary" id="vuln-apply" type="button">Search</button>
+                <button class="btn" id="vuln-check-live" type="button" disabled>Check live</button>
+                <button class="btn" id="vuln-clear" disabled>Clear</button>
+              </div>
+              <div class="vuln-status" id="vuln-status" role="status"></div>
+
+              <div class="vuln-upgrade">
+                <div id="cve-packages-panel" style="display:none;margin:0.5rem 0 0.25rem 0;">
+                  <div style="font-size:0.85rem;color:var(--muted-2);margin-bottom:0.25rem;">Affected packages (CVE)</div>
+                  <div id="cve-packages-list" style="display:flex;flex-direction:column;gap:0.25rem;max-height:220px;overflow:auto;padding:0.25rem 0.25rem;border:1px solid var(--border);border-radius:8px;"></div>
+                  <div id="cve-plan-summary" style="font-size:0.8rem;color:var(--muted-2);margin-top:0.35rem;"></div>
+                  <div style="font-size:0.8rem;color:var(--muted-2);margin-top:0.25rem;">Each host receives upgrades for the selected packages it reported as affected.</div>
                 </div>
-                <div class="vuln-actions">
-                  <button class="btn btn-primary" id="ansible-open" disabled>Configure & Run</button>
-                  <button class="btn" id="ansible-refresh">Refresh</button>
+                <button class="btn btn-primary" id="upgrade-selected" type="button" disabled>Review package upgrade…</button>
+                <div class="vuln-status">
+                  <div id="upgrade-status"></div>
+                  <div id="upgrade-progress" role="status"></div>
                 </div>
-                <div class="vuln-status" id="ansible-status"></div>
               </div>
             </div>
           </div>
+        </section>
+        <div class="hosts-sticky-controls" id="hosts-sticky-controls">
+          <div class="hosts-selection-bar" aria-label="Host selection and maintenance">
+            <span id="hosts-selection-status" role="status">0 selected</span>
+            <button class="btn" id="hosts-select-page" type="button" disabled>Select this page</button>
+            <button class="btn" id="hosts-select-matching" type="button" disabled>Select all matching hosts</button>
+            <button class="btn" id="hosts-clear-selection" type="button" disabled>Clear selection</button>
+          </div>
+          <section class="hosts-workflows" aria-label="Host actions">
+            <div class="hosts-workflow-tabs" id="hosts-workflow-tabs" role="tablist" aria-label="Host actions">
+              <button class="btn" id="hosts-tab-maintenance" type="button" role="tab" aria-selected="true" aria-controls="hosts-workflow-maintenance">Maintenance</button>
+              <button class="btn" id="hosts-tab-ansible" type="button" role="tab" aria-selected="false" aria-controls="hosts-workflow-ansible" tabindex="-1">Ansible</button>
+              <button class="btn" id="hosts-tab-administration" type="button" role="tab" aria-selected="false" aria-controls="hosts-workflow-administration" tabindex="-1">Inventory administration</button>
+            </div>
+            <div class="hosts-workflow-panel" id="hosts-workflow-maintenance" role="tabpanel" aria-labelledby="hosts-tab-maintenance">
+              <form class="hosts-workflow-form" id="hosts-maintenance-form">
+                <label class="hosts-filter-field">Action
+                  <select class="host-search" id="cron-from-filter-action">
+                    <option value="inventory-now" selected>Collect inventory</option>
+                    <option value="security-campaign">Install security updates</option>
+                    <option value="dist-upgrade">Install all updates</option>
+                  </select>
+                </label>
+                <label class="hosts-filter-field">When
+                  <select class="host-search" id="hosts-maintenance-timing">
+                    <option value="now" selected>Run now</option>
+                    <option value="schedule">Schedule</option>
+                  </select>
+                </label>
+                <label class="hosts-filter-field" id="hosts-maintenance-schedule" hidden>Schedule
+                  <select class="host-search" id="cron-from-filter-schedule">
+                    <option value="weekly-sun-0200" selected>Weekly · Sunday 02:00</option>
+                    <option value="daily-0600">Daily · 06:00</option>
+                    <option value="once-30m">Once · in 30 minutes</option>
+                  </select>
+                </label>
+                <button class="btn btn-primary" id="hosts-maintenance-review" type="submit" disabled>Review targets…</button>
+                <span id="cron-from-filter-status" class="hosts-workflow-status" role="status"></span>
+              </form>
+            </div>
+            <div class="hosts-workflow-panel" id="hosts-workflow-ansible" role="tabpanel" aria-labelledby="hosts-tab-ansible" hidden>
+              <div class="hosts-workflow-form">
+                <label class="hosts-filter-field">Playbook
+                  <select class="host-search" id="ansible-playbook"><option value="">Select playbook</option></select>
+                </label>
+                <button class="btn" id="ansible-refresh" type="button">Refresh playbooks</button>
+                <button class="btn btn-primary" id="ansible-open" type="button" disabled>Configure &amp; run…</button>
+                <span id="ansible-status" class="hosts-workflow-status" role="status"></span>
+              </div>
+            </div>
+            <div class="hosts-workflow-panel" id="hosts-workflow-administration" role="tabpanel" aria-labelledby="hosts-tab-administration" hidden>
+              <div class="hosts-workflow-form">
+                <button class="btn btn-primary" id="hosts-bulk-owner" type="button" disabled>Set owner…</button>
+                <button class="btn btn-danger" id="hosts-remove-selected" type="button" disabled>Remove hosts…</button>
+                <button class="btn btn-danger" id="hosts-cleanup-offline" type="button" disabled>Clean offline hosts…</button>
+                <span class="hosts-workflow-status" id="hosts-inventory-admin-note" hidden>Administrator access required.</span>
+              </div>
+            </div>
+          </section>
         </div>
 
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;">
-          <span id="hosts-visible-counter" role="status" aria-live="polite" style="color:var(--muted-2);font-size:0.9rem;">0 / 0 hosts shown</span>
-          <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-            <label style="color:var(--muted-2);font-size:0.9rem;">Rows</label>
-            <select id="hosts-page-size" class="host-search" style="width:auto;padding:0.35rem 0.5rem;">
-              <option value="10" selected>10</option>
-              <option value="50">50</option>
-              <option value="all">All</option>
+        <div class="hosts-inventory-results">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;">
+            <span id="hosts-visible-counter" role="status" aria-live="polite" style="color:var(--muted-2);font-size:0.9rem;">0 / 0 hosts shown</span>
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <label for="hosts-page-size" style="color:var(--muted-2);font-size:0.9rem;">Rows</label>
+              <select id="hosts-page-size" class="host-search" style="width:auto;padding:0.35rem 0.5rem;">
+                <option value="10" selected>10</option>
+                <option value="50">50</option>
+                <option value="all">All</option>
+              </select>
+              <button class="btn" id="hosts-page-prev" type="button">Prev</button>
+              <span id="hosts-page-label" style="color:var(--muted-2);font-size:0.9rem;">Page 1 / 1</span>
+              <button class="btn" id="hosts-page-next" type="button">Next</button>
+              <label for="hosts-sort" style="color:var(--muted-2);font-size:0.9rem;">Sort</label>
+            <select id="hosts-sort" class="host-search" style="width:auto;padding:0.35rem 0.5rem;">
+              <option value="hostname" selected>Host</option>
+              <option value="owner">Owner</option>
+              <option value="os_version">OS</option>
+              <option value="updates">Pending updates</option>
+              <option value="security_updates">Security updates</option>
+              <option value="last_seen">Last seen</option>
             </select>
-            <button class="btn" id="hosts-page-prev" type="button">Prev</button>
-            <span id="hosts-page-label" style="color:var(--muted-2);font-size:0.9rem;">Page 1 / 1</span>
-            <button class="btn" id="hosts-page-next" type="button">Next</button>
-            <label style="color:var(--muted-2);font-size:0.9rem;">Sort</label>
-          <select id="hosts-sort" class="host-search" style="width:auto;padding:0.35rem 0.5rem;">
-            <option value="hostname" selected>Host</option>
-            <option value="owner">Owner</option>
-            <option value="os_version">OS</option>
-            <option value="updates">Pending updates</option>
-            <option value="security_updates">Security updates</option>
-            <option value="last_seen">Last seen</option>
-          </select>
-          <select id="hosts-order" class="host-search" style="width:auto;padding:0.35rem 0.5rem;">
-            <option value="asc" selected>Asc</option>
-            <option value="desc">Desc</option>
-          </select>
-          <button class="btn" id="hosts-reload" type="button">Reload</button>
-          <button class="btn btn-danger" id="hosts-remove-selected" type="button" title="Remove selected hosts from inventory">Remove selected…</button>
-          <button class="btn" id="hosts-cleanup-offline" type="button" title="Delete hosts that have been offline for a while">Clean offline…</button>
+            <select id="hosts-order" aria-label="Sort order" class="host-search" style="width:auto;padding:0.35rem 0.5rem;">
+              <option value="asc" selected>Asc</option>
+              <option value="desc">Desc</option>
+            </select>
+            <button class="btn" id="hosts-reload" type="button">Reload</button>
+            </div>
+          </div>
+
+          <div class="hosts-table-wrap" style="margin-top:0.75rem;">
+            <table class="process-table hosts-table host-inventory-table">
+              <thead>
+                <tr>
+                  <th class="host-col-select"><input type="checkbox" id="hosts-select-all" aria-label="Select hosts on this page" /></th>
+                  <th class="sortable-col host-col-name" id="hosts-th-host" title="Sort by host" tabindex="0" role="button">Host <span class="sort-indicator" aria-hidden="true">↕</span></th>
+                  <th class="sortable-col host-col-owner" id="hosts-th-owner" title="Sort by owner" tabindex="0" role="button">Owner <span class="sort-indicator" aria-hidden="true">↕</span></th>
+                  <th class="sortable-col host-col-os" id="hosts-th-os" title="Sort by OS" tabindex="0" role="button">OS <span class="sort-indicator" aria-hidden="true">↕</span></th>
+                  <th class="host-col-kernel">Kernel</th>
+                  <th class="sortable-col host-col-count" id="hosts-th-sec" title="Sort by security updates" tabindex="0" role="button">Security pkgs <span class="sort-indicator" aria-hidden="true">↕</span></th>
+                  <th class="sortable-col host-col-count" id="hosts-th-upd" title="Sort by all updates" tabindex="0" role="button">Pending <span class="sort-indicator" aria-hidden="true">↕</span></th>
+                  <th class="host-col-update-check" title="Update checks become stale after 24 hours">Update check</th>
+                  <th class="host-col-state">Reboot</th>
+                  <th class="host-col-state">Status</th>
+                  <th class="sortable-col host-col-time" id="hosts-th-last" title="Sort by last seen" tabindex="0" role="button">Last seen <span class="sort-indicator" aria-hidden="true">↕</span></th>
+                  <th class="host-col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="hosts-table-body">
+                <tr>
+                  <td colspan="12" style="text-align:center;" class="status-muted">Loading…</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
 
-        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;">
-          <button class="btn btn-primary" id="hosts-bulk-inventory" type="button">Collect inventory info</button>
-          <button class="btn btn-primary" id="hosts-bulk-security" type="button">Install Security related packages</button>
-          <button class="btn" id="hosts-bulk-dist" type="button">dist-upgrade (selected)</button>
-          <span id="hosts-bulk-status" style="color:var(--muted-2);font-size:0.9rem;"></span>
-        </div>
+        <dialog class="hosts-target-dialog" id="hosts-target-dialog" aria-labelledby="hosts-target-title">
+          <form method="dialog">
+            <h3 id="hosts-target-title">Review targets</h3>
+            <p id="hosts-target-summary"></p>
+            <ul id="hosts-target-list"></ul>
+            <div class="hosts-filter-actions">
+              <button class="btn" value="cancel" autofocus>Cancel</button>
+              <button class="btn btn-primary" id="hosts-target-confirm" value="confirm">Continue</button>
+            </div>
+          </form>
+        </dialog>
 
-
-        <div class="hosts-table-wrap" style="margin-top:0.75rem;">
-          <table class="process-table hosts-table host-inventory-table">
-            <thead>
-              <tr>
-                <th class="host-col-select"><input type="checkbox" id="hosts-select-all" /></th>
-                <th class="sortable-col host-col-name" id="hosts-th-host" title="Sort by host" tabindex="0" role="button">Host <span class="sort-indicator" aria-hidden="true">↕</span></th>
-                <th class="sortable-col host-col-owner" id="hosts-th-owner" title="Sort by owner" tabindex="0" role="button">Owner <span class="sort-indicator" aria-hidden="true">↕</span></th>
-                <th class="sortable-col host-col-os" id="hosts-th-os" title="Sort by OS" tabindex="0" role="button">OS <span class="sort-indicator" aria-hidden="true">↕</span></th>
-                <th class="host-col-kernel">Kernel</th>
-                <th class="sortable-col host-col-count" id="hosts-th-sec" title="Sort by security updates" tabindex="0" role="button">Security pkgs <span class="sort-indicator" aria-hidden="true">↕</span></th>
-                <th class="sortable-col host-col-count" id="hosts-th-upd" title="Sort by all updates" tabindex="0" role="button">Pending <span class="sort-indicator" aria-hidden="true">↕</span></th>
-                <th class="host-col-state">Reboot</th>
-                <th class="host-col-state">Status</th>
-                <th class="sortable-col host-col-time" id="hosts-th-last" title="Sort by last seen" tabindex="0" role="button">Last seen <span class="sort-indicator" aria-hidden="true">↕</span></th>
-                <th class="host-col-actions">Actions</th>
-              </tr>
-            </thead>
-            <tbody id="hosts-table-body">
-              <tr>
-                <td colspan="11" style="text-align:center;" class="status-muted">Loading…</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <dialog class="hosts-target-dialog" id="hosts-owner-dialog" aria-labelledby="hosts-owner-title">
+          <form class="hosts-owner-form" id="hosts-owner-form">
+            <h3 id="hosts-owner-title">Set owner</h3>
+            <label class="hosts-filter-field">Username
+              <input class="host-search" id="hosts-owner-name" type="text" maxlength="120" autocomplete="off" required />
+            </label>
+            <label class="hosts-filter-field">Apply to
+              <select class="host-search" id="hosts-owner-scope" required>
+                <option value="" disabled>Choose scope</option>
+                <option value="selected">Selected hosts</option>
+                <option value="page">This page</option>
+              </select>
+            </label>
+            <div class="hosts-filter-actions">
+              <button class="btn" id="hosts-owner-cancel" type="button" autofocus>Cancel</button>
+              <button class="btn btn-primary" type="submit">Review targets…</button>
+            </div>
+          </form>
+        </dialog>
       </div>
     </div>
 
@@ -777,7 +829,7 @@
           <div class="admin-card-body" style="display:grid;gap:0.75rem;">
             <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:flex-end;">
               <div style="min-width:260px;">
-                <label style="display:block;color:var(--muted-2);font-size:0.85rem;margin-bottom:0.25rem;">Username</label>
+                <label for="user-management-username" style="display:block;color:var(--muted-2);font-size:0.85rem;margin-bottom:0.25rem;">Username</label>
                 <input id="user-management-username" class="host-search" type="text" placeholder="e.g. mihkel" />
               </div>
               <label style="display:inline-flex;align-items:center;gap:0.4rem;color:var(--muted-2);font-size:0.9rem;padding-bottom:0.35rem;">
@@ -790,8 +842,9 @@
               <button class="btn" id="user-management-select-online" type="button">Select online</button>
               <button class="btn btn-warning" id="user-management-lock" type="button">Lock selected</button>
               <button class="btn btn-success" id="user-management-unlock" type="button">Unlock selected</button>
-              <span id="user-management-status" style="color:var(--muted-2);font-size:0.9rem;"></span>
             </div>
+            <div class="status-muted" id="user-management-selection-status" aria-live="polite" hidden></div>
+            <div class="status-muted" id="user-management-status" role="status" hidden></div>
             <div style="overflow:auto;">
               <table class="process-table hosts-table">
                 <thead>
@@ -939,6 +992,116 @@
         <div class="admin-note" style="margin-bottom:0.75rem;">Export and open generated fleet reports.</div>
 
         <div class="admin-card" style="margin-bottom:1rem;">
+          <div class="admin-card-title report-history-tabs" role="tablist" aria-label="Change history">
+            <button id="reports-history-cve-tab" class="btn btn-primary" type="button" role="tab" aria-selected="true" aria-controls="reports-history-cve">CVE patch history</button>
+            <button id="reports-history-pkg-tab" class="btn" type="button" role="tab" aria-selected="false" aria-controls="reports-history-pkg" tabindex="-1">Pkg History</button>
+          </div>
+          <div id="reports-history-cve" class="admin-card-body report-history-panel" role="tabpanel" aria-labelledby="reports-history-cve-tab">
+            <p class="status-muted" style="margin:0;">Installed fixes linked to a CVE, including fixes identified in package-manager logs. Use the Hosts updates report for pending updates.</p>
+            <form id="reports-cve-history-form" style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:flex-end;">
+              <div>
+                <label for="reports-cve-history-query" style="display:block;margin-bottom:.25rem;">CVE ID</label>
+                <input id="reports-cve-history-query" class="host-search" type="search" placeholder="CVE-2026-66046" autocomplete="off" maxlength="64" />
+              </div>
+              <div>
+                <label for="reports-cve-history-host" style="display:block;margin-bottom:.25rem;">Host</label>
+                <input id="reports-cve-history-host" class="host-search" type="search" placeholder="Hostname or IP address" maxlength="255" />
+              </div>
+              <div>
+                <label for="reports-cve-history-distribution" style="display:block;margin-bottom:.25rem;">Distribution</label>
+                <input id="reports-cve-history-distribution" class="host-search" type="search" placeholder="e.g. Ubuntu 24.04" list="reports-cve-distributions" maxlength="128" />
+                <datalist id="reports-cve-distributions">
+                  <option value="Ubuntu"></option><option value="Debian"></option><option value="Red Hat"></option>
+                  <option value="Debian family"></option><option value="RPM family"></option>
+                </datalist>
+              </div>
+              <button class="btn btn-primary" type="submit">Search</button>
+              <button class="btn" type="reset">Clear</button>
+            </form>
+            <div id="reports-cve-history-exports" hidden>
+              <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;">
+                <span id="reports-cve-history-selection" class="status-muted" aria-live="polite"></span>
+                <span id="reports-cve-history-matching-actions">
+                  <a class="btn" id="reports-cve-history-html" target="_blank" rel="noopener">Open HTML report</a>
+                  <a class="btn" id="reports-cve-history-pdf">Download PDF</a>
+                </span>
+                <span id="reports-cve-history-selected-actions" hidden>
+                  <button class="btn" type="button" data-history-export="html">Download HTML</button>
+                  <button class="btn" type="button" data-history-export="pdf">Download PDF</button>
+                  <button class="btn" type="button" id="reports-cve-history-clear-selection">Clear selection</button>
+                </span>
+              </div>
+            </div>
+            <p id="reports-cve-history-status" class="status-muted" role="status" style="margin:0;"></p>
+            <div style="overflow:auto;">
+              <table class="process-table hosts-table" aria-label="CVE patch history">
+                <thead><tr>
+                  <th scope="col"><input type="checkbox" id="reports-cve-history-select-page" aria-label="Select all rows on this page" disabled /></th>
+                  <th>Event time</th><th>CVE</th><th>Host</th><th>Distribution</th><th>Packages</th><th>Result</th><th>Source</th><th>Initiated by</th><th>Job</th>
+                </tr></thead>
+                <tbody id="reports-cve-history-body"></tbody>
+              </table>
+            </div>
+            <div id="reports-cve-history-pages" hidden>
+              <button class="btn" id="reports-cve-history-prev" type="button">Previous</button>
+              <button class="btn" id="reports-cve-history-next" type="button">Next</button>
+            </div>
+          </div>
+          <div id="reports-history-pkg" class="admin-card-body report-history-panel" role="tabpanel" aria-labelledby="reports-history-pkg-tab" hidden>
+            <p class="status-muted" style="margin:0;">Completed package changes from APT/dpkg and DNF logs on visible hosts. Search for a package to build a report across servers.</p>
+            <form id="reports-pkg-history-form" class="report-history-filters">
+              <label>Package
+                <input name="package" class="host-search" type="search" placeholder="Exact name, e.g. nginx" maxlength="255" />
+              </label>
+              <label>Action
+                <select name="action" class="host-search">
+                  <option value="">All changes</option>
+                  <option value="install">Installed</option>
+                  <option value="upgrade">Upgraded</option>
+                  <option value="remove">Removed</option>
+                  <option value="downgrade">Downgraded</option>
+                  <option value="reinstall">Reinstalled</option>
+                </select>
+              </label>
+              <label>Host
+                <input name="host" class="host-search" type="search" placeholder="Hostname or IP address" maxlength="255" />
+              </label>
+              <label>Distribution
+                <input name="distribution" class="host-search" type="search" placeholder="e.g. Red Hat" list="reports-cve-distributions" maxlength="128" />
+              </label>
+              <label>From
+                <input name="since" class="host-search" type="date" min="2000-01-01" max="2100-01-01" />
+              </label>
+              <label>Through
+                <input name="until" class="host-search" type="date" min="2000-01-01" max="2100-01-01" />
+              </label>
+              <div class="report-history-actions">
+                <button class="btn btn-primary" type="submit">Search</button>
+                <button class="btn" type="reset">Clear</button>
+              </div>
+            </form>
+            <div id="reports-pkg-history-exports" class="report-history-actions" hidden>
+              <a class="btn" id="reports-pkg-history-html" target="_blank" rel="noopener">Open HTML report</a>
+              <a class="btn" id="reports-pkg-history-pdf">Download PDF</a>
+            </div>
+            <p id="reports-pkg-history-status" class="status-muted" role="status" style="margin:0;"></p>
+            <div style="overflow:auto;">
+              <table class="process-table hosts-table" aria-label="Package history">
+                <thead><tr>
+                  <th scope="col">Event time</th><th scope="col">Host</th><th scope="col">Distribution</th>
+                  <th scope="col">Package</th><th scope="col">Action</th><th scope="col">Versions</th><th scope="col">Source</th><th scope="col">Initiated by</th>
+                </tr></thead>
+                <tbody id="reports-pkg-history-body"></tbody>
+              </table>
+            </div>
+            <div id="reports-pkg-history-pages" class="report-history-actions" hidden>
+              <button class="btn" id="reports-pkg-history-prev" type="button">Previous</button>
+              <button class="btn" id="reports-pkg-history-next" type="button">Next</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="admin-card" style="margin-bottom:1rem;">
           <div class="admin-card-title">Hosts updates report</div>
           <div class="admin-card-body" style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;">
             <a class="btn btn-primary" href="/reports/hosts-updates.html" target="_blank" rel="noopener">Open HTML report</a>
@@ -1050,7 +1213,15 @@
                   <option value="dist-upgrade" selected>dist-upgrade</option>
                   <option value="inventory-now">inventory-now</option>
                   <option value="security-campaign">security campaign</option>
+                  <option value="cve-auto-patch" id="cron-cve-option" hidden disabled>Automatically patch a CVE</option>
                 </select>
+              </div>
+              <div id="cron-cve-fields" hidden>
+                <label for="cron-cve" style="display:block;color:var(--muted-2);font-size:0.85rem;margin-bottom:0.25rem;">CVE ID</label>
+                <input id="cron-cve" class="host-search" maxlength="64" placeholder="CVE-2026-66046" aria-describedby="cron-cve-help" />
+              </div>
+              <div id="cron-cve-help" class="status-muted" style="flex-basis:100%;" hidden>
+                Installs available fixes and restarts affected services. Server reboots require an administrator.
               </div>
               <button class="btn" id="cron-hosts-open" type="button">Choose hosts…</button>
               <button class="btn btn-primary" id="cron-create" type="button">Create (selected hosts)</button>
@@ -1065,7 +1236,7 @@
           <div class="admin-card-title" style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
             <span>Select hosts for this cronjob</span>
             <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
-              <button class="btn" id="cron-hosts-select-all" type="button">Select all</button>
+              <button class="btn" id="cron-hosts-select-all" type="button">Select visible</button>
               <button class="btn" id="cron-hosts-select-none" type="button">Select none</button>
               <button class="btn" id="cron-hosts-close" type="button">Hide</button>
             </div>
@@ -1160,7 +1331,7 @@
               <label class="sudo-mode-label">
                 <span>Sudo access:</span>
                 <select id="sshkey-sudo-mode" class="host-search" style="min-width:260px;">
-                  <option value="restricted" selected>Restricted sudo</option>
+                  <option value="restricted" selected>Restricted sudo (refresh package metadata and reboot)</option>
                   <option value="full">Full sudo (admin-like)</option>
                   <option value="none">No sudo</option>
                 </select>
@@ -1174,7 +1345,7 @@
               <div class="admin-card-title" style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
                 <span>Select hosts</span>
                 <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
-                  <button class="btn" id="sshkey-hosts-select-all" type="button">Select all</button>
+                  <button class="btn" id="sshkey-hosts-select-all" type="button">Select visible</button>
                   <button class="btn" id="sshkey-hosts-select-none" type="button">Select none</button>
                   <button class="btn" id="sshkey-hosts-close" type="button">Hide</button>
                 </div>
@@ -1276,6 +1447,7 @@
         IP: <code class="host-context-ip">—</code>
       </div>
       <div style="display:flex;justify-content:flex-end;margin:0 1rem 0.5rem;">
+        <button class="btn" id="terminal-use-ssh-key" type="button">Use SSH key</button>
         <button class="btn" id="terminal-run-pending-cmd" type="button" style="display:none;">Run pending package command</button>
       </div>
       <div class="terminal-container">
@@ -1291,7 +1463,7 @@
           IP: <code class="host-context-ip">—</code>
         </div>
         <div class="section-title">System Users & Sudo Rights</div>
-        <div class="admin-note" id="users-access-note" style="display:none;">Admin access required to lock or unlock
+        <div class="admin-note" id="users-access-note" style="display:none;">Admin or operator access required to lock or unlock
           users.</div>
         <div id="users-list">
           <div class="loading">Select a host to view users...</div>
@@ -1649,17 +1821,32 @@
         <div style="display:flex;gap:1rem;flex-wrap:wrap;align-items:center;margin-bottom:0.75rem;">
           <div class="input-with-clear">
             <input id="packages-search" class="host-search" type="text"
+              aria-keyshortcuts="ArrowUp ArrowDown"
               placeholder="Search installed packages (name/version)..." />
             <button class="clear-btn" id="packages-search-clear" type="button" aria-label="Clear search">×</button>
           </div>
           <button class="btn btn-primary" id="packages-check-updates">Check updates</button>
+          <button class="btn" id="packages-refresh-inventory" type="button">Refresh inventory</button>
+          <button class="btn" id="packages-autoremove" type="button" hidden>Unused dependencies…</button>
           <label class="vuln-inline" style="margin:0;">
-            <input type="checkbox" id="packages-updates-only" />
-            Updates only
+            Show
+            <select id="packages-update-filter" class="host-search" style="width:auto;">
+              <option value="">All packages</option>
+              <option value="all">All updates</option>
+              <option value="security">Security updates</option>
+              <option value="regular">Regular updates</option>
+            </select>
           </label>
           <label class="vuln-inline" style="margin:0;">
             <input type="checkbox" id="packages-cves-only" />
             Only packages with CVEs
+          </label>
+          <label class="vuln-inline" id="packages-cve-severity-filter" style="margin:0;" hidden>
+            CVE severity
+            <select id="packages-cve-severity" class="host-search" style="width:auto;">
+              <option value="">All severities</option>
+              <option value="urgent">High and critical</option>
+            </select>
           </label>
           <label class="vuln-inline" style="margin:0;">
             Sort by
@@ -1688,13 +1875,31 @@
           <div id="packages-list">
             <div class="loading">Select a host to view packages...</div>
           </div>
-          <div id="package-info" class="package-info-panel"></div>
+          <div id="package-info" class="package-info-panel" hidden>
+            <button class="btn package-info-close" id="package-info-close" type="button" aria-label="Close package details" aria-keyshortcuts="Escape" title="Close package details (Esc)">×</button>
+            <div id="package-info-content"></div>
+          </div>
         </div>
       </div>
     </div>
     </div>
   </div>
   </div>
+
+  <dialog class="packages-autoremove-dialog" id="packages-autoremove-dialog" aria-labelledby="packages-autoremove-title">
+    <div class="packages-autoremove-header">
+      <h2 id="packages-autoremove-title">Remove unused dependencies</h2>
+      <p id="packages-autoremove-host" class="status-muted"></p>
+    </div>
+    <div class="packages-autoremove-body">
+      <p id="packages-autoremove-status" role="status"></p>
+      <pre id="packages-autoremove-plan" aria-label="Package manager removal plan" tabindex="0" hidden></pre>
+    </div>
+    <div class="packages-autoremove-actions">
+      <form method="dialog"><button class="btn" type="submit" id="packages-autoremove-cancel" autofocus>No, cancel</button></form>
+      <button class="btn btn-danger" type="button" id="packages-autoremove-confirm" hidden disabled>Yes, remove packages</button>
+    </div>
+  </dialog>
 
   <div class="modal-overlay" id="ansible-modal" aria-hidden="true" hidden>
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="ansible-modal-title">
@@ -1856,9 +2061,20 @@
       </div>
       <div class="modal-body" style="flex:1;min-height:0;overflow:auto;">
         <div class="modal-meta" id="job-detail-modal-meta"></div>
-        <textarea id="job-detail-modal-output" readonly style="width:100%;min-height:420px;resize:vertical;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);color:var(--text);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;user-select:text;"></textarea>
+        <p id="job-detail-status" role="status"></p>
+        <div class="job-detail-table-wrap">
+          <table class="process-table" aria-label="Host results">
+            <thead><tr><th scope="col">Host</th><th scope="col">Result</th><th scope="col">Details</th><th scope="col">Action</th></tr></thead>
+            <tbody id="job-detail-runs"></tbody>
+          </table>
+        </div>
+        <details id="job-detail-raw">
+          <summary>Raw log</summary>
+          <textarea id="job-detail-modal-output" aria-label="Raw job log" readonly></textarea>
+        </details>
         <div class="modal-actions" style="margin-top:12px;justify-content:flex-end;gap:8px;">
-          <button class="btn" id="job-detail-modal-copy" type="button">Copy</button>
+          <button class="btn" id="job-detail-modal-copy" type="button">Copy log</button>
+          <a class="btn" id="job-detail-link" target="_blank" rel="noopener">Open job link</a>
         </div>
       </div>
     </div>
@@ -1878,6 +2094,71 @@
   </div>
 </dialog>
 
+  <dialog id="host-meta-dialog" class="host-meta-dialog" aria-labelledby="host-meta-title" aria-describedby="host-meta-context">
+    <form id="host-meta-form" class="host-meta-form">
+      <header class="host-meta-header">
+        <h2 id="host-meta-title">Edit host metadata</h2>
+        <p id="host-meta-context"></p>
+      </header>
+      <div class="host-meta-body">
+        <fieldset class="host-meta-fields">
+          <legend>Host details</legend>
+          <label for="host-meta-name">Display name</label>
+          <input id="host-meta-name" class="host-search" type="text" maxlength="255" />
+          <label for="host-meta-role">Server role</label>
+          <input id="host-meta-role" class="host-search" type="text" maxlength="255" placeholder="e.g. Web, database, worker" />
+        </fieldset>
+        <fieldset class="host-meta-fields">
+          <legend>Assignment</legend>
+          <label for="host-meta-team">Team</label>
+          <input id="host-meta-team" class="host-search" type="text" maxlength="255" aria-describedby="host-meta-team-hint" />
+          <p id="host-meta-team-hint" class="host-meta-hint">Separate multiple teams with commas.</p>
+          <label for="host-meta-owner-search">Find a user</label>
+          <input id="host-meta-owner-search" class="host-search" type="search" placeholder="Search usernames" autocomplete="off" />
+          <label for="host-meta-owner">Owner</label>
+          <select id="host-meta-owner" class="host-search" aria-describedby="host-meta-owner-hint host-meta-owner-status">
+            <option value="">Unassigned</option>
+          </select>
+          <p id="host-meta-owner-hint" class="host-meta-hint">The assigned user can see this host in the portal.</p>
+          <p id="host-meta-owner-status" class="host-meta-hint" role="status"></p>
+        </fieldset>
+        <details id="host-meta-advanced" class="host-meta-advanced">
+          <summary>Advanced settings</summary>
+          <h3>Environment variables</h3>
+          <div id="host-meta-env-list"></div>
+          <p class="host-meta-empty">No environment variables configured.</p>
+          <button class="btn" id="host-meta-env-add" type="button">Add variable</button>
+        </details>
+      </div>
+      <footer class="host-meta-footer">
+        <span id="host-meta-status" role="status"></span>
+        <button class="btn" id="host-meta-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="host-meta-save" type="submit">Save changes</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="console-settings" class="firewall-remove-dialog" aria-labelledby="console-settings-title">
+    <h2 id="console-settings-title">Console SSH keys</h2>
+    <p>Save the public key for a Linux account you can access. The same key must be authorized on that machine.</p>
+    <div id="console-settings-slots"></div>
+    <p id="console-settings-status" role="status"></p>
+    <form method="dialog"><button class="btn" type="submit">Close</button></form>
+  </dialog>
+  <dialog id="console-ssh-login" class="firewall-remove-dialog" aria-labelledby="console-ssh-login-title">
+    <h2 id="console-ssh-login-title">Sign in with an SSH key</h2>
+    <p>The selected file and its passphrase stay in this browser tab.</p>
+    <form id="console-ssh-login-form">
+      <label>Linux username <input type="text" id="console-ssh-username" maxlength="32" required autocomplete="username"></label>
+      <div id="console-ssh-login-slots"></div>
+      <p id="console-ssh-login-status" role="status"></p>
+      <button type="submit" class="btn btn-primary" id="console-ssh-submit">Connect</button>
+      <button type="button" class="btn" id="console-ssh-cancel">Cancel</button>
+    </form>
+  </dialog>
+  <script src="/assets/fleet-console-bcrypt.js?v=__ASSET_VERSION__"></script>
+  <script src="/assets/fleet-console-crypto.js?v=__ASSET_VERSION__"></script>
+  <script src="/assets/fleet-console-settings.js?v=__ASSET_VERSION__"></script>
   <script src="/assets/fleet-terminal-ui.js?v=__ASSET_VERSION__"></script>
   <script src="/assets/fleet-jobs-ui.js?v=__ASSET_VERSION__"></script>
   <script src="/assets/fleet-cronjobs-ui.js?v=__ASSET_VERSION__"></script>

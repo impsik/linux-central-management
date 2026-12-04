@@ -31,7 +31,8 @@ def test_cve_sync_processes_releases_incrementally():
     src = Path('server/app/services/cve_sync.py').read_text(encoding='utf-8')
     assert 'release_cve_map = {}' in src
     assert 'await _upsert_cve_definitions(db, release_cve_map)' in src
-    assert 'await _replace_release_lookup(db, codename, release_cve_map)' in src
+    assert 'await _store_release_cves(db, codename, release_cve_map)' in src
+    assert 'await _replace_release_lookup(db, release, release_cve_map)' in src
     assert 'release_cve_map.clear()' in src
     assert 'gc.collect()' in src
 

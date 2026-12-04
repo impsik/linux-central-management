@@ -3,9 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:frontend": "vitest run server/tests/frontend"
+    "test:frontend": "vitest run server/tests/frontend",
+    "build:console": "esbuild server/frontend/console-bcrypt.js --bundle --outfile=server/app/templates/fleet-console-bcrypt.js"
   },
   "devDependencies": {
-    "vitest": "^2.1.9"
+    "esbuild": "0.28.2",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "bcrypt-pbkdf": "1.0.2"
   }
 }

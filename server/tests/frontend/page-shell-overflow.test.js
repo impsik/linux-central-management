@@ -9,7 +9,8 @@ describe('page shell release details', () => {
   const release = fs.readFileSync(path.join(root, 'VERSION'), 'utf8').trim();
 
   it('clips accidental document-level horizontal overflow', () => {
-    expect(css).toMatch(/html,\s*\nbody\s*\{[^}]*overflow-x:\s*hidden;/s);
+    expect(css).toMatch(/\nhtml\s*\{[^}]*overflow-x:\s*hidden;/s);
+    expect(css).toMatch(/\nbody\s*\{[^}]*overflow:\s*clip\s+visible;/s);
   });
 
   it('uses the shared release version in the application', () => {

@@ -1,0 +1,11 @@
+[Unit]
+Description=Test newly deployed Linux Guardian portal with Brave
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/linux-guardian/selenium.env
+LoadCredentialEncrypted=portal-password:%h/.config/linux-guardian/portal-password.cred
+Environment=GUARDIAN_UI_PASSWORD_FILE=%d/portal-password
+ExecStart=/bin/bash ${GUARDIAN_UI_REPO_DIR}/scripts/test-portal-after-update.sh
+TimeoutStartSec=20min
+UMask=0077

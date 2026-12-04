@@ -13,16 +13,18 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import require_ui_user
-from ..models import CronJob, CronJobRun, AppUser, AuditEvent
+from ..models import CronJob, CronJobRun, AppUser, AuditEvent, Job, JobRun
 from ..services.audit import log_event
 from ..services.db_utils import transaction
 from ..services.user_scopes import filter_agent_ids_for_user
-from ..services.rbac import is_admin
+from ..services.rbac import is_admin, require_admin
+from ..services.cve_patch_history import CVE_ID
+from ..services.jobs import CVE_AUTO_PATCH, fail_queued_cve_patches
 
 router = APIRouter(prefix="/cronjobs", tags=["cronjobs"])
 
 
-ALLOWED_ACTIONS = {"dist-upgrade", "inventory-now", "security-campaign"}
+ALLOWED_ACTIONS = {"dist-upgrade", "inventory-now", "security-campaign", CVE_AUTO_PATCH}
 MIN_ONCE_SCHEDULE_LEAD = timedelta(minutes=1)
 
 
@@ -30,6 +32,7 @@ class CronJobCreate(BaseModel):
     name: str = Field(default="")
     run_at: str | None = None  # ISO string (UTC). Optional for recurring schedules.
     action: str
+    cve: str | None = Field(default=None, max_length=64)
     agent_ids: list[str] = Field(default_factory=list)
 
     # scheduling (safe/quick): one-shot or simple recurrence
@@ -70,15 +73,24 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
             .first()
         )
 
+        can_cancel = c.status == "scheduled"
+        if c.action == CVE_AUTO_PATCH and c.status == "done" and last_run and last_run.job_key:
+            can_cancel = bool(db.scalar(
+                select(JobRun.id).join(Job, JobRun.job_id == Job.id)
+                .where(Job.job_key == last_run.job_key, JobRun.status == "queued").limit(1)
+            ))
+
         items.append(
             {
                 "id": str(c.id),
                 "name": c.name,
                 "run_at": c.run_at.isoformat() if c.run_at else None,
                 "action": c.action,
+                "cve": (c.payload or {}).get("cve"),
                 "owner_username": owner_username,
                 "selector": c.selector,
                 "status": c.status,
+                "can_cancel": can_cancel,
                 "created_at": c.created_at.isoformat() if c.created_at else None,
                 "schedule": (c.payload or {}).get("schedule") or {"kind": "once", "timezone": "UTC"},
                 "last_error": c.last_error,
@@ -96,7 +108,7 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
             }
         )
 
-    return {"items": items}
+    return {"items": items, "can_schedule_cve_patch": is_admin(user)}
 
 
 @router.post("")
@@ -104,6 +116,13 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
     action = (payload.action or "").strip()
     if action not in ALLOWED_ACTIONS:
         raise HTTPException(400, "invalid action")
+    cve = (payload.cve or "").strip().upper()
+    if action == CVE_AUTO_PATCH:
+        require_admin(user)
+        if not CVE_ID.fullmatch(cve):
+            raise HTTPException(400, "Enter a valid CVE ID")
+    elif cve:
+        raise HTTPException(400, "A CVE ID is only supported for automatic CVE patching")
 
     # Scheduling
     schedule_kind = (payload.schedule_kind or "once").strip() or "once"
@@ -196,10 +215,11 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
     with transaction(db):
         cj = CronJob(
             user_id=user.id,
-            name=(payload.name or "").strip() or f"{action} ({len(agent_ids)} hosts)",
+            name=(payload.name or "").strip() or f"{cve or action} ({len(agent_ids)} hosts)",
             run_at=run_at,
             action=action,
             payload={
+                **({"cve": cve} if cve else {}),
                 "schedule": {
                     "kind": (payload.schedule_kind or "once").strip(),
                     "timezone": (payload.timezone or "UTC").strip() or "UTC",
@@ -223,6 +243,7 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
             target_name=cj.name,
             meta={
                 "action": action,
+                **({"cve": cve} if cve else {}),
                 "schedule_kind": schedule_kind,
                 "timezone": tz_name,
                 "run_at": run_at.isoformat() if run_at else None,
@@ -239,18 +260,24 @@ def cancel_cronjob(cron_id: str, request: Request, db: Session = Depends(get_db)
         cron_uuid = uuid.UUID(cron_id)
     except (TypeError, ValueError):
         raise HTTPException(404, "unknown cronjob")
-    q = select(CronJob).where(CronJob.id == cron_uuid)
+    q = select(CronJob).where(CronJob.id == cron_uuid).with_for_update()
     if not is_admin(user):
         q = q.where(CronJob.user_id == user.id)
     cj = db.execute(q).scalar_one_or_none()
     if not cj:
         raise HTTPException(404, "unknown cronjob")
 
-    if cj.status in ("done", "canceled"):
+    if cj.status == "canceled" or (cj.status == "done" and cj.action != CVE_AUTO_PATCH):
         return {"id": str(cj.id), "status": cj.status}
 
     with transaction(db):
+        previous_status = cj.status
         cj.status = "canceled"
+        if cj.action == CVE_AUTO_PATCH:
+            fail_queued_cve_patches(
+                db, select(Job.id).where(Job.payload["cronjob_id"].as_string() == str(cj.id)),
+                "Cancelled scheduled CVE patch", datetime.now(timezone.utc),
+            )
         log_event(
             db,
             action="cronjob.cancel",
@@ -259,7 +286,7 @@ def cancel_cronjob(cron_id: str, request: Request, db: Session = Depends(get_db)
             target_type="cronjob",
             target_id=str(cj.id),
             target_name=cj.name,
-            meta={"previous_status": "scheduled"},
+            meta={"previous_status": previous_status},
         )
 
     return {"id": str(cj.id), "status": cj.status}
@@ -284,6 +311,23 @@ def cronjob_runs(cron_id: str, db: Session = Depends(get_db), user=Depends(requi
         .all()
     )
 
+    summaries: dict[str, dict[str, int]] = {}
+    if cj.action == CVE_AUTO_PATCH:
+        keys = [r.job_key for r in rows if r.job_key]
+        for key, status, result in db.execute(
+            select(Job.job_key, JobRun.status, JobRun.result).join(JobRun, JobRun.job_id == Job.id)
+            .where(Job.job_key.in_(keys))
+        ):
+            counts = summaries.setdefault(key, {})
+            if result and (result.get("reboot_check") or {}).get("reboot_required") is True:
+                counts["reboot_required"] = counts.get("reboot_required", 0) + 1
+            outcome = (result or {}).get("outcome")
+            if status == "failed" and outcome == "applied":
+                outcome = "applied_with_warnings"
+            elif status == "failed" or not outcome:
+                outcome = status
+            counts[outcome] = counts.get(outcome, 0) + 1
+
     return {
         "items": [
             {
@@ -293,6 +337,7 @@ def cronjob_runs(cron_id: str, db: Session = Depends(get_db), user=Depends(requi
                 "started_at": r.started_at.isoformat() if r.started_at else None,
                 "finished_at": r.finished_at.isoformat() if r.finished_at else None,
                 "error": r.error,
+                "targets": summaries.get(r.job_key),
             }
             for r in rows
         ]

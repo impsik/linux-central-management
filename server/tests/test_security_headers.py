@@ -1,3 +1,4 @@
+import hashlib
 import importlib
 import sys
 
@@ -39,6 +40,28 @@ def test_default_csp_blocks_script_attrs_and_framing():
     assert "object-src 'none'" in csp
     assert "base-uri 'self'" in csp
     assert "frame-ancestors 'none'" in csp
+
+
+def test_provisioning_bearer_is_scoped_and_does_not_require_ui_cookie(monkeypatch, tmp_path):
+    app = _boot_app(monkeypatch)
+    from app.routers import enrollment
+
+    token = 'provisioning-fixture-' * 3
+    key_hash = hashlib.sha256(token.encode()).hexdigest()
+    monkeypatch.setenv('FLEET_PUBLIC_URL', 'https://fleet.example.test')
+    monkeypatch.setenv('FLEET_PROVISIONING_TOKEN_SHA256', key_hash)
+    monkeypatch.setenv('FLEET_ENROLLMENT_CERT_DIR', str(tmp_path))
+    monkeypatch.setattr(enrollment, 'bootstrap_source', lambda url: b'# test fixture')
+    (tmp_path / 'master-ca.crt').write_text('test-ca')
+    headers = {'Authorization': f'Bearer {token}'}
+
+    with TestClient(app, base_url='https://fleet.example.test') as client:
+        assert client.post(enrollment.PROVISIONING_PATH).status_code == 401
+        response = client.post(enrollment.PROVISIONING_PATH, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()['user_data'].startswith('#cloud-config')
+        assert client.post('/onboarding/enrollments', headers=headers).status_code == 401
+        assert client.post('/agent-updates', headers=headers, json={'agent_ids': ['test']}).status_code == 401
 
 
 def test_ui_response_gets_hardened_default_csp(monkeypatch):

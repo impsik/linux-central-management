@@ -1,4 +1,6 @@
 (function (w) {
+  const TERMINAL_LOGIN_REOPEN = 4001;
+
   function escapeHtml(s) {
     return String(s)
       .replaceAll('&', '&amp;')
@@ -197,6 +199,7 @@
   function updateHostsSortIndicators(sort, order) {
     updateSortIndicators([
       ['hosts-th-host', 'hostname'],
+      ['hosts-th-owner', 'owner'],
       ['hosts-th-os', 'os_version'],
       ['hosts-th-upd', 'updates'],
       ['hosts-th-sec', 'security_updates'],
@@ -389,6 +392,14 @@
     const action = document.getElementById('cron-action')?.value || 'dist-upgrade';
     const schedule_kind = document.getElementById('cron-schedule-kind')?.value || 'once';
 
+    const cveField = document.getElementById('cron-cve');
+    const cve = action === 'cve-auto-patch' ? (cveField?.value || '').trim().toUpperCase() : undefined;
+    if (action === 'cve-auto-patch' && !/^CVE-[0-9]{4}-[0-9]{4,}$/.test(cve)) {
+      if (typeof w.showToast === 'function') w.showToast('Enter a valid CVE ID', 'error');
+      cveField?.focus();
+      return;
+    }
+
     let run_at = null;
     if (schedule_kind === 'once') {
       const runAtLocal = document.getElementById('cron-run-at')?.value;
@@ -430,7 +441,7 @@
           method: 'POST',
           credentials: 'include',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name, run_at, action, agent_ids, schedule_kind, timezone, time_hhmm, weekday, day_of_month }),
+          body: JSON.stringify({ name, run_at, action, agent_ids, schedule_kind, timezone, time_hhmm, weekday, day_of_month, cve }),
         });
         if (!r.ok) {
           const t = await r.text();
@@ -489,6 +500,7 @@
 
       const cb = document.createElement('input');
       cb.type = 'checkbox';
+      cb.value = aid;
       cb.checked = selected.has(aid);
       cb.addEventListener('change', function () {
         if (cb.checked) selected.add(aid);
@@ -694,6 +706,7 @@
   function connectTerminalSession(opts) {
     const api = opts || {};
     const agentId = api.agentId;
+    const ssh = api.ssh;
     const term = api.term;
     const getWs = (typeof api.getWs === 'function') ? api.getWs : function () { return null; };
     const setWs = (typeof api.setWs === 'function') ? api.setWs : function () { };
@@ -713,20 +726,40 @@
     term.write('Connecting to ' + agentId + '...\r\n');
 
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const thisWs = new WebSocket(protocol + '//' + location.host + '/ws/terminal/' + agentId);
+    const query = ssh ? '?' + new URLSearchParams({ ssh_user: ssh.username, ssh_keys: ssh.slots.join(',') }) : '';
+    const thisWs = new WebSocket(protocol + '//' + location.host + '/ws/terminal/' + encodeURIComponent(agentId) + query);
     thisWs.binaryType = 'arraybuffer';
     setWs(thisWs);
 
     thisWs.onopen = function () {
       if (getWs() !== thisWs) return;
-      term.write('\r\nConnected to ' + agentId + '\r\n');
       try { term.focus(); } catch (_) { }
     };
 
-    thisWs.onmessage = function (e) {
+    thisWs.onmessage = async function (e) {
       if (getWs() !== thisWs) return;
-      if (e.data instanceof ArrayBuffer) term.write(new TextDecoder().decode(e.data));
-      else term.write(e.data);
+      if (e.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(e.data));
+        return;
+      }
+      if (ssh && e.data.startsWith('{')) {
+        try {
+          const challenge = JSON.parse(e.data);
+          const sign = ssh.signers.get(challenge.fingerprint);
+          if (challenge.type !== 'ssh-sign' || !sign) throw new Error('Unexpected SSH signing request.');
+          ssh.signers.delete(challenge.fingerprint);
+          const signature = await sign(challenge, ssh.username);
+          if (getWs() === thisWs && thisWs.readyState === 1) {
+            const reply = JSON.stringify({ type: 'ssh-signature', fingerprint: challenge.fingerprint, signature });
+            thisWs.send(new TextEncoder().encode(reply));
+          }
+        } catch (error) {
+          term.write('\r\n[ERROR] ' + error.message + '\r\n');
+          thisWs.close();
+        }
+        return;
+      }
+      term.write(e.data);
     };
 
     thisWs.onerror = function () {
@@ -735,7 +768,13 @@
     };
 
     thisWs.onclose = function (e) {
+      ssh?.signers.clear();
       if (getWs() !== thisWs) return;
+
+      if (e.code === TERMINAL_LOGIN_REOPEN && !ssh && api.isActive?.()) {
+        connectTerminalSession(api);
+        return;
+      }
 
       if (e.code === 4403) {
         term.write('\r\n[ERROR] Terminal access denied for this host.\r\n');

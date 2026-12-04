@@ -1,11 +1,69 @@
 package internal
 
 import (
+	"io"
 	"net/http"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
+
+type terminalReadFunc func([]byte) (int, error)
+
+func (read terminalReadFunc) Read(buf []byte) (int, error) {
+	return read(buf)
+}
+
+func TestRelayTerminalOutputSurvivesLoginReopeningPTY(t *testing.T) {
+	reads := 0
+	terminal := terminalReadFunc(func(buf []byte) (int, error) {
+		reads++
+		switch reads {
+		case 1:
+			return copy(buf, "localhost login: test-operator\r\n"), nil
+		case 2:
+			return 0, &os.PathError{Op: "read", Path: "/dev/ptmx", Err: syscall.EIO}
+		default:
+			return copy(buf, "Parool: "), io.EOF
+		}
+	})
+	var output strings.Builder
+	relayTerminalOutput(terminal, make(chan struct{}), func() bool { return true }, func(buf []byte) error {
+		_, err := output.Write(buf)
+		return err
+	})
+	if got := output.String(); got != "localhost login: test-operator\r\nParool: " {
+		t.Fatalf("terminal output = %q, want both login and password prompts", got)
+	}
+}
+
+func TestRelayTerminalOutputStopsRetryingWhenProcessOrSessionEnds(t *testing.T) {
+	for _, endProcess := range []bool{true, false} {
+		name := "session closed"
+		if endProcess {
+			name = "process exited"
+		}
+		t.Run(name, func(t *testing.T) {
+			sessionDone := make(chan struct{})
+			if !endProcess {
+				close(sessionDone)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				terminal := terminalReadFunc(func([]byte) (int, error) { return 0, syscall.EIO })
+				relayTerminalOutput(terminal, sessionDone, func() bool { return !endProcess }, func([]byte) error { return nil })
+			}()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("terminal relay kept retrying after it ended")
+			}
+		})
+	}
+}
 
 func TestTerminalSSHTargetUsesOverride(t *testing.T) {
 	t.Setenv("FLEET_TERMINAL_SSH_HOST", "192.0.2.10")
@@ -18,12 +76,12 @@ func TestTerminalSSHTargetUsesOverride(t *testing.T) {
 func TestTerminalSSHCommandUsesResolvedTarget(t *testing.T) {
 	t.Setenv("FLEET_TERMINAL_SSH_HOST", "192.0.2.10")
 
-	cmd := terminalSSHCommand("imre")
+	cmd := terminalSSHCommand("test-operator")
 	got := strings.Join(cmd.Args, " ")
-	if !strings.Contains(got, "imre@192.0.2.10") {
+	if !strings.Contains(got, "test-operator@192.0.2.10") {
 		t.Fatalf("terminalSSHCommand args = %q, want target user@host", got)
 	}
-	if strings.Contains(got, "imre@localhost") {
+	if strings.Contains(got, "test-operator@localhost") {
 		t.Fatalf("terminalSSHCommand args = %q, should not force localhost", got)
 	}
 	if !strings.Contains(got, "NumberOfPasswordPrompts=3") {

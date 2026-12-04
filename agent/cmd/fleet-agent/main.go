@@ -36,15 +36,17 @@ type Config struct {
 }
 
 type RegisterPayload struct {
-	AgentID      string            `json:"agent_id"`
-	Hostname     string            `json:"hostname"`
-	FQDN         string            `json:"fqdn,omitempty"`
-	IPs          []string          `json:"ip_addresses,omitempty"`
-	OSID         string            `json:"os_id,omitempty"`
-	OSVersion    string            `json:"os_version,omitempty"`
-	Kernel       string            `json:"kernel,omitempty"`
-	AgentVersion string            `json:"agent_version,omitempty"`
-	Labels       map[string]string `json:"labels"`
+	AgentID        string            `json:"agent_id"`
+	Hostname       string            `json:"hostname"`
+	FQDN           string            `json:"fqdn,omitempty"`
+	IPs            []string          `json:"ip_addresses,omitempty"`
+	OSID           string            `json:"os_id,omitempty"`
+	OSVersion      string            `json:"os_version,omitempty"`
+	Kernel         string            `json:"kernel,omitempty"`
+	VirtualMachine *bool             `json:"virtual_machine,omitempty"`
+	AgentVersion   string            `json:"agent_version,omitempty"`
+	AgentUpdateKey string            `json:"agent_update_key,omitempty"`
+	Labels         map[string]string `json:"labels"`
 }
 
 type InventoryPayload struct {
@@ -58,6 +60,14 @@ type UpdatesInventoryPayload struct {
 	AgentID       string       `json:"agent_id"`
 	CheckedAtUnix int64        `json:"checked_at_unix"`
 	Updates       []UpdateItem `json:"updates"`
+	RebootCheck   *rebootCheck `json:"reboot_check,omitempty"`
+}
+
+type updateSnapshot struct {
+	CheckedAt      string       `json:"checked_at"`
+	RebootRequired *bool        `json:"reboot_required"`
+	Updates        []UpdateItem `json:"updates"`
+	RebootCheck    *rebootCheck `json:"reboot_check"`
 }
 
 type UpdateItem struct {
@@ -78,22 +88,26 @@ type NextJobResponse struct {
 }
 
 type Job struct {
-	Rules          []FirewallRule `json:"rules,omitempty"`
-	JobID          string         `json:"job_id"`
-	JobNonce       string         `json:"job_nonce,omitempty"`
-	Type           string         `json:"type"`
-	Packages       []string       `json:"packages,omitempty"`
-	ServiceName    string         `json:"service_name,omitempty"`
-	Action         string         `json:"action,omitempty"`
-	PackageName    string         `json:"package_name,omitempty"`
-	Refresh        bool           `json:"refresh,omitempty"`
-	CVE            string         `json:"cve,omitempty"`
-	Port           int            `json:"port,omitempty"`
-	Protocol       string         `json:"protocol,omitempty"`
-	Source         string         `json:"source,omitempty"`
-	Service        string         `json:"service,omitempty"`
-	DryRun         bool           `json:"dry_run,omitempty"`
-	CleanupActions []string       `json:"cleanup_actions,omitempty"`
+	Rules             []FirewallRule      `json:"rules,omitempty"`
+	JobID             string              `json:"job_id"`
+	JobNonce          string              `json:"job_nonce,omitempty"`
+	Type              string              `json:"type"`
+	Packages          []string            `json:"packages,omitempty"`
+	ServiceName       string              `json:"service_name,omitempty"`
+	Action            string              `json:"action,omitempty"`
+	PackageName       string              `json:"package_name,omitempty"`
+	Refresh           bool                `json:"refresh,omitempty"`
+	CVE               string              `json:"cve,omitempty"`
+	Port              int                 `json:"port,omitempty"`
+	Protocol          string              `json:"protocol,omitempty"`
+	Source            string              `json:"source,omitempty"`
+	Service           string              `json:"service,omitempty"`
+	DryRun            bool                `json:"dry_run,omitempty"`
+	CleanupActions    []string            `json:"cleanup_actions,omitempty"`
+	PlanFingerprint   string              `json:"plan_fingerprint,omitempty"`
+	RunBeforeUnix     int64               `json:"run_before_unix,omitempty"`
+	ConfirmBeforeUnix int64               `json:"confirm_before_unix,omitempty"`
+	Release           *signedAgentRelease `json:"release,omitempty"`
 }
 
 type JobEvent struct {
@@ -108,6 +122,12 @@ type JobEvent struct {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--apply-agent-update" {
+		if err := applyAgentUpdate(context.Background(), stockAgentUpdate()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
 		fmt.Printf("fleet-agent %s\n", AgentVersion)
 		return
@@ -117,23 +137,32 @@ func main() {
 	}
 
 	log.Printf("Fleet agent %s starting...", AgentVersion)
+	if os.Geteuid() == 0 {
+		if err := migrateRestrictedSudoers(context.Background(), fleetSudoersDir); err != nil {
+			log.Printf("could not migrate legacy Fleet sudo rules: %v", err)
+		}
+	}
 	go internal.StartTerminalServer()
 
 	cfg := loadConfig()
-	client := &http.Client{Timeout: 40 * time.Second}
+	client := agentUpdateClient()
+	client.Timeout = 40 * time.Second
 	ctx := context.Background()
+	updateFiles := stockAgentUpdate()
 
 	hostname, _ := os.Hostname()
 
 	reg := RegisterPayload{
-		AgentID:      cfg.AgentID,
-		Hostname:     hostname,
-		IPs:          localIPv4Addresses(),
-		Labels:       cfg.Labels,
-		OSID:         readOSID(),
-		OSVersion:    readOSVersion(),
-		Kernel:       readKernel(),
-		AgentVersion: AgentVersion,
+		AgentID:        cfg.AgentID,
+		Hostname:       hostname,
+		IPs:            localIPv4Addresses(),
+		Labels:         cfg.Labels,
+		OSID:           readOSID(),
+		OSVersion:      readOSVersion(),
+		Kernel:         readKernel(),
+		VirtualMachine: detectVirtualMachine(),
+		AgentVersion:   AgentVersion,
+		AgentUpdateKey: updateFiles.capability(cfg.ServerURL),
 	}
 
 	lastRegisterAttempt := time.Time{}
@@ -175,8 +204,11 @@ func main() {
 			if err := json.Unmarshal(body, &parsed); err == nil && strings.TrimSpace(parsed.AgentToken) != "" {
 				setToken(parsed.AgentToken)
 			}
+			if err := updateFiles.acknowledge(cfg.AgentID); err != nil {
+				log.Printf("could not acknowledge agent update: %v", err)
+			}
 		} else if status == 401 || status == 403 {
-			if cfg.BootstrapToken != "" && getToken() != cfg.BootstrapToken {
+			if cfg.BootstrapToken != "" && getToken() != cfg.BootstrapToken && allowAgentBootstrapRetry() {
 				log.Printf("registration with stored token was rejected; retrying with bootstrap token")
 				body, status = postJSON(client, cfg.ServerURL+"/agent/register", reg, cfg.BootstrapToken)
 				if status >= 200 && status < 300 {
@@ -212,6 +244,11 @@ func main() {
 				io.Copy(io.Discard, resp.Body)
 				status := resp.StatusCode
 				resp.Body.Close()
+				if reg.AgentUpdateKey != "" && status >= 200 && status < 300 {
+					if err := updateFiles.acknowledge(cfg.AgentID); err != nil {
+						log.Printf("could not acknowledge agent update: %v", err)
+					}
+				}
 				if status == 404 {
 					// Server lost DB state; re-register promptly
 					registerAgent("heartbeat returned 404 unknown agent")
@@ -221,8 +258,22 @@ func main() {
 		}
 	}()
 
+	var lastUpdateRecovery time.Time
+	var patchHistory patchHistoryPublisher
 	for {
 		now := time.Now()
+		if reg.AgentUpdateKey != "" {
+			if _, err := os.Stat(updateFiles.state); err == nil {
+				if now.Sub(lastUpdateRecovery) >= 30*time.Second {
+					lastUpdateRecovery = now
+					if err := updateSystemctl(ctx, "start", "--no-block", updateService); err != nil {
+						log.Printf("could not resume agent update: %v", err)
+					}
+				}
+				time.Sleep(cfg.PollEvery)
+				continue
+			}
+		}
 
 		if lastInv.IsZero() || now.Sub(lastInv) >= cfg.InvEvery {
 			pkgs, manager, err := collectPackages(ctx)
@@ -236,12 +287,14 @@ func main() {
 				mustPostJSON(client, cfg.ServerURL+"/agent/inventory/packages", inv, getToken())
 				// Also send upgradable package snapshot (no apt-get update here; uses local apt cache)
 				lastInv = now
+				go patchHistory.publish(client, cfg.ServerURL, cfg.AgentID, manager, getToken())
 				go func() {
-					if updates, uerr := collectUpgradablePackages(context.Background()); uerr == nil {
+					if snapshot, uerr := collectUpgradablePackages(context.Background()); uerr == nil {
 						upInv := UpdatesInventoryPayload{
 							AgentID:       cfg.AgentID,
 							CheckedAtUnix: time.Now().Unix(),
-							Updates:       updates,
+							Updates:       snapshot.Updates,
+							RebootCheck:   snapshot.RebootCheck,
 						}
 						mustPostJSON(client, cfg.ServerURL+"/agent/inventory/package-updates", upInv, getToken())
 					}
@@ -417,6 +470,10 @@ func agentIDForPayload(payload any) string {
 		if v != nil {
 			return strings.TrimSpace(v.AgentID)
 		}
+	case patchHistoryPayload:
+		return strings.TrimSpace(v.AgentID)
+	case packageHistoryPayload:
+		return strings.TrimSpace(v.AgentID)
 	case JobEvent:
 		return strings.TrimSpace(v.AgentID)
 	case *JobEvent:
@@ -427,28 +484,8 @@ func agentIDForPayload(payload any) string {
 	return ""
 }
 
-func detectPackageManager() string {
-	if _, err := exec.LookPath("dpkg-query"); err == nil {
-		return "dpkg"
-	}
-	if _, err := exec.LookPath("rpm"); err == nil {
-		return "rpm"
-	}
-	return ""
-}
-
-func rpmFrontend() string {
-	if _, err := exec.LookPath("dnf"); err == nil {
-		return "dnf"
-	}
-	if _, err := exec.LookPath("yum"); err == nil {
-		return "yum"
-	}
-	return ""
-}
-
 func collectPackages(ctx context.Context) ([]PackageItem, string, error) {
-	switch detectPackageManager() {
+	switch internal.DetectPackageManager() {
 	case "dpkg":
 		pkgs, err := collectDpkgPackages(ctx)
 		return pkgs, "dpkg", err
@@ -461,7 +498,7 @@ func collectPackages(ctx context.Context) ([]PackageItem, string, error) {
 }
 
 func collectDpkgPackages(ctx context.Context) ([]PackageItem, error) {
-	cmd := exec.CommandContext(ctx, "dpkg-query", "-W", "-f", "${Package}|${Version}|${Architecture}\n")
+	cmd := exec.CommandContext(ctx, "dpkg-query", "-W", "-f", "${Package}|${Version}|${Architecture}|${db:Status-Status}\n")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -474,16 +511,18 @@ func collectDpkgPackages(ctx context.Context) ([]PackageItem, error) {
 			continue
 		}
 		parts := strings.Split(l, "|")
-		if len(parts) != 3 {
+		if len(parts) != 4 || parts[3] != "installed" {
 			continue
 		}
 		pkgs = append(pkgs, PackageItem{Name: parts[0], Version: parts[1], Arch: parts[2]})
 	}
 	return pkgs, nil
 }
+
+const rpmVersionFormat = "%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}"
 
 func collectRpmPackages(ctx context.Context) ([]PackageItem, error) {
-	cmd := exec.CommandContext(ctx, "rpm", "-qa", "--qf", "%{NAME}|%{VERSION}-%{RELEASE}|%{ARCH}\n")
+	cmd := exec.CommandContext(ctx, "rpm", "-qa", "--qf", "%{NAME}|"+rpmVersionFormat+"|%{ARCH}\n")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -499,29 +538,25 @@ func collectRpmPackages(ctx context.Context) ([]PackageItem, error) {
 		if len(parts) != 3 {
 			continue
 		}
-		pkgs = append(pkgs, PackageItem{Name: parts[0], Version: parts[1], Arch: parts[2]})
+		pkgs = append(pkgs, PackageItem{Name: parts[0], Version: strings.TrimPrefix(parts[1], "0:"), Arch: parts[2]})
 	}
 	return pkgs, nil
 }
 
-func collectUpgradablePackages(ctx context.Context) ([]UpdateItem, error) {
+func collectUpgradablePackages(ctx context.Context) (updateSnapshot, error) {
 	// Best-effort; relies on existing apt cache. Should be cheap and keeps DB warm for UI restarts.
 	stdout, _, code, errMsg := queryPkgUpdates(ctx, false)
 	if code != 0 || errMsg != "" {
-		return nil, fmt.Errorf(errMsg)
+		return updateSnapshot{}, fmt.Errorf("package update check failed: %s", errMsg)
 	}
-	var parsed struct {
-		CheckedAt      string       `json:"checked_at"`
-		RebootRequired bool         `json:"reboot_required"`
-		Updates        []UpdateItem `json:"updates"`
-	}
+	var parsed updateSnapshot
 	if err := json.Unmarshal([]byte(stdout), &parsed); err != nil {
-		return nil, err
+		return updateSnapshot{}, err
 	}
 	if parsed.Updates == nil {
-		return []UpdateItem{}, nil
+		parsed.Updates = []UpdateItem{}
 	}
-	return parsed.Updates, nil
+	return parsed, nil
 }
 
 func pollNextJob(client *http.Client, serverURL, agentID string, registerAgent func(reason string), token string) *Job {
@@ -564,73 +599,38 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 	ev.JobNonce = job.JobNonce
 
 	switch job.Type {
-	case "pkg-upgrade":
-		stdout, stderr, code, errMsg := runPkgUpgrade(ctx, job.Packages)
-		if code == 0 && errMsg == "" {
-			ev.Status = "success"
-		} else {
-			ev.Status = "failed"
+	case "agent-update":
+		pending, err := stockAgentUpdate().stage(ctx, serverURL, agentID, token, job)
+		if !pending || err != nil {
+			ev = agentUpdateEvent(ev, "Agent already runs the requested build", err)
+			mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
 		}
-		ev.ExitCode = &code
-		ev.Stdout = stdout
-		ev.Stderr = stderr
-		ev.Error = errMsg
+		return
+
+	case "cve-auto-patch":
+		ev = cveAutoPatchEvent(ctx, client, serverURL, token, job, ev)
 		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
 		return
 
-	case "pkg-install":
-		stdout, stderr, code, errMsg := runPkgInstall(ctx, job.Packages)
-		if code == 0 && errMsg == "" {
-			ev.Status = "success"
-		} else {
+	case "pkg-upgrade", "pkg-install", "pkg-reinstall", "pkg-remove", "dist-upgrade", "cve-upgrade":
+		stdout, stderr, code, errMsg := runPackageJob(ctx, client, serverURL, token, job)
+		ev.Status = "success"
+		if code != 0 || errMsg != "" {
 			ev.Status = "failed"
 		}
-		ev.ExitCode = &code
-		ev.Stdout = stdout
-		ev.Stderr = stderr
-		ev.Error = errMsg
+		ev.ExitCode, ev.Stdout, ev.Stderr, ev.Error = &code, stdout, stderr, errMsg
 		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
 		return
 
-	case "dist-upgrade":
-		stdout, stderr, code, errMsg := runDistUpgrade(ctx)
-		if code == 0 && errMsg == "" {
-			ev.Status = "success"
-		} else {
-			ev.Status = "failed"
+	case "pkg-autoremove-preview", "pkg-autoremove":
+		out, err := runPackageAutoremove(ctx, job)
+		code := 0
+		ev.Status, ev.Stdout = "success", out
+		if err != nil {
+			code = 1
+			ev.Status, ev.Error = "failed", err.Error()
 		}
 		ev.ExitCode = &code
-		ev.Stdout = stdout
-		ev.Stderr = stderr
-		ev.Error = errMsg
-		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
-		return
-
-	case "pkg-reinstall":
-		stdout, stderr, code, errMsg := runPkgReinstall(ctx, job.Packages)
-		if code == 0 && errMsg == "" {
-			ev.Status = "success"
-		} else {
-			ev.Status = "failed"
-		}
-		ev.ExitCode = &code
-		ev.Stdout = stdout
-		ev.Stderr = stderr
-		ev.Error = errMsg
-		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
-		return
-
-	case "pkg-remove":
-		stdout, stderr, code, errMsg := runPkgRemove(ctx, job.Packages)
-		if code == 0 && errMsg == "" {
-			ev.Status = "success"
-		} else {
-			ev.Status = "failed"
-		}
-		ev.ExitCode = &code
-		ev.Stdout = stdout
-		ev.Stderr = stderr
-		ev.Error = errMsg
 		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
 		return
 
@@ -897,7 +897,7 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 			// backwards compat: allow passing via package_name
 			cve = strings.TrimSpace(job.PackageName)
 		}
-		stdout, stderr, code, errMsg := checkCVE(ctx, cve)
+		stdout, stderr, code, errMsg := internal.CheckCVE(ctx, client, serverURL, token, cve)
 		if code == 0 && errMsg == "" {
 			ev.Status = "success"
 		} else {
@@ -1000,7 +1000,7 @@ func runDiskCleanup(ctx context.Context, dryRun bool, requested []string) (strin
 		"journald":       true,
 		"user_cache_old": true,
 	}
-	defaults := []string{"apt_cache", "dnf_cache", "journald", "user_cache_old"}
+	manager := internal.DetectPackageManager()
 	actions := make([]string, 0, len(requested))
 	seen := map[string]bool{}
 	for _, a := range requested {
@@ -1017,16 +1017,22 @@ func runDiskCleanup(ctx context.Context, dryRun bool, requested []string) (strin
 		}
 	}
 	if len(actions) == 0 {
-		actions = defaults
+		switch manager {
+		case "dpkg":
+			actions = append(actions, "apt_cache")
+		case "rpm":
+			actions = append(actions, "dnf_cache")
+		}
+		actions = append(actions, "journald", "user_cache_old")
 	}
 
 	results := make([]DiskCleanupActionResult, 0, len(actions))
 	for _, action := range actions {
 		switch action {
 		case "apt_cache":
-			results = append(results, cleanupAptCache(ctx, dryRun))
+			results = append(results, cleanupAptCache(ctx, dryRun, manager))
 		case "dnf_cache":
-			results = append(results, cleanupDnfCache(ctx, dryRun))
+			results = append(results, cleanupDnfCache(ctx, dryRun, manager))
 		case "journald":
 			results = append(results, cleanupJournald(ctx, dryRun))
 		case "user_cache_old":
@@ -1052,8 +1058,13 @@ func runDiskCleanup(ctx context.Context, dryRun bool, requested []string) (strin
 	return string(b), "", 0, ""
 }
 
-func cleanupAptCache(ctx context.Context, dryRun bool) DiskCleanupActionResult {
+func cleanupAptCache(ctx context.Context, dryRun bool, manager string) DiskCleanupActionResult {
 	r := DiskCleanupActionResult{Key: "apt_cache", Label: "APT package cache"}
+	if manager != "dpkg" {
+		r.Status = "skipped"
+		r.Detail = "APT is not the native package manager"
+		return r
+	}
 	if _, err := exec.LookPath("apt-get"); err != nil {
 		r.Status = "skipped"
 		r.Detail = "apt-get not found"
@@ -1079,9 +1090,14 @@ func cleanupAptCache(ctx context.Context, dryRun bool) DiskCleanupActionResult {
 	return r
 }
 
-func cleanupDnfCache(ctx context.Context, dryRun bool) DiskCleanupActionResult {
+func cleanupDnfCache(ctx context.Context, dryRun bool, manager string) DiskCleanupActionResult {
 	r := DiskCleanupActionResult{Key: "dnf_cache", Label: "DNF/YUM package cache"}
-	frontend := rpmFrontend()
+	if manager != "rpm" {
+		r.Status = "skipped"
+		r.Detail = "RPM is not the native package manager"
+		return r
+	}
+	frontend := internal.RPMFrontend()
 	if frontend == "" {
 		r.Status = "skipped"
 		r.Detail = "dnf/yum not found"
@@ -1409,7 +1425,10 @@ func queryPkgVersions(ctx context.Context, packages []string) (string, string, i
 	}
 
 	out := make([]PkgVersion, 0, len(packages))
-	manager := detectPackageManager()
+	manager := internal.DetectPackageManager()
+	if manager == "" {
+		return "", "", 1, "no supported package manager found"
+	}
 	for _, name := range packages {
 		name = strings.TrimSpace(name)
 		if name == "" {
@@ -1417,16 +1436,27 @@ func queryPkgVersions(ctx context.Context, packages []string) (string, string, i
 		}
 		var cmd *exec.Cmd
 		if manager == "rpm" {
-			cmd = exec.CommandContext(queryCtx, "rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", name)
+			cmd = exec.CommandContext(queryCtx, "rpm", "-q", "--qf", rpmVersionFormat, name)
 		} else {
-			cmd = exec.CommandContext(queryCtx, "dpkg-query", "-W", "-f", "${Version}", name)
+			cmd = exec.CommandContext(queryCtx, "dpkg-query", "-W", "-f", "${db:Status-Status}|${Version}", name)
 		}
 		b, err := cmd.Output()
 		if err != nil {
 			out = append(out, PkgVersion{Name: name, Found: false})
 			continue
 		}
-		out = append(out, PkgVersion{Name: name, Version: strings.TrimSpace(string(b)), Found: true})
+		version := strings.TrimSpace(string(b))
+		if manager == "dpkg" {
+			status, value, _ := strings.Cut(version, "|")
+			if status != "installed" {
+				out = append(out, PkgVersion{Name: name, Found: false})
+				continue
+			}
+			version = value
+		} else {
+			version = strings.TrimPrefix(version, "0:")
+		}
+		out = append(out, PkgVersion{Name: name, Version: version, Found: true})
 	}
 
 	res := map[string]any{"packages": out}
@@ -1677,8 +1707,12 @@ func queryPkgInfo(ctx context.Context, pkgName string) (string, string, int, str
 	if pkgName == "" {
 		return "", "", 1, "package_name is required"
 	}
-	if detectPackageManager() == "rpm" {
+	switch internal.DetectPackageManager() {
+	case "rpm":
 		return queryRpmPkgInfo(queryCtx, pkgName)
+	case "dpkg":
+	default:
+		return "", "", 1, "no supported package manager found"
 	}
 
 	type PkgInfo struct {
@@ -1839,6 +1873,9 @@ func queryRpmPkgInfo(ctx context.Context, pkgName string) (string, string, int, 
 		if rel := fields["release"]; info.InstalledVersion != "" && rel != "" {
 			info.InstalledVersion = info.InstalledVersion + "-" + rel
 		}
+		if epoch := fields["epoch"]; epoch != "" && epoch != "0" && info.InstalledVersion != "" {
+			info.InstalledVersion = epoch + ":" + info.InstalledVersion
+		}
 		info.Architecture = fields["architecture"]
 		info.Section = fields["group"]
 		if fields["vendor"] != "" {
@@ -1880,7 +1917,7 @@ func queryRpmPkgInfo(ctx context.Context, pkgName string) (string, string, int, 
 	// already provides the useful details. Use cache-only repo info briefly only
 	// when rpm did not find the package.
 	if rpmErr != nil {
-		if frontend := rpmFrontend(); frontend != "" {
+		if frontend := internal.RPMFrontend(); frontend != "" {
 			cacheCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
 			dnfCmd := exec.CommandContext(cacheCtx, frontend, "-C", "info", pkgName)
@@ -1947,8 +1984,12 @@ func parseRpmInfoFields(out string) map[string]string {
 }
 
 func queryPkgUpdates(ctx context.Context, refresh bool) (string, string, int, string) {
-	if detectPackageManager() == "rpm" {
+	switch internal.DetectPackageManager() {
+	case "rpm":
 		return queryRpmPkgUpdates(ctx, refresh)
+	case "dpkg":
+	default:
+		return "", "", 1, "no supported package manager found"
 	}
 	return queryAptPkgUpdates(ctx, refresh)
 }
@@ -1959,7 +2000,7 @@ func queryAptPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	queryCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 
-	secVersions, secReboot := securityUpdatesFromPro(queryCtx)
+	secVersions, _ := securityUpdatesFromPro(queryCtx)
 
 	type Up struct {
 		Name             string `json:"name"`
@@ -1969,19 +2010,18 @@ func queryAptPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	}
 
 	out := struct {
-		CheckedAt      string `json:"checked_at"`
-		RebootRequired bool   `json:"reboot_required"`
-		Updates        []Up   `json:"updates"`
+		CheckedAt      string      `json:"checked_at"`
+		RebootRequired *bool       `json:"reboot_required"`
+		RebootCheck    rebootCheck `json:"reboot_check"`
+		Updates        []Up        `json:"updates"`
 	}{
-		CheckedAt:      time.Now().UTC().Format(time.RFC3339),
-		RebootRequired: secReboot,
-		Updates:        []Up{},
+		CheckedAt: time.Now().UTC().Format(time.RFC3339),
+		Updates:   []Up{},
 	}
 
 	// Refresh package lists if requested (needs sudo)
 	if refresh {
-		upd := exec.CommandContext(queryCtx, "sudo", "-n", "apt-get", "update")
-		updOut, updErr := upd.CombinedOutput()
+		updOut, updErr := internal.PackageCommand(queryCtx, "apt-get", "update").CombinedOutput()
 		if updErr != nil {
 			return string(updOut), "", 1, fmt.Sprintf("apt-get update failed: %v", updErr)
 		}
@@ -2077,6 +2117,8 @@ func queryAptPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 		out.Updates = append(out.Updates, Up{Name: name, CandidateVersion: cand, InstalledVersion: installed, IsSecurity: isSec})
 	}
 
+	out.RebootCheck = detectRebootNeed(queryCtx, "dpkg")
+	out.RebootRequired = out.RebootCheck.Required
 	j, jerr := json.Marshal(out)
 	if jerr != nil {
 		return "", "", 1, fmt.Sprintf("JSON marshal failed: %v", jerr)
@@ -2121,30 +2163,29 @@ func parseRpmCheckUpdateLine(line string) (rpmUpdateLine, bool) {
 }
 
 func installedRpmVersion(ctx context.Context, name string) string {
-	cmd := exec.CommandContext(ctx, "rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}", name)
+	cmd := exec.CommandContext(ctx, "rpm", "-q", "--qf", rpmVersionFormat, name)
 	b, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(b))
+	return strings.TrimPrefix(strings.TrimSpace(string(b)), "0:")
 }
 
-func rpmSecurityUpdateNames(ctx context.Context, frontend string) map[string]bool {
+func rpmSecurityUpdateNames(ctx context.Context, frontend string, dnf5 bool) map[string]bool {
 	names := map[string]bool{}
-	cmd := exec.CommandContext(ctx, frontend, "updateinfo", "list", "updates", "security")
-	b, err := cmd.CombinedOutput()
-	if err != nil && len(b) == 0 {
+	args := []string{"-q", "updateinfo", "list", "updates", "--security"}
+	if dnf5 {
+		args = []string{"-q", "advisory", "list", "--updates", "--security"}
+	}
+	cmd := exec.CommandContext(ctx, frontend, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	output, err := cmd.Output()
+	if err != nil {
+		log.Printf("could not read %s security advisories: %v", frontend, err)
 		return names
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
-		parts := strings.Fields(strings.TrimSpace(line))
-		if len(parts) < 3 {
-			continue
-		}
-		name, _ := splitRpmNameArch(parts[len(parts)-1])
-		if name != "" {
-			names[name] = true
-		}
+	for _, name := range internal.RPMSecurityUpdatePackages(string(output)) {
+		names[name] = true
 	}
 	return names
 }
@@ -2153,7 +2194,7 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	queryCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 
-	frontend := rpmFrontend()
+	frontend := internal.RPMFrontend()
 	if frontend == "" {
 		return "", "", 1, "dnf or yum is required for RPM update checks"
 	}
@@ -2166,20 +2207,29 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	}
 
 	out := struct {
-		CheckedAt      string `json:"checked_at"`
-		RebootRequired bool   `json:"reboot_required"`
-		Updates        []Up   `json:"updates"`
+		CheckedAt      string      `json:"checked_at"`
+		RebootRequired *bool       `json:"reboot_required"`
+		RebootCheck    rebootCheck `json:"reboot_check"`
+		Updates        []Up        `json:"updates"`
 	}{
-		CheckedAt:      time.Now().UTC().Format(time.RFC3339),
-		RebootRequired: false,
-		Updates:        []Up{},
+		CheckedAt: time.Now().UTC().Format(time.RFC3339),
+		Updates:   []Up{},
 	}
 
-	args := []string{"check-update", "-q"}
+	dnf5, err := internal.IsDNF5(queryCtx, frontend)
+	if err != nil {
+		return "", "", 1, fmt.Sprintf("%s version check failed: %v", frontend, err)
+	}
+	checkCommand := "check-update"
+	if dnf5 {
+		checkCommand = "check-upgrade"
+	}
+	args := []string{checkCommand, "-q"}
 	if refresh {
 		args = append([]string{"--refresh"}, args...)
 	}
 	cmd := exec.CommandContext(queryCtx, frontend, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		exit := 1
@@ -2188,11 +2238,11 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 		}
 		// dnf/yum use 100 to mean updates are available.
 		if exit != 100 {
-			return "", string(b), exit, fmt.Sprintf("%s check-update failed: %v", frontend, err)
+			return "", string(b), exit, fmt.Sprintf("%s %s failed: %v", frontend, checkCommand, err)
 		}
 	}
 
-	securityNames := rpmSecurityUpdateNames(queryCtx, frontend)
+	securityNames := rpmSecurityUpdateNames(queryCtx, frontend, dnf5)
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
 		parsed, ok := parseRpmCheckUpdateLine(line)
@@ -2204,10 +2254,12 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 			Name:             parsed.Name,
 			InstalledVersion: installedRpmVersion(queryCtx, parsed.Name),
 			CandidateVersion: parsed.CandidateVersion,
-			IsSecurity:       securityNames[parsed.Name],
+			IsSecurity:       securityNames[parsed.Name+"."+parsed.Arch],
 		})
 	}
 
+	out.RebootCheck = detectRebootNeed(queryCtx, "rpm")
+	out.RebootRequired = out.RebootCheck.Required
 	j, jerr := json.Marshal(out)
 	if jerr != nil {
 		return "", "", 1, fmt.Sprintf("JSON marshal failed: %v", jerr)
@@ -2293,236 +2345,6 @@ func isKernelMetaPackage(name string) bool {
 	return false
 }
 
-func runPkgUpgrade(ctx context.Context, packages []string) (string, string, int, string) {
-	if detectPackageManager() == "rpm" {
-		return runRpmPackageAction(ctx, "upgrade", packages, true)
-	}
-	if len(packages) == 0 {
-		return "", "", 0, ""
-	}
-
-	upd := exec.CommandContext(ctx, "sudo", "-n", "apt-get", "update")
-	updOut, updErr := upd.CombinedOutput()
-	if updErr != nil {
-		return string(updOut), "", 1, fmt.Sprintf("apt-get update failed: %v", updErr)
-	}
-
-	args := []string{"-n", "apt-get", "-y", "install", "--only-upgrade"}
-	args = append(args, packages...)
-	cmd := exec.CommandContext(ctx, "sudo", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		exit := 1
-		if ee, ok := err.(*exec.ExitError); ok {
-			exit = ee.ExitCode()
-		}
-		return string(append(updOut, out...)), "", exit, fmt.Sprintf("apt-get only-upgrade failed: %v", err)
-	}
-	return string(append(updOut, out...)), "", 0, ""
-}
-
-func runPkgInstall(ctx context.Context, packages []string) (string, string, int, string) {
-	if detectPackageManager() == "rpm" {
-		return runRpmPackageAction(ctx, "install", packages, true)
-	}
-	// Install specific packages, optionally with explicit versions (e.g. name=1.2.3).
-	if len(packages) == 0 {
-		return "", "", 0, ""
-	}
-
-	upd := exec.CommandContext(ctx, "sudo", "-n", "apt-get", "update")
-	updOut, updErr := upd.CombinedOutput()
-	if updErr != nil {
-		return string(updOut), "", 1, fmt.Sprintf("apt-get update failed: %v", updErr)
-	}
-
-	args := []string{"-n", "apt-get", "-y", "install"}
-	args = append(args, packages...)
-	cmd := exec.CommandContext(ctx, "sudo", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		exit := 1
-		if ee, ok := err.(*exec.ExitError); ok {
-			exit = ee.ExitCode()
-		}
-		return string(append(updOut, out...)), "", exit, fmt.Sprintf("apt-get install failed: %v", err)
-	}
-	return string(append(updOut, out...)), "", 0, ""
-}
-
-func checkCVE(ctx context.Context, cve string) (string, string, int, string) {
-	return internal.CheckCVE(ctx, cve)
-}
-
-func runDistUpgrade(ctx context.Context) (string, string, int, string) {
-	if detectPackageManager() == "rpm" {
-		return runRpmDistUpgrade(ctx)
-	}
-	// Full upgrade (apt-get dist-upgrade). Higher blast radius, but most reliable for transitions.
-	upgradeCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
-
-	upd := exec.CommandContext(upgradeCtx, "sudo", "-n", "apt-get", "update")
-	updOut, updErr := upd.CombinedOutput()
-	if updErr != nil {
-		return string(updOut), "", 1, fmt.Sprintf("apt-get update failed: %v", updErr)
-	}
-
-	cmd := exec.CommandContext(upgradeCtx, "sudo", "-n", "apt-get", "-y", "dist-upgrade")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		exit := 1
-		if ee, ok := err.(*exec.ExitError); ok {
-			exit = ee.ExitCode()
-		}
-		return string(append(updOut, out...)), "", exit, fmt.Sprintf("apt-get dist-upgrade failed: %v", err)
-	}
-
-	// Cleanup old dependencies to keep machines tidy.
-	auto := exec.CommandContext(upgradeCtx, "sudo", "-n", "apt-get", "-y", "autoremove")
-	autoOut, autoErr := auto.CombinedOutput()
-	if autoErr != nil {
-		// Don't fail the whole job; just report it in output.
-		combined := append(updOut, out...)
-		combined = append(combined, []byte("\n\n[WARN] apt-get autoremove failed: ")...)
-		combined = append(combined, []byte(autoErr.Error())...)
-		combined = append(combined, []byte("\n")...)
-		combined = append(combined, autoOut...)
-		return string(combined), "", 0, ""
-	}
-
-	combined := append(updOut, out...)
-	combined = append(combined, []byte("\n\n[INFO] apt-get autoremove output:\n")...)
-	combined = append(combined, autoOut...)
-	return string(combined), "", 0, ""
-}
-
-func runPkgReinstall(ctx context.Context, packages []string) (string, string, int, string) {
-	if detectPackageManager() == "rpm" {
-		return runRpmPackageAction(ctx, "reinstall", packages, true)
-	}
-	if len(packages) == 0 {
-		return "", "", 0, ""
-	}
-	upd := exec.CommandContext(ctx, "sudo", "-n", "apt-get", "update")
-	updOut, updErr := upd.CombinedOutput()
-	if updErr != nil {
-		return string(updOut), "", 1, fmt.Sprintf("apt-get update failed: %v", updErr)
-	}
-	args := []string{"-n", "apt-get", "-y", "install", "--reinstall"}
-	args = append(args, packages...)
-	cmd := exec.CommandContext(ctx, "sudo", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		exit := 1
-		if ee, ok := err.(*exec.ExitError); ok {
-			exit = ee.ExitCode()
-		}
-		return string(append(updOut, out...)), "", exit, fmt.Sprintf("apt-get reinstall failed: %v", err)
-	}
-	return string(append(updOut, out...)), "", 0, ""
-}
-
-func runPkgRemove(ctx context.Context, packages []string) (string, string, int, string) {
-	if detectPackageManager() == "rpm" {
-		return runRpmPackageAction(ctx, "remove", packages, false)
-	}
-	if len(packages) == 0 {
-		return "", "", 0, ""
-	}
-	// Removing doesn't require apt-get update; keep it fast.
-	args := []string{"-n", "apt-get", "-y", "remove"}
-	args = append(args, packages...)
-	cmd := exec.CommandContext(ctx, "sudo", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		exit := 1
-		if ee, ok := err.(*exec.ExitError); ok {
-			exit = ee.ExitCode()
-		}
-		return string(out), "", exit, fmt.Sprintf("apt-get remove failed: %v", err)
-	}
-	return string(out), "", 0, ""
-}
-
-func runRpmMakecache(ctx context.Context, frontend string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "sudo", "-n", frontend, "-y", "makecache")
-	return cmd.CombinedOutput()
-}
-
-func runRpmPackageAction(ctx context.Context, action string, packages []string, refresh bool) (string, string, int, string) {
-	if len(packages) == 0 {
-		return "", "", 0, ""
-	}
-	frontend := rpmFrontend()
-	if frontend == "" {
-		return "", "", 1, "dnf or yum is required for RPM package actions"
-	}
-
-	var prefix []byte
-	if refresh {
-		cacheOut, cacheErr := runRpmMakecache(ctx, frontend)
-		prefix = cacheOut
-		if cacheErr != nil {
-			return string(cacheOut), "", 1, fmt.Sprintf("%s makecache failed: %v", frontend, cacheErr)
-		}
-	}
-
-	args := []string{"-n", frontend, "-y", action}
-	args = append(args, packages...)
-	cmd := exec.CommandContext(ctx, "sudo", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		exit := 1
-		if ee, ok := err.(*exec.ExitError); ok {
-			exit = ee.ExitCode()
-		}
-		return string(append(prefix, out...)), "", exit, fmt.Sprintf("%s %s failed: %v", frontend, action, err)
-	}
-	return string(append(prefix, out...)), "", 0, ""
-}
-
-func runRpmDistUpgrade(ctx context.Context) (string, string, int, string) {
-	upgradeCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-	defer cancel()
-
-	frontend := rpmFrontend()
-	if frontend == "" {
-		return "", "", 1, "dnf or yum is required for RPM package actions"
-	}
-
-	cacheOut, cacheErr := runRpmMakecache(upgradeCtx, frontend)
-	if cacheErr != nil {
-		return string(cacheOut), "", 1, fmt.Sprintf("%s makecache failed: %v", frontend, cacheErr)
-	}
-
-	cmd := exec.CommandContext(upgradeCtx, "sudo", "-n", frontend, "-y", "upgrade")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		exit := 1
-		if ee, ok := err.(*exec.ExitError); ok {
-			exit = ee.ExitCode()
-		}
-		return string(append(cacheOut, out...)), "", exit, fmt.Sprintf("%s upgrade failed: %v", frontend, err)
-	}
-
-	auto := exec.CommandContext(upgradeCtx, "sudo", "-n", frontend, "-y", "autoremove")
-	autoOut, autoErr := auto.CombinedOutput()
-	if autoErr != nil {
-		combined := append(cacheOut, out...)
-		combined = append(combined, []byte("\n\n[WARN] RPM autoremove failed: ")...)
-		combined = append(combined, []byte(autoErr.Error())...)
-		combined = append(combined, []byte("\n")...)
-		combined = append(combined, autoOut...)
-		return string(combined), "", 0, ""
-	}
-
-	combined := append(cacheOut, out...)
-	combined = append(combined, []byte("\n\n[INFO] RPM autoremove output:\n")...)
-	combined = append(combined, autoOut...)
-	return string(combined), "", 0, ""
-}
-
 func runInventoryNow(ctx context.Context, client *http.Client, serverURL, agentID string, token string) (string, string, int, string) {
 	// Collect and POST inventory immediately, so UI can reflect latest packages/updates on demand.
 	queryCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -2538,28 +2360,44 @@ func runInventoryNow(ctx context.Context, client *http.Client, serverURL, agentI
 		Manager:         manager,
 		Packages:        pkgs,
 	}
-	mustPostJSON(client, serverURL+"/agent/inventory/packages", inv, token)
+	body, status := postJSON(client, serverURL+"/agent/inventory/packages", inv, token)
+	if status == 0 {
+		return "", "", 1, "package inventory upload failed: no response from the server"
+	}
+	if status < 200 || status >= 300 {
+		return "", "", 1, fmt.Sprintf("package inventory upload failed (HTTP %d)", status)
+	}
 
-	updates, uerr := collectUpgradablePackages(queryCtx)
+	packageCount := len(pkgs)
+	var acknowledgment struct {
+		Packages *int `json:"packages"`
+	}
+	if err := json.Unmarshal(body, &acknowledgment); err == nil && acknowledgment.Packages != nil {
+		packageCount = *acknowledgment.Packages
+	}
+
+	snapshot, uerr := collectUpgradablePackages(queryCtx)
+	updatesUploaded := false
 	if uerr == nil {
 		upInv := UpdatesInventoryPayload{
 			AgentID:       agentID,
 			CheckedAtUnix: time.Now().Unix(),
-			Updates:       updates,
+			Updates:       snapshot.Updates,
+			RebootCheck:   snapshot.RebootCheck,
 		}
-		mustPostJSON(client, serverURL+"/agent/inventory/package-updates", upInv, token)
+		_, updateStatus := postJSON(client, serverURL+"/agent/inventory/package-updates", upInv, token)
+		updatesUploaded = updateStatus >= 200 && updateStatus < 300
+	}
+	updatesCount := 0
+	if updatesUploaded {
+		updatesCount = len(snapshot.Updates)
 	}
 
 	out := map[string]interface{}{
 		"ok":                true,
-		"packages":          len(pkgs),
-		"updates_collected": uerr == nil,
-		"updates": func() int {
-			if uerr != nil {
-				return 0
-			}
-			return len(updates)
-		}(),
+		"packages":          packageCount,
+		"updates_collected": updatesUploaded,
+		"updates":           updatesCount,
 	}
 	b, jerr := json.Marshal(out)
 	if jerr != nil {
@@ -2592,7 +2430,27 @@ func readOSID() string {
 }
 
 func readOSVersion() string {
-	return readOSReleaseValue("VERSION_ID")
+	version := readOSReleaseValue("VERSION_ID")
+	if version == "" {
+		return readOSReleaseValue("VERSION_CODENAME")
+	}
+	return version
+}
+
+func detectVirtualMachine() *bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "systemd-detect-virt", "--vm").Output()
+	switch kind := strings.TrimSpace(string(output)); {
+	case err == nil && kind != "" && kind != "none":
+		detected := true
+		return &detected
+	case kind == "none":
+		detected := false
+		return &detected
+	default:
+		return nil
+	}
 }
 
 func readKernel() string {
@@ -3318,15 +3176,7 @@ func systemdUnitFileExists(ctx context.Context, unitName, unitType string) bool 
 }
 
 func checkRebootRequired(ctx context.Context) (string, string, int, string) {
-	// Reboot hint file used by many Ubuntu packages.
-	// If it exists, a reboot is required.
-	_, err := os.Stat("/var/run/reboot-required")
-	required := false
-	if err == nil {
-		required = true
-	}
-	out := map[string]any{"reboot_required": required}
-	b, jerr := json.Marshal(out)
+	b, jerr := json.Marshal(detectRebootNeed(ctx, internal.DetectPackageManager()))
 	if jerr != nil {
 		return "", "", 1, fmt.Sprintf("json marshal failed: %v", jerr)
 	}
@@ -3518,9 +3368,8 @@ func deploySSHKey(ctx context.Context, username, publicKey, sudoProfile string) 
 	if username == "" || key == "" {
 		return "", "", 1, "username and public_key required"
 	}
-	// Security: enforce strict linux username policy.
-	if shellEscape(username) != username {
-		return "", "", 1, "invalid username (allowed: A-Z a-z 0-9 _ -)"
+	if !validFleetSSHUsername(username) {
+		return "", "", 1, "invalid username for Fleet SSH access"
 	}
 	// Create user if missing.
 	// useradd -m -s /bin/bash <username>
@@ -3549,10 +3398,10 @@ func deploySSHKey(ctx context.Context, username, publicKey, sudoProfile string) 
 
 	// Sudo profiles:
 	// N = none (no fleet sudoers file + no sudo/wheel group membership)
-	// B = restricted apt/systemctl/reboot
+	// B = refresh package metadata and reboot with fixed arguments
 	// A = full sudo (admin-like)
 	if profile == "N" {
-		sudoers := fmt.Sprintf("/etc/sudoers.d/fleet-%s", username)
+		sudoers := fleetSudoersPath(fleetSudoersDir, username)
 		// Idempotent revoke path:
 		// - remove fleet sudoers include if present
 		// - remove from sudo/wheel only when group exists and user is currently a member
@@ -3565,28 +3414,6 @@ func deploySSHKey(ctx context.Context, username, publicKey, sudoProfile string) 
 		}
 	}
 
-	if profile == "B" || profile == "A" {
-		sudoers := fmt.Sprintf("/etc/sudoers.d/fleet-%s", username)
-		content := ""
-		if profile == "A" {
-			content = fmt.Sprintf("%s ALL=(ALL) NOPASSWD:ALL\n", username)
-		} else {
-			content = fmt.Sprintf("%s ALL=(root) NOPASSWD: /usr/bin/apt, /usr/bin/apt-get, /bin/systemctl, /usr/sbin/reboot, /sbin/reboot\n", username)
-		}
-		// Avoid nested quoting (same issue as authorized_keys). Write via sudo tee.
-		cmds = append(cmds, fmt.Sprintf(
-			"printf '%%s' %s | sudo -n tee %s >/dev/null",
-			shellQuote(content), shellQuote(sudoers),
-		))
-		cmds = append(cmds, fmt.Sprintf("sudo -n chmod 440 %s", shellQuote(sudoers)))
-		cmds = append(cmds, fmt.Sprintf("sudo -n visudo -cf %s", shellQuote(sudoers)))
-		if profile == "A" {
-			cmds = append(cmds, fmt.Sprintf("sudo -n grep -Fq %s %s", shellQuote(username+" ALL=(ALL) NOPASSWD:ALL"), shellQuote(sudoers)))
-		} else {
-			cmds = append(cmds, fmt.Sprintf("sudo -n grep -Fq %s %s", shellQuote(username+" ALL=(root) NOPASSWD:"), shellQuote(sudoers)))
-		}
-	}
-
 	script := strings.Join(cmds, "\n")
 	execCmd := exec.CommandContext(ctx, "bash", "-lc", script)
 	out, err := execCmd.CombinedOutput()
@@ -3596,6 +3423,11 @@ func deploySSHKey(ctx context.Context, username, publicKey, sudoProfile string) 
 			exit = ee.ExitCode()
 		}
 		return string(out), "", exit, fmt.Sprintf("ssh-key deploy failed: %v", err)
+	}
+	if profile != "N" {
+		if err := installFleetSudoers(ctx, fleetSudoersPath(fleetSudoersDir, username), fleetSudoersRule(username, profile)); err != nil {
+			return string(out), "", 1, fmt.Sprintf("ssh-key sudo policy update failed: %v", err)
+		}
 	}
 	return string(out), "", 0, ""
 }

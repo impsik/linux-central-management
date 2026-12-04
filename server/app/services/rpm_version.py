@@ -15,18 +15,9 @@ def _segments(value: str) -> list[str]:
     return re.findall(r"[A-Za-z]+|\d+|~|\^", value or "")
 
 
-def compare_versions(v1: str, v2: str) -> int:
-    """
-    Small RPM-like version comparator for server-side CVE filtering.
-    Returns -1 when v1 < v2, 0 when equal, 1 when v1 > v2.
-    """
-    e1, rest1 = _split_epoch(v1 or "")
-    e2, rest2 = _split_epoch(v2 or "")
-    if e1 != e2:
-        return -1 if e1 < e2 else 1
-
-    s1 = _segments(rest1)
-    s2 = _segments(rest2)
+def _compare_part(left: str, right: str) -> int:
+    s1 = _segments(left)
+    s2 = _segments(right)
     i = 0
     while i < len(s1) or i < len(s2):
         a = s1[i] if i < len(s1) else ""
@@ -34,14 +25,14 @@ def compare_versions(v1: str, v2: str) -> int:
         if a == b:
             i += 1
             continue
-        if a == "~" or b == "^":
-            return -1
-        if b == "~" or a == "^":
-            return 1
+        if a == "~" or b == "~":
+            return -1 if a == "~" else 1
         if not a:
             return -1
         if not b:
             return 1
+        if a == "^" or b == "^":
+            return -1 if a == "^" else 1
         if a.isdigit() and b.isdigit():
             ai = int(a.lstrip("0") or "0")
             bi = int(b.lstrip("0") or "0")
@@ -57,6 +48,18 @@ def compare_versions(v1: str, v2: str) -> int:
             return -1 if a < b else 1
         i += 1
     return 0
+
+
+def compare_versions(v1: str, v2: str) -> int:
+    """Compare RPM epoch, version and release in that order."""
+    e1, rest1 = _split_epoch(v1 or "")
+    e2, rest2 = _split_epoch(v2 or "")
+    if e1 != e2:
+        return -1 if e1 < e2 else 1
+
+    version1, _, release1 = rest1.partition("-")
+    version2, _, release2 = rest2.partition("-")
+    return _compare_part(version1, version2) or _compare_part(release1, release2)
 
 
 def is_vulnerable(installed_version: str, fixed_version: str) -> bool:

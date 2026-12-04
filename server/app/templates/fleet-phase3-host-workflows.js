@@ -28,9 +28,9 @@
         const canLockUsers = !!ctx.getCurrentPermissions()?.can_lock_users;
         const isRoot = user.username === 'root';
         const disabledReason = !canLockUsers
-          ? 'Admin access required'
+          ? 'Admin or operator access required'
           : isRoot
-            ? 'Cannot lock root account'
+            ? 'The root account is protected'
             : '';
         return `
           <div class="user-card ${isNew ? 'new-user' : ''}" data-username="${w.escapeHtml(user.username)}">
@@ -509,7 +509,7 @@
 
   async function controlUser(ctx, agentId, username, action) {
     if (!ctx.getCurrentPermissions()?.can_lock_users) {
-      w.showToast('Admin access required to lock or unlock users.', 'error');
+      w.showToast('Admin or operator access required to lock or unlock users.', 'error');
       return;
     }
     const targetCard = document.querySelector(`.user-card[data-username="${username}"]`);

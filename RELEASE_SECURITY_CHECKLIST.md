@@ -3,7 +3,7 @@
 Use this checklist before every public release/tag.
 
 ## 1) Secrets & sensitive data
-- [ ] Secret scan of current tree passed (`gitleaks detect --source . --no-banner`)
+- [ ] Secret scan of current tree passed (`gitleaks git --staged --redact=100 --no-banner`)
 - [ ] Secret scan of git history passed (GitHub Action "Security" job or local full-history scan)
 - [ ] If anything sensitive was found, secrets were rotated first
 - [ ] No real credentials/tokens/passwords in examples or docs
@@ -12,8 +12,8 @@ Use this checklist before every public release/tag.
 ## 2) Dependency & code security
 - [ ] Semgrep scan passed
 - [ ] Python dependency audit passed (`pip-audit -r server/requirements.txt`)
-- [ ] Node dependency audit passed (`npm audit --omit=dev`)
-- [ ] Go vulnerability scan passed (`govulncheck ./agent/...`)
+- [ ] Node dependency audit passed (`npm audit`)
+- [ ] Go vulnerability scan passed (`cd agent && govulncheck ./...`)
 - [ ] Trivy filesystem scan passed
 - [ ] Trivy config/IaC scan passed (`deploy/`)
 
@@ -30,6 +30,7 @@ Use this checklist before every public release/tag.
 - [ ] Outbound egress behavior reviewed in a controlled environment
 - [ ] Unexpected internet calls investigated/blocked
 - [ ] Only expected outbound paths allowed by firewall policy
+- [ ] Optional usage reporting is disabled by default and sends only the documented fields
 
 ## 5) Process gates
 - [ ] GitHub branch protection requires the **Security** check

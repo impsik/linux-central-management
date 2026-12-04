@@ -15,16 +15,19 @@ bcrypt==4.0.1
 pyotp==2.9.0
 cryptography==50.0.0
 qrcode==7.4.2
-pillow==12.3.0
+pillow==13.0.0
 
 # HTTP Client (for CVE Sync)
-aiohttp==3.14.3
+aiohttp==3.14.4
 
 # tests
 pytest==9.0.3
 httpx==0.27.2
 alembic==1.14.1
 aiosqlite==0.20.0
-PyJWT[crypto]==2.13.0
+PyJWT[crypto]==2.15.1
 openpyxl==3.1.5
 ldap3==2.9.1
+
+# PDF report export
+reportlab==5.1.0

@@ -5,138 +5,126 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
-	"strconv"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
 
-// CheckCVE inspects whether this host is affected by a CVE.
-// It uses the Fleet server database, with RPM updateinfo for releases absent
-// from that database.
-//
-// Output is JSON for stable server-side parsing.
-func CheckCVE(ctx context.Context, cve string) (string, string, int, string) {
-	cve = strings.TrimSpace(strings.ToUpper(cve))
-	if cve == "" {
-		return "", "", 1, "cve is required"
+var cveIDPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
+
+// CheckCVE uses the distribution's CVE data and returns a JSON patch plan.
+func CheckCVE(ctx context.Context, client *http.Client, serverURL, token, cve string) (string, string, int, string) {
+	cve = strings.ToUpper(strings.TrimSpace(cve))
+	if !cveIDPattern.MatchString(cve) {
+		return "", "", 1, "invalid CVE identifier"
+	}
+	switch DetectPackageManager() {
+	case "rpm":
+		return checkRpmCVEViaUpdateinfo(ctx, cve)
+	case "dpkg":
+	default:
+		return "", "", 1, "no supported package manager found"
 	}
 
-	return checkCVEViaFleetServer(ctx, cve)
+	rollingRelease := RollingDebianCVERelease()
+	plan, err := planAptCVE(ctx, client, serverURL, token, cve, rollingRelease, false)
+	if err != nil {
+		return "", "", 1, err.Error()
+	}
+	source := "fleet-server-db"
+	if rollingRelease != "" {
+		source = "debian-security-tracker"
+	}
+	packages := make([]string, 0, len(plan.Updates))
+	for _, update := range plan.Updates {
+		if update.release != "" {
+			packages = append(packages, fmt.Sprintf("%s (candidate:%s, Debian %s, fixed:%s)", update.Package, update.Version, update.release, update.fixed))
+		} else {
+			packages = append(packages, fmt.Sprintf("%s (candidate:%s, fixed:%s)", update.Package, update.Version, update.fixed))
+		}
+	}
+	switch {
+	case len(packages) > 0:
+		return cveResult(cve, source, "patch_available", "the APT candidate contains the published fix", packages, nil)
+	case len(plan.Waiting) > 0:
+		return cveResult(cve, source, "awaiting_fix", "no confirmed fixed APT candidate for some installed packages", packages, nil)
+	case plan.Known:
+		return cveResult(cve, source, "no_update", "no installed packages match a published fix", packages, nil)
+	default:
+		return cveResult(cve, source, "unknown", "no CVE data for this distribution release", packages, nil)
+	}
 }
 
-func checkCVEViaFleetServer(ctx context.Context, cve string) (string, string, int, string) {
-	ctx2, cancel := context.WithTimeout(ctx, 10*time.Second)
+func fetchDebCVE(ctx context.Context, client *http.Client, serverURL, token, cve string) (map[string]any, error) {
+	return fetchDebCVEForRelease(ctx, client, serverURL, token, cve, cveReleaseKey())
+}
+
+func fetchDebCVEForRelease(ctx context.Context, client *http.Client, serverURL, token, cve, release string) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-
-	serverURL := os.Getenv("FLEET_SERVER_URL")
-	if serverURL == "" {
-		serverURL = "http://localhost:8000"
+	query := url.Values{"distro_codename": {release}}
+	endpoint := strings.TrimRight(serverURL, "/") + "/patching/cve/" + cve + "?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Fleet server URL: %v", err)
 	}
-	serverURL = strings.TrimRight(serverURL, "/")
-
-	releaseKey := cveReleaseKey()
-
-	url := fmt.Sprintf("%s/patching/cve/%s?distro_codename=%s", serverURL, cve, releaseKey)
-
-	req, _ := http.NewRequestWithContext(ctx2, "GET", url, nil)
-	// Add token if available
-	token := os.Getenv("FLEET_AGENT_TOKEN")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-
-	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", 1, fmt.Sprintf("fleet server fetch failed: %v", err)
+		return nil, fmt.Errorf("fleet server fetch failed: %v", err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode == 404 {
-		return "", "", 1, "cve not found in local db"
-	}
-	if resp.StatusCode != 200 {
-		return "", "", 1, fmt.Sprintf("fleet server returned %s", resp.Status)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fleet server returned %s", resp.Status)
 	}
 
 	var result map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", "", 1, "failed to decode server response"
+		return nil, fmt.Errorf("failed to decode server response: %w", err)
 	}
 
-	// result: { "cve": "...", "found": true, "distro_found": true, "data": { "packages": {...} } }
+	if data, ok := result["data"].(map[string]any); ok && result["distro_found"] == true {
+		definitions, _ := data["packages"].(map[string]any)
+		return definitions, nil
+	}
+	return nil, nil
+}
 
-	affected := false
-	summary := "unknown"
-	pkgs := []string{}
-
-	found, _ := result["found"].(bool)
-	distroFound, _ := result["distro_found"].(bool)
-	if !found {
-		if detectPackageManager() == "rpm" {
-			return checkRpmCVEViaUpdateinfo(ctx, cve)
-		}
-		summary = "unknown (not in db)"
-	} else if !distroFound {
-		if detectPackageManager() == "rpm" {
-			return checkRpmCVEViaUpdateinfo(ctx, cve)
-		}
-		summary = "not affected (distro mismatch)"
-	} else {
-		data, _ := result["data"].(map[string]any)
-		if data != nil {
-			packages, _ := data["packages"].(map[string]any)
-
-			// Filter: Only report packages that are actually installed AND older than fixed version
-			installedPkgs := getInstalledPackages()
-
-			for p, statusRaw := range packages {
-				// Status in DB might be a version string OR a status code (e.g. 'needed', 'DNE')
-
-				neededVer := ""
-				switch v := statusRaw.(type) {
-				case string:
-					neededVer = v
-				case map[string]any:
-					// Check multiple possible keys for the version
-					if s, ok := v["version"].(string); ok && s != "" {
-						neededVer = s
-					} else if s, ok := v["fixed_version"].(string); ok && s != "" {
-						neededVer = s
-					} else if s, ok := v["patched_version"].(string); ok && s != "" {
-						neededVer = s
-					}
-				}
-
-				if currentVer, installed := installedPkgs[p]; installed {
-					// It is installed. Is it vulnerable?
-					if isVersionAffected(currentVer, neededVer) {
-						pkgs = append(pkgs, fmt.Sprintf("%s (installed:%s < fixed:%s)", p, currentVer, neededVer))
-					}
-				}
-			}
-
-			if len(pkgs) > 0 {
-				affected = true
-				summary = "affected"
-			} else {
-				summary = "not affected (all installed packages are patched)"
+func cveFixedVersion(raw any) string {
+	switch value := raw.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case map[string]any:
+		for _, key := range []string{"version", "fixed_version", "patched_version"} {
+			if fixed, ok := value[key].(string); ok && fixed != "" {
+				return strings.TrimSpace(fixed)
 			}
 		}
 	}
+	return ""
+}
 
-	payload := map[string]any{
-		"cve":      cve,
-		"affected": affected,
-		"summary":  summary,
-		"source":   "fleet-server-db",
-		"packages": pkgs,
-		"details":  result,
+func cveResult(cve, source, status, summary string, packages []string, advisories []string) (string, string, int, string) {
+	payload := struct {
+		CVE        string   `json:"cve"`
+		Affected   bool     `json:"affected"`
+		Status     string   `json:"status"`
+		Summary    string   `json:"summary"`
+		Source     string   `json:"source"`
+		Packages   []string `json:"packages"`
+		Advisories []string `json:"advisories,omitempty"`
+	}{cve, len(packages) > 0 || status == "awaiting_fix", status, summary, source, packages, advisories}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", "", 1, err.Error()
 	}
-	j, _ := json.Marshal(payload)
-	return string(j), "", 0, ""
+	return string(data), "", 0, ""
 }
 
 func readOSReleaseMap() map[string]string {
@@ -186,186 +174,164 @@ func cveReleaseKey() string {
 	return ""
 }
 
-func detectPackageManager() string {
-	if _, err := exec.LookPath("dpkg-query"); err == nil {
-		return "dpkg"
-	}
-	if _, err := exec.LookPath("rpm"); err == nil {
-		return "rpm"
-	}
-	return ""
+type installedDebPackage struct {
+	name, version, source, sourceVersion string
 }
 
-func rpmFrontend() string {
-	if _, err := exec.LookPath("dnf"); err == nil {
-		return "dnf"
-	}
-	if _, err := exec.LookPath("yum"); err == nil {
-		return "yum"
-	}
-	return ""
-}
-
-func getInstalledPackages() map[string]string {
-	if detectPackageManager() == "rpm" {
-		return getInstalledRpmPackages()
-	}
-	// dpkg-query -W -f='${Package} ${Version} ${Status}\n'
-	// Returns map of pkg_name -> installed_version
-	// Filters out packages that are not installed (e.g. status='deinstall ok config-files')
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "dpkg-query", "-W", "-f=${Package} ${Version} ${Status}\n")
+func getInstalledDebPackages(ctx context.Context) ([]installedDebPackage, error) {
+	cmd := exec.CommandContext(ctx, "dpkg-query", "-W", "-f=${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\t${db:Status-Status}\n")
 	out, err := cmd.Output()
-
-	res := make(map[string]string)
 	if err != nil {
-		return res
+		return nil, err
 	}
+	var packages []installedDebPackage
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) == 5 && fields[4] == "installed" {
+			packages = append(packages, installedDebPackage{fields[0], fields[1], fields[2], fields[3]})
+		}
+	}
+	return packages, nil
+}
 
-	lines := strings.Split(string(out), "\n")
-	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		if l == "" {
+func isDebVersionAffected(ctx context.Context, current, fixed string) bool {
+	return exec.CommandContext(ctx, "dpkg", "--compare-versions", current, "lt", fixed).Run() == nil
+}
+
+var rpmAdvisoryID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*[-:][0-9][A-Za-z0-9_:-]*$`)
+var rpmAdvisoryNEVRA = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9+._-]*)-[^ /-]+-[^ /-]+\.([A-Za-z0-9_]+)$`)
+var rpmPackageSelector = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._-]*$`)
+
+func rpmCVEFrontend(ctx context.Context) (string, bool, error) {
+	frontend := RPMFrontend()
+	if frontend == "" {
+		return "", false, fmt.Errorf("dnf or yum is required for RPM CVE operations")
+	}
+	dnf5, err := IsDNF5(ctx, frontend)
+	if err != nil {
+		return "", false, fmt.Errorf("%s --version: %w", frontend, err)
+	}
+	return frontend, dnf5, nil
+}
+
+func parseRpmCVEAdvisories(output string) ([]string, []string) {
+	packages, advisories := map[string]bool{}, map[string]bool{}
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || !rpmAdvisoryID.MatchString(fields[0]) {
 			continue
 		}
-		parts := strings.Fields(l)
-		if len(parts) >= 4 {
-			// Status field usually has 3 parts: "install ok installed"
-			// rc status: "deinstall ok config-files"
-
-			// We only want packages that are "installed"
-			// The 3rd word in status is the key: "installed" vs "config-files" vs "half-installed"
-
-			status := parts[len(parts)-1] // last part is status-status
-
-			if status == "installed" {
-				res[parts[0]] = parts[1]
+		for _, field := range fields[2:] {
+			nevra := rpmAdvisoryNEVRA.FindStringSubmatch(field)
+			if len(nevra) == 3 {
+				packages[nevra[1]+"."+nevra[2]] = true
+				advisories[fields[0]] = true
+				break
 			}
 		}
 	}
-	return res
+	pkgList, advisoryList := []string{}, []string{}
+	for pkg := range packages {
+		pkgList = append(pkgList, pkg)
+	}
+	for advisory := range advisories {
+		advisoryList = append(advisoryList, advisory)
+	}
+	sort.Strings(pkgList)
+	sort.Strings(advisoryList)
+	return pkgList, advisoryList
 }
 
-func getInstalledRpmPackages() map[string]string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "rpm", "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n")
-	out, err := cmd.Output()
-
-	res := make(map[string]string)
-	if err != nil {
-		return res
-	}
-
-	for _, l := range strings.Split(string(out), "\n") {
-		l = strings.TrimSpace(l)
-		if l == "" {
-			continue
-		}
-		parts := strings.Fields(l)
-		if len(parts) >= 2 {
-			res[parts[0]] = parts[1]
-		}
-	}
-	return res
-}
-
-func isVersionAffected(current, needed string) bool {
-	needed = strings.TrimSpace(needed)
-	if needed == "" || needed == "released" || needed == "needed" {
-		// If DB just says 'released' without a version, we assume affected if installed.
-		return true
-	}
-	if needed == "not-affected" || needed == "DNE" {
-		return false
-	}
-
-	if detectPackageManager() == "rpm" {
-		return isRpmVersionLess(current, needed)
-	}
-
-	// Compare versions: `dpkg --compare-versions current lt needed`
-	// Return true if current < needed (meaning we are older/vulnerable)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "dpkg", "--compare-versions", current, "lt", needed)
-	if err := cmd.Run(); err == nil {
-		// Exit code 0 means condition is true (current < needed)
-		return true
-	}
-	return false
-}
-
-func isRpmVersionLess(current, needed string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	expr := fmt.Sprintf("%%{lua:print(rpm.vercmp(%q,%q))}", current, needed)
-	cmd := exec.CommandContext(ctx, "rpm", "--eval", expr)
-	out, err := cmd.Output()
-	if err != nil {
-		return false
-	}
-	cmp, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	return err == nil && cmp < 0
+func RPMSecurityUpdatePackages(output string) []string {
+	packages, _ := parseRpmCVEAdvisories(output)
+	return packages
 }
 
 func checkRpmCVEViaUpdateinfo(ctx context.Context, cve string) (string, string, int, string) {
-	frontend := rpmFrontend()
-	if frontend == "" {
-		return "", "", 1, "dnf or yum is required for RPM CVE checks"
-	}
+	return queryRPMCVE(ctx, cve, true)
+}
 
-	ctx2, cancel := context.WithTimeout(ctx, 30*time.Second)
+func queryRPMCVE(ctx context.Context, cve string, refresh bool) (string, string, int, string) {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-
-	cmd := exec.CommandContext(ctx2, frontend, "updateinfo", "list", "--cve", cve)
-	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
-	if err != nil && text == "" {
-		return "", "", 1, fmt.Sprintf("%s updateinfo CVE check failed: %v", frontend, err)
+	frontend, dnf5, err := rpmCVEFrontend(ctx)
+	if err != nil {
+		return "", "", 1, err.Error()
 	}
-
-	installed := getInstalledRpmPackages()
-	pkgs := []string{}
-	seen := map[string]bool{}
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		for _, token := range strings.Fields(line) {
-			token = strings.TrimSpace(token)
-			for name, version := range installed {
-				if seen[name] {
-					continue
-				}
-				if token == name || strings.HasPrefix(token, name+"-") || strings.HasPrefix(token, name+".") {
-					seen[name] = true
-					pkgs = append(pkgs, fmt.Sprintf("%s (installed:%s)", name, version))
-				}
+	for _, availability := range []string{"updates", "installed"} {
+		args := []string{"-q", "--setopt=*.skip_if_unavailable=False"}
+		if availability == "updates" && refresh {
+			args = append(args, "--refresh")
+		}
+		if dnf5 {
+			args = append(args, "advisory", "list", "--"+availability, "--cves="+cve)
+		} else {
+			args = append(args, "updateinfo", "list", availability, "--cve="+cve)
+		}
+		cmd := exec.CommandContext(ctx, frontend, args...)
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+		out, err := cmd.Output()
+		if err != nil {
+			detail := ""
+			if exit, ok := err.(*exec.ExitError); ok {
+				detail = strings.TrimSpace(string(exit.Stderr))
 			}
+			return "", detail, 1, fmt.Sprintf("%s advisory lookup failed: %v", frontend, err)
+		}
+		packages, advisories := parseRpmCVEAdvisories(string(out))
+		if len(advisories) == 0 {
+			continue
+		}
+		if availability == "installed" {
+			return cveResult(cve, frontend+"-updateinfo", "fix_installed", "installed advisory found; no applicable update reported", []string{}, advisories)
+		}
+		return cveResult(cve, frontend+"-updateinfo", "patch_available", "applicable update found in enabled RPM repositories", packages, advisories)
+	}
+	return cveResult(cve, frontend+"-updateinfo", "unknown", "no applicable fix reported by enabled RPM repositories", []string{}, nil)
+}
+
+type RPMCVEPlan struct {
+	Status   string
+	Packages []string
+}
+
+func PlanRPMCVE(ctx context.Context, cve string, refresh bool) (RPMCVEPlan, error) {
+	var plan RPMCVEPlan
+	if !cveIDPattern.MatchString(cve) {
+		return plan, fmt.Errorf("invalid CVE identifier")
+	}
+	output, detail, code, message := queryRPMCVE(ctx, cve, refresh)
+	if code != 0 {
+		return plan, fmt.Errorf("%s: %s", message, detail)
+	}
+	err := json.Unmarshal([]byte(output), &plan)
+	return plan, err
+}
+
+// UpgradeRPMCVE restricts the package-manager transaction to the chosen packages and CVE.
+func UpgradeRPMCVE(ctx context.Context, cve string, packages []string) (string, string, int, string) {
+	if !cveIDPattern.MatchString(cve) || len(packages) == 0 {
+		return "", "", 1, "a valid CVE and selected RPM packages are required"
+	}
+	for _, pkg := range packages {
+		if !rpmPackageSelector.MatchString(pkg) {
+			return "", "", 1, "invalid RPM package in CVE upgrade"
 		}
 	}
-
-	affected := len(pkgs) > 0
-	summary := "not affected (no matching RPM updateinfo)"
-	if affected {
-		summary = "affected"
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	frontend, dnf5, err := rpmCVEFrontend(ctx)
+	if err != nil {
+		return "", "", 1, err.Error()
 	}
-	payload := map[string]any{
-		"cve":      cve,
-		"affected": affected,
-		"summary":  summary,
-		"source":   frontend + "-updateinfo",
-		"packages": pkgs,
-		"details": map[string]any{
-			"release": cveReleaseKey(),
-			"raw":     text,
-		},
+	args := []string{"-y", "--refresh", "--setopt=*.skip_if_unavailable=False", "upgrade-minimal", "--cve=" + cve, "--"}
+	if dnf5 {
+		args = []string{"-y", "--refresh", "--setopt=*.skip_if_unavailable=False", "upgrade", "--minimal", "--cves=" + cve, "--"}
 	}
-	j, _ := json.Marshal(payload)
-	return string(j), "", 0, ""
+	cmd := PackageCommand(ctx, frontend, append(args, packages...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), "", 1, fmt.Sprintf("%s targeted CVE upgrade failed: %v", frontend, err)
+	}
+	return string(out), "", 0, ""
 }

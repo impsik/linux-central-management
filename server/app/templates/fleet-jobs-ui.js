@@ -92,6 +92,7 @@
       let staleRunning = 0;
       let retried = 0;
       let oldQueued = 0;
+      const isAdmin = ctx.getCurrentPermissions?.()?.role === 'admin';
       for (const it of items) {
         const st = String(it.status || '').toLowerCase();
         if (Object.prototype.hasOwnProperty.call(counts, st)) counts[st] += 1;
@@ -146,10 +147,10 @@
         if (statusText === 'failed' && jobId) {
           tr.setAttribute('data-failed-job-id', String(jobId));
         }
-        const cancelAction = jobId && statusText === 'queued'
+        const cancelAction = jobId && statusText === 'queued' && (type !== 'cve-auto-patch' || isAdmin)
           ? `<button class="btn" data-job-cancel="${ctx.escapeHtml(String(jobId))}" type="button" style="padding:0.12rem 0.4rem;margin-right:0.35rem;">Cancel</button>`
           : '';
-        const requeueAction = jobId && statusText === 'failed'
+        const requeueAction = jobId && statusText === 'failed' && type !== 'cve-auto-patch'
           ? `<button class="btn" data-job-requeue="${ctx.escapeHtml(String(jobId))}" type="button" style="padding:0.12rem 0.4rem;margin-right:0.35rem;">Requeue</button>`
           : '';
         tr.innerHTML = `
@@ -253,30 +254,133 @@
     return lines.join('\n');
   }
 
+  let activeJob = null;
+  let jobRefreshTimer = null;
+
+  function renderJobRuns(ctx, session, data) {
+    const body = document.getElementById('job-detail-runs');
+    const runs = data.runs || [];
+    const signature = JSON.stringify(runs.map(({ running_seconds, ...run }) => run));
+    if (signature === session.signature) return;
+    session.signature = signature;
+    body.replaceChildren(...runs.map(run => {
+      const row = document.createElement('tr');
+      row.dataset.agentId = run.agent_id;
+      const name = row.insertCell();
+      const title = document.createElement('strong');
+      title.textContent = run.hostname || run.agent_id;
+      name.append(title);
+      if (run.ip_address) {
+        const address = document.createElement('div');
+        address.className = 'status-muted';
+        address.textContent = run.ip_address;
+        name.append(address);
+      }
+
+      const result = row.insertCell();
+      result.dataset.status = run.is_cancelled ? 'cancelled' : run.status;
+      const label = { queued: 'Queued', running: 'Running', success: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled' };
+      result.textContent = label[result.dataset.status] || 'Unknown';
+      result.className = result.dataset.status === 'failed' ? 'status-error'
+        : run.status === 'success' ? 'status-ok' : '';
+
+      const details = row.insertCell();
+      const detail = [run.error, run.status === 'failed' && !run.error ? run.stderr_tail : ''].filter(Boolean).join(' ');
+      const summary = document.createElement('div');
+      summary.className = 'job-run-reason';
+      summary.textContent = detail || ({
+        queued: 'Waiting for the agent', running: 'Agent is processing the job', success: 'Agent completed the job',
+      })[run.status] || 'No error message recorded';
+      details.append(summary);
+      const stamp = run.finished_at || run.started_at;
+      if (stamp) {
+        const time = document.createElement('time');
+        time.dateTime = stamp;
+        time.className = 'status-muted';
+        time.textContent = (run.finished_at ? 'Finished ' : 'Started ') + new Date(stamp).toLocaleString();
+        details.append(time);
+      }
+
+      const action = row.insertCell();
+      if (run.can_retry ?? (ctx.getCurrentPermissions?.().can_manage_packages && run.status === 'failed' && !run.is_cancelled)) {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn';
+        retry.textContent = 'Retry';
+        retry.setAttribute('aria-label', 'Retry on ' + title.textContent);
+        retry.addEventListener('click', async () => {
+          if (!window.confirm('Retry this job on ' + title.textContent + '?')) return;
+          retry.disabled = true;
+          try {
+            const url = '/jobs/' + encodeURIComponent(data.job_id) + '/requeue?agent_id=' + encodeURIComponent(run.agent_id);
+            const response = await fetch(url, {
+              method: 'POST', credentials: 'include',
+              headers: { 'X-CSRF-Token': ctx.getCookie('fleet_csrf') || '' },
+            });
+            if (!response.ok) {
+              const error = await response.json().catch(() => ({}));
+              throw new Error(error.detail || 'Could not retry this job.');
+            }
+            await loadJobDetails(ctx, session);
+            void ctx.loadFleetOverview?.();
+          } catch (error) {
+            ctx.showToast(error.message || 'Could not retry this job.', 'error');
+          } finally {
+            retry.disabled = false;
+          }
+        });
+        action.append(retry);
+      }
+      return row;
+    }));
+  }
+
+  async function loadJobDetails(ctx, session) {
+    if (session !== activeJob) return;
+    clearTimeout(jobRefreshTimer);
+    const sequence = ++session.sequence;
+    const status = document.getElementById('job-detail-status');
+    const output = document.getElementById('job-detail-modal-output');
+    try {
+      const response = await fetch('/jobs/' + encodeURIComponent(session.id), { credentials: 'include', cache: 'no-store' });
+      if (!response.ok) {
+        throw new Error(response.status === 404 ? 'This job is unavailable.' : 'Could not load job details.');
+      }
+      const data = await response.json();
+      if (session !== activeJob || sequence !== session.sequence) return;
+      document.getElementById('job-detail-modal-title').textContent = data.type + ' details';
+      status.textContent = data.done ? 'All visible runs have finished.' : 'Job in progress. Results update automatically.';
+      renderJobRuns(ctx, session, data);
+      output.value = formatJobDetailText(data);
+      if (!data.done) jobRefreshTimer = setTimeout(() => loadJobDetails(ctx, session), 2000);
+    } catch (error) {
+      if (session !== activeJob || sequence !== session.sequence) return;
+      status.textContent = error.message;
+    }
+  }
+
   async function openJobDetailModal(ctx, jobId) {
     const modal = document.getElementById('job-detail-modal');
-    const titleEl = document.getElementById('job-detail-modal-title');
-    const metaEl = document.getElementById('job-detail-modal-meta');
-    const outEl = document.getElementById('job-detail-modal-output');
-    if (!modal || !outEl || !jobId) return;
-    if (titleEl) titleEl.textContent = 'Job details';
-    if (metaEl) metaEl.textContent = jobId;
-    outEl.value = 'Loading…';
+    const status = document.getElementById('job-detail-status');
+    if (!modal || !status || !jobId || jobId.length > 128) return;
+    clearTimeout(jobRefreshTimer);
+    const session = { id: jobId, focus: document.activeElement, sequence: 0 };
+    activeJob = session;
+    const url = new URL(window.location.href);
+    url.searchParams.set('job', jobId);
+    window.history.replaceState(null, '', url);
+    document.getElementById('job-detail-link').href = url.href;
+    document.getElementById('job-detail-modal-title').textContent = 'Job details';
+    document.getElementById('job-detail-modal-meta').textContent = jobId;
+    document.getElementById('job-detail-modal-output').value = '';
+    document.getElementById('job-detail-raw').open = false;
+    document.getElementById('job-detail-runs').replaceChildren();
+    status.textContent = 'Loading job details…';
     modal.hidden = false;
     modal.setAttribute('aria-hidden', 'false');
     modal.classList.add('open');
-    try {
-      const r = await fetch(`/jobs/${encodeURIComponent(jobId)}`, { credentials: 'include' });
-      if (!r.ok) throw new Error(`job detail fetch failed (${r.status})`);
-      const d = await r.json();
-      if (titleEl) titleEl.textContent = `${d?.type || 'Job'} details`;
-      if (metaEl) metaEl.textContent = d?.job_id || jobId;
-      outEl.value = formatJobDetailText(d);
-      setTimeout(() => { try { outEl.focus(); } catch { } }, 0);
-    } catch (e) {
-      outEl.value = e.message || String(e);
-      ctx.showToast(e.message || String(e), 'error');
-    }
+    document.getElementById('job-detail-modal-close').focus();
+    await loadJobDetails(ctx, session);
   }
 
   async function cancelQueuedJob(ctx, jobId) {
@@ -392,6 +496,13 @@
       modal.classList.remove('open');
       modal.setAttribute('aria-hidden', 'true');
       modal.hidden = true;
+      clearTimeout(jobRefreshTimer);
+      const focus = activeJob?.focus;
+      activeJob = null;
+      const url = new URL(window.location.href);
+      url.searchParams.delete('job');
+      window.history.replaceState(null, '', url);
+      focus?.focus();
     };
 
     closeBtn?.addEventListener('click', (e) => { e.preventDefault(); close(); });
@@ -400,6 +511,7 @@
 
     copyBtn?.addEventListener('click', async (e) => {
       e.preventDefault();
+      document.getElementById('job-detail-raw').open = true;
       const ok = await ctx.copyTextWithFallback(outEl.value || '', outEl);
       if (ok) {
         ctx.showToast('Copied', 'success');

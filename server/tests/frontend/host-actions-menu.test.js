@@ -15,19 +15,15 @@ describe('hosts row actions menu', () => {
   });
 
   it('includes only full-upgrade, reboot, and remove actions in the host menu', () => {
-    expect(src).toContain('host-reboot-action');
-    expect(src).toContain('host-upgrade-reboot-action');
-    expect(src).toContain('host-remove-action');
-    expect(src).toContain('Install all updates and reboot');
-    expect(src).toContain('Reboot');
-    expect(src).toContain('Remove host');
+    const menu = src.slice(src.indexOf('class="host-actions-menu"'), src.indexOf('const lastSeen ='));
+    expect(menu).toContain('host-reboot-action');
+    expect(menu).toContain('host-upgrade-reboot-action');
+    expect(menu).toContain('host-remove-action');
+    expect(menu).toContain('Install all updates and reboot');
+    expect(menu).toContain('Reboot');
+    expect(menu).toContain('Remove host');
 
-    expect(src).not.toContain('host-security-updates-action');
-    expect(src).not.toContain('host-check-updates-action');
-    expect(src).not.toContain('host-refresh-inventory-action');
-    expect(src).not.toContain('Install security updates');
-    expect(src).not.toContain('Check updates');
-    expect(src).not.toContain('Refresh inventory');
+    expect(menu.match(/<button\b/g)).toHaveLength(3);
   });
 
   it('routes the host full-upgrade action through dist-upgrade and separately queues reboot', () => {

@@ -10,11 +10,23 @@
       .replace(/'/g, '&#39;');
   }
 
+  function syncRunButton(ctx) {
+    const button = document.getElementById('ansible-open');
+    const playbook = document.getElementById('ansible-playbook');
+    if (!button || !playbook) return;
+    button.disabled = playbook.disabled || !playbook.value ||
+      ctx.getCurrentPermissions?.()?.role === 'readonly' || !ctx.getSelectedInventoryIds().length;
+  }
+
   async function loadAnsiblePlaybooks(ctx) {
     const selectEl = document.getElementById('ansible-playbook');
     const statusEl = document.getElementById('ansible-status');
-    const runBtn = document.getElementById('ansible-open');
-    if (!selectEl) return;
+    const refreshBtn = document.getElementById('ansible-refresh');
+    if (!selectEl || selectEl.disabled) return;
+    const previous = selectEl.value;
+    selectEl.disabled = true;
+    if (refreshBtn) refreshBtn.disabled = true;
+    syncRunButton(ctx);
     try {
       if (statusEl) statusEl.textContent = 'Loading playbooks...';
       const resp = await ansibleApiFetch('/ansible/playbooks');
@@ -29,33 +41,15 @@
         const name = esc(p.name || '');
         return `<option value="${name}">${name}</option>`;
       }).join('');
-      if (statusEl) {
-        if (ansiblePlaybooks.length) statusEl.textContent = `Loaded ${ansiblePlaybooks.length} playbook(s).`;
-        else statusEl.textContent = 'No playbooks found.';
-      }
+      if (ansiblePlaybooks.some((playbook) => playbook.name === previous)) selectEl.value = previous;
+      if (statusEl) statusEl.textContent = ansiblePlaybooks.length ? '' : 'No playbooks found.';
     } catch (e) {
       if (statusEl) statusEl.textContent = `Failed to load playbooks: ${e.message}`;
     } finally {
-      if (runBtn) runBtn.disabled = !selectEl.value;
+      selectEl.disabled = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+      syncRunButton(ctx);
     }
-  }
-
-  function resolveAnsibleTargets(ctx) {
-    const fromState = Array.from((ctx.getSelectedAgentIds && ctx.getSelectedAgentIds()) || []);
-    if (fromState.length) return fromState;
-
-    const checked = Array.from(document.querySelectorAll('.host-select:checked, .hosts-row-select:checked'))
-      .map((el) => String(el.getAttribute('data-agent-id') || '').trim())
-      .filter(Boolean);
-    if (checked.length) return checked;
-
-    const visible = Array.from((ctx.getLastRenderedAgentIds && ctx.getLastRenderedAgentIds()) || [])
-      .map((v) => String(v || '').trim())
-      .filter(Boolean);
-    if (visible.length) return visible;
-
-    if (ctx.getCurrentAgentId && ctx.getCurrentAgentId()) return [ctx.getCurrentAgentId()];
-    return [];
   }
 
   function openAnsibleModal(ctx, playbookName) {
@@ -76,7 +70,7 @@
       if (inlineStatus) inlineStatus.textContent = 'Selected playbook not found in loaded list. Click Refresh.';
       return;
     }
-    const targets = resolveAnsibleTargets(ctx);
+    const targets = ctx.getSelectedInventoryIds();
     if (targets.length === 0) {
       if (inlineStatus) inlineStatus.textContent = 'Select at least one host.';
       return;
@@ -172,7 +166,7 @@
     if (!modal || !statusEl || !outputEl || !runBtn || !selectEl || !formEl || !logEl) return;
 
     const playbookName = selectEl.value;
-    const targets = resolveAnsibleTargets(ctx);
+    const targets = ctx.getSelectedInventoryIds();
     if (!playbookName || targets.length === 0) {
       statusEl.textContent = 'Select a playbook and at least one host.';
       statusEl.classList.add('error');
@@ -186,6 +180,7 @@
       extraVars[name] = input.value;
     });
 
+    if (!await ctx.reviewHostTargets(targets, 'Run ' + playbookName)) return;
     runBtn.disabled = true;
     statusEl.textContent = 'Running...';
     statusEl.classList.remove('error', 'success');
@@ -283,11 +278,7 @@
       loadAnsiblePlaybooks(ctx);
     });
 
-    const syncRunBtnState = () => {
-      if (openBtn) openBtn.disabled = !(selectEl && selectEl.value);
-    };
-    selectEl?.addEventListener('change', syncRunBtnState);
-    selectEl?.addEventListener('input', syncRunBtnState);
+    selectEl?.addEventListener('change', () => syncRunButton(ctx));
 
     openBtn?.addEventListener('click', (e) => {
       e.preventDefault();
@@ -333,7 +324,7 @@
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeAnsibleModal();
+      if (e.key === 'Escape' && !document.getElementById('hosts-target-dialog')?.open) closeAnsibleModal();
     });
 
     modalRun?.addEventListener('click', (e) => {
@@ -346,6 +337,7 @@
 
   w.phase3Ansible = {
     loadAnsiblePlaybooks,
+    syncRunButton,
     openAnsibleModal,
     closeAnsibleModal,
     waitForJobDone,
