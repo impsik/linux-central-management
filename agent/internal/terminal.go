@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -397,11 +398,19 @@ func StartTerminalServer() {
 		return
 	}
 
+	if tlsCert == "" {
+		host, _, err := net.SplitHostPort(listenAddr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			log.Println("Terminal server disabled (TLS is required for non-loopback connections)")
+			return
+		}
+	}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/terminal/ws", func(w http.ResponseWriter, r *http.Request) {
 		got := terminalTokenFromRequest(r)
-		if got != token {
+		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -443,10 +452,11 @@ func StartTerminalServer() {
 		}
 	})
 
+	server := &http.Server{Addr: listenAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
 	if tlsCert != "" {
 		log.Printf("Terminal listening with TLS on %s/terminal/ws", listenAddr)
 		go func() {
-			if err := http.ListenAndServeTLS(listenAddr, tlsCert, tlsKey, mux); err != nil {
+			if err := server.ListenAndServeTLS(tlsCert, tlsKey); err != nil {
 				log.Printf("Terminal TLS server stopped: %v", err)
 			}
 		}()
@@ -454,7 +464,7 @@ func StartTerminalServer() {
 	}
 	log.Printf("Terminal listening on %s/terminal/ws", listenAddr)
 	go func() {
-		if err := http.ListenAndServe(listenAddr, mux); err != nil {
+		if err := server.ListenAndServe(); err != nil {
 			log.Printf("Terminal server stopped: %v", err)
 		}
 	}()

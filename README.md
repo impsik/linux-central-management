@@ -157,6 +157,7 @@ Use a management network, keep TLS verification enabled and restrict optional
 agent terminal access to the admin node. Read the
 [security baseline](docs/security-baseline.md) before deployment. Privileged-user
 MFA and configured high-risk-action approvals are enabled by default.
+The agent requires TLS for Console listeners outside loopback.
 
 ## Documentation
 

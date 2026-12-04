@@ -18,10 +18,15 @@ def test_usage_snapshot_counts_only_registered_vms(monkeypatch):
         PortalTelemetry.__table__.create(engine)
         sessions = sessionmaker(bind=engine)
         monkeypatch.setattr(telemetry, "SessionLocal", sessions)
+        # A UUID with an all-numeric hex string must stay text in SQLite.
+        vm_id = UUID("10000000-0000-0000-0000-000000000001")
         with sessions.begin() as db:
+            db.add(Host(id=vm_id, agent_id="vm-a", hostname="vm-a", virtual_machine=True))
             db.add_all([Host(agent_id=name, hostname=name, virtual_machine=vm) for name, vm in [
-                ("vm-a", True), ("vm-b", True), ("physical", False), ("old-agent", None),
+                ("vm-b", True), ("physical", False), ("old-agent", None),
             ]])
+        with sessions() as db:
+            assert db.get(Host, vm_id).id == vm_id
 
         snapshot = telemetry.usage_snapshot()
         assert set(snapshot) == {"portal_id", "vm_count"}

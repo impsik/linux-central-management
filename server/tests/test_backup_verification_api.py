@@ -92,3 +92,31 @@ def test_backup_verification_schema_mismatch_fails(monkeypatch, tmp_path):
         assert data["restore_ok"] is True
         assert data["compatibility_ok"] is False
         assert data["schema_version"] == 1
+
+
+def test_backup_rehearsal_reads_sqlite_member_into_private_workspace(tmp_path):
+    import tarfile
+
+    from app.services.backup_verification import rehearse_restore
+
+    db_path = tmp_path / "sample.sqlite"
+    with sqlite3.connect(db_path) as db:
+        db.execute("PRAGMA user_version=3")
+    archive_path = tmp_path / "sample.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        archive.add(db_path, arcname="snapshot/sample.sqlite")
+    assert rehearse_restore(archive_path, 3)[:3] == (True, True, 3)
+
+
+def test_backup_rehearsal_rejects_symbolic_links(tmp_path):
+    import tarfile
+
+    from app.services.backup_verification import rehearse_restore
+
+    archive_path = tmp_path / "sample.tar"
+    member = tarfile.TarInfo("sample.sqlite")
+    member.type = tarfile.SYMTYPE
+    member.linkname = "other.sqlite"
+    with tarfile.open(archive_path, "w") as archive:
+        archive.addfile(member)
+    assert rehearse_restore(archive_path, None)[:3] == (False, False, None)
