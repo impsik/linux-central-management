@@ -49,17 +49,17 @@ describe('host inventory without the retired sidebar', () => {
 
   it('combines search, label, and vulnerability filters for bulk actions', () => {
     const test = setup([
-      { agent_id: 'node-1', hostname: 'web-1', labels: { env: 'prod', owner: 'imre' } },
-      { agent_id: 'node-2', hostname: 'db-1', labels: { env: 'prod', owner: 'imre' } },
-      { agent_id: 'node-3', hostname: 'web-2', labels: { env: 'test', owner: 'imre' } },
+      { agent_id: 'node-1', hostname: 'web-1', labels: { env: 'prod', owner: 'operator-a' } },
+      { agent_id: 'node-2', hostname: 'db-1', labels: { env: 'prod', owner: 'operator-a' } },
+      { agent_id: 'node-3', hostname: 'web-2', labels: { env: 'test', owner: 'operator-a' } },
       { agent_id: 'node-4', hostname: 'web-3', labels: { env: 'prod', owner: 'other' } },
-      { agent_id: 'node-5', hostname: 'web-4', labels: { env: 'prod', owner: 'imre' } },
+      { agent_id: 'node-5', hostname: 'web-4', labels: { env: 'prod', owner: 'operator-a' } },
     ]);
     test.api.applyHostFilters({
       ...test.ctx,
       getHostSearchQuery: () => 'WEB',
       getLabelEnvFilter: () => 'prod',
-      getLabelOwnerFilter: () => 'imre',
+      getLabelOwnerFilter: () => 'operator-a',
       getVulnFilteredAgentIds: () => new Set(['node-1', 'node-2', 'node-3', 'node-4']),
     });
     expect(test.state.visibleIds).toEqual(['node-1']);
@@ -73,5 +73,17 @@ describe('host inventory without the retired sidebar', () => {
     expect(test.clearSelection).toHaveBeenCalledOnce();
     expect(test.state.visibleIds).toEqual([]);
     expect(test.controls).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes a selected offline host without adding it to bulk actions', async () => {
+    const offline = { agent_id: 'offline', is_online: false, reboot_state: 'required' };
+    const test = setup([offline, { agent_id: 'online', is_online: true }]);
+    test.state.currentAgentId = 'offline';
+    const refreshHostReboot = vi.fn();
+    await test.api.loadHosts({ ...test.ctx, refreshHostReboot });
+    expect(test.fetch).toHaveBeenCalledWith('/hosts?online_only=false', expect.anything());
+    expect(test.clearSelection).not.toHaveBeenCalled();
+    expect(refreshHostReboot).toHaveBeenCalledWith(offline);
+    expect(test.state.visibleIds).toEqual(['online']);
   });
 });

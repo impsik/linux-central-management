@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$title · Linux Guardian</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #182538; background: #f3f5f8; }
+    body { margin: 0; }
+    main { box-sizing: border-box; max-width: 80rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
+    header { border-top: 4px solid #235a86; padding-top: 1rem; }
+    .brand { color: #365879; font-weight: 600; margin: 0; }
+    h1 { font-size: clamp(1.5rem, 4vw, 2.35rem); line-height: 1.2; margin: .45rem 0 .8rem; }
+    .secondary { color: #4b5b70; font-size: .85rem; font-weight: 400; margin-top: .28rem; }
+    .summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem 1.5rem; margin: 1.4rem 0 .85rem; }
+    .download { color: #16476d; padding: .4rem .65rem; border: 1px solid #9eb5c8; border-radius: .3rem; }
+    .table { overflow-x: auto; background: #fff; border: 1px solid #d6dee8; border-radius: .35rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { padding: .7rem .85rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    thead { background: #e9eff6; }
+    tbody tr + tr { border-top: 1px solid #d6dee8; }
+    tbody th { font-weight: 400; }
+    td time { white-space: nowrap; }
+    .applied { color: #1f6244; font-weight: 600; }
+    footer { margin-top: .85rem; }
+    @media print {
+      :root, .table { background: #fff; }
+      main { padding: 0; }
+      .download { display: none; }
+      th, td { padding: .45rem; }
+      tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">Linux Guardian</p>
+      <h1>$title</h1>
+      <p class="secondary">Generated $generated · Time zone $timezone</p>
+      $scope
+    </header>
+    <div class="summary">
+      <span>$host_summary <strong>$hosts</strong></span>
+      <span>History records <strong>$count</strong></span>
+      $download_link
+    </div>
+    <div class="table">
+      <table aria-label="$title">
+        <thead>
+          <tr>$headings</tr>
+        </thead>
+        <tbody>$rows</tbody>
+      </table>
+    </div>
+    <footer class="secondary">$time_note</footer>
+  </main>
+</body>
+</html>

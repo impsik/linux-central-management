@@ -1,25 +1,129 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import Integer, cast, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Integer, cast, func, or_, select
+from sqlalchemy.orm import Session, aliased
 
 from ..config import settings
 from ..db import get_db
 from ..deps import require_admin_user, require_ui_user
-from ..models import BackupVerificationPolicy, BackupVerificationRun, Host, HostMetricsSnapshot, HostPackageUpdate, Job, JobRun, NotificationDedupeState, OIDCAuthEvent
+from ..models import BackupVerificationPolicy, BackupVerificationRun, Host, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun, NotificationDedupeState, OIDCAuthEvent
 from ..services.cve_reporting import collect_high_severity_findings
 from ..services.db_utils import transaction
-from ..services.jobs import create_job_with_runs, job_run_observability, push_job_to_agents
-from ..services.maintenance import is_within_maintenance_window
+from ..services.hosts import is_host_online, join_pending_package_updates, package_update_check_state, reboot_state
+from ..services.jobs import CVE_AUTO_PATCH, create_job_with_runs, job_run_observability, push_job_to_agents
+from ..services.maintenance import is_within_maintenance_window, next_maintenance_window_start
 from ..services.teams import post_teams_message
+from ..services.rbac import is_admin
 from ..services.user_scopes import is_host_visible_to_user
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+
+MAINTENANCE_JOB_TYPES = (
+    "agent-update", CVE_AUTO_PATCH, "cve-upgrade", "disk-cleanup", "dist-upgrade",
+    "pkg-install", "pkg-reinstall", "pkg-remove", "pkg-upgrade", "reboot",
+)
+MAINTENANCE_PRIORITY = (
+    "offline_job", "stalled_job", "failed_job", "reboot_required", "update_check_due",
+)
+MAINTENANCE_BACKLOG_LIMIT = 5
+
+
+def _utc(value: datetime | None) -> datetime | None:
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+def _maintenance_job_items(db: Session, hosts: dict[str, dict], now: datetime) -> list[dict]:
+    if not hosts:
+        return []
+
+    newer_job, newer_run = aliased(Job), aliased(JobRun)
+    has_newer = (
+        select(newer_job.id)
+        .join(newer_run, newer_run.job_id == newer_job.id)
+        .where(
+            newer_run.agent_id == JobRun.agent_id, newer_job.job_type == Job.job_type,
+            or_(newer_job.created_at > Job.created_at,
+                (newer_job.created_at == Job.created_at) & (newer_job.id > Job.id)),
+        )
+        .exists()
+    )
+    recent_cutoff = now - timedelta(hours=24)
+    candidates = (
+        select(
+            Job.job_key, Job.job_type, Job.created_at, JobRun.agent_id,
+            JobRun.status, JobRun.started_at, JobRun.finished_at, JobRun.error,
+        )
+        .join(JobRun, JobRun.job_id == Job.id)
+        .where(
+            JobRun.agent_id.in_(hosts), Job.job_type.in_(MAINTENANCE_JOB_TYPES),
+            or_(JobRun.status.in_(("queued", "running")),
+                (JobRun.status == "failed") & (JobRun.finished_at >= recent_cutoff)),
+            ~has_newer,
+        )
+    )
+    queued_warn = max(0, settings.job_queued_warn_after_seconds)
+    items = []
+    for job in db.execute(candidates):
+        host = hosts[job.agent_id]
+        created_at = _utc(job.created_at)
+        obs = job_run_observability(job, now=now)
+        if job.status in ("queued", "running") and not host["is_online"]:
+            kind, since = "offline_job", _utc(job.started_at) or created_at
+        elif obs["is_stale"] or (
+            job.status == "queued" and queued_warn and now - created_at >= timedelta(seconds=queued_warn)
+        ):
+            kind, since = "stalled_job", _utc(job.started_at) or created_at
+        elif job.status == "failed" and not obs["is_cancelled"]:
+            kind, since = "failed_job", _utc(job.finished_at)
+        else:
+            continue
+        items.append({"kind": kind, "since": since, "host": host, "job_id": job.job_key, "job_type": job.job_type})
+    return items
+
+
+@router.get("/maintenance-backlog")
+def dashboard_maintenance_backlog(db: Session = Depends(get_db), user=Depends(require_ui_user)):
+    now = datetime.now(timezone.utc)
+    hosts = {}
+    items = []
+    for host in db.scalars(select(Host)):
+        if not is_host_visible_to_user(db, user, host):
+            continue
+        details = {
+            "agent_id": host.agent_id, "hostname": host.hostname, "fqdn": host.fqdn,
+            "ip_address": host.ip_address, "os_id": host.os_id, "os_version": host.os_version,
+            "agent_version": host.agent_version, "is_online": is_host_online(host, now), "labels": host.labels,
+            "reboot_state": reboot_state(host), "reboot_checked_at": _utc(host.reboot_checked_at),
+        }
+        hosts[host.agent_id] = details
+        if host.reboot_required:
+            items.append({"kind": "reboot_required", "since": _utc(host.reboot_required_since), "host": details})
+        checked_at = _utc(host.package_updates_checked_at)
+        if package_update_check_state(checked_at, now) != "fresh":
+            items.append({"kind": "update_check_due", "since": checked_at, "host": details})
+
+    items.extend(_maintenance_job_items(db, hosts, now))
+    items.sort(key=lambda item: (
+        MAINTENANCE_PRIORITY.index(item["kind"]),
+        item["since"] or datetime.min.replace(tzinfo=timezone.utc),
+        item["host"]["agent_id"], item.get("job_id", ""),
+    ))
+    return {
+        "items": items[:MAINTENANCE_BACKLOG_LIMIT],
+        "total": len(items),
+        "maintenance_window": {
+            "open": settings.maintenance_window_enabled and is_within_maintenance_window(now),
+            "next_start": next_maintenance_window_start(now),
+        },
+    }
 
 
 def _is_host_online(host: Host, *, now: datetime) -> bool:
@@ -177,21 +281,16 @@ def dashboard_urgent_updates(
         item = cve_map.setdefault(
             finding.host_id,
             {
-                "critical_cves": 0,
-                "high_cves": 0,
+                "critical_cves": set(),
+                "high_cves": set(),
                 "max_cve_severity": 0.0,
-                "cve_ids": set(),
                 "packages": set(),
                 "candidate_fix_packages": set(),
             },
         )
         sev = float(finding.severity or 0.0)
-        if sev >= 9.0:
-            item["critical_cves"] += 1
-        else:
-            item["high_cves"] += 1
+        item["critical_cves" if sev >= 9.0 else "high_cves"].add(finding.cve_id)
         item["max_cve_severity"] = max(float(item["max_cve_severity"]), sev)
-        item["cve_ids"].add(str(finding.cve_id))
         item["packages"].add(str(finding.package_name))
         if finding.candidate_fixes is True:
             item["candidate_fix_packages"].add(str(finding.package_name))
@@ -200,15 +299,14 @@ def dashboard_urgent_updates(
     for host in hosts:
         upd = update_map.get(host.id) or {"updates_total": 0, "security_total": 0, "checked_at": None}
         cve = cve_map.get(host.id) or {
-            "critical_cves": 0,
-            "high_cves": 0,
+            "critical_cves": set(),
+            "high_cves": set(),
             "max_cve_severity": 0.0,
-            "cve_ids": set(),
             "packages": set(),
             "candidate_fix_packages": set(),
         }
-        critical_cves = int(cve["critical_cves"])
-        high_cves = int(cve["high_cves"])
+        critical_cves = len(cve["critical_cves"])
+        high_cves = len(cve["high_cves"] - cve["critical_cves"])
         security_updates = int(upd["security_total"])
         updates_total = int(upd["updates_total"])
         if critical_cves <= 0 and high_cves <= 0 and security_updates <= 0:
@@ -238,7 +336,7 @@ def dashboard_urgent_updates(
                 "critical_cves": critical_cves,
                 "high_cves": high_cves,
                 "max_cve_severity": float(cve["max_cve_severity"]),
-                "cve_count": len(cve["cve_ids"]),
+                "cve_count": critical_cves + high_cves,
                 "vulnerable_packages": len(cve["packages"]),
                 "candidate_fix_packages": len(cve["candidate_fix_packages"]),
                 "security_updates": security_updates,
@@ -568,23 +666,24 @@ async def dashboard_attention(
         if is_host_visible_to_user(db, user, h)
     ][:limit]
 
-    # Per-host update counts
+    # Count the same pending package rows the dashboard links open.
     upd_rows = db.execute(
-        select(
-            HostPackageUpdate.host_id,
-            func.count().label("updates_total"),
-            func.sum(cast(HostPackageUpdate.is_security, Integer)).label("security_total"),
+        join_pending_package_updates(
+            select(
+                HostPackage.host_id,
+                func.count(),
+                func.sum(cast(HostPackageUpdate.is_security, Integer)),
+            ).select_from(HostPackage)
         )
-        .where(HostPackageUpdate.update_available == True)  # noqa: E712
-        .group_by(HostPackageUpdate.host_id)
+        .where(HostPackage.host_id.in_([h.id for h in hosts]))
+        .group_by(HostPackage.host_id)
     ).all()
-    upd_map = {str(r[0]): {"updates_total": int(r[1] or 0), "security_total": int(r[2] or 0)} for r in upd_rows}
+    upd_map = {host_id: (total, security) for host_id, total, security in upd_rows}
 
     items: list[dict] = []
     online_agent_ids: list[str] = []
 
     for h in hosts:
-        hid = str(h.id)
         last_seen_ts = h.last_seen.timestamp() if h.last_seen else None
         online = bool(last_seen_ts is not None and last_seen_ts >= online_cutoff)
 
@@ -594,11 +693,12 @@ async def dashboard_attention(
         if bool(getattr(h, "reboot_required", False)):
             issues.append({"kind": "reboot_required", "message": "reboot required"})
 
-        u = upd_map.get(hid) or {"updates_total": 0, "security_total": 0}
-        if u["security_total"] > 0:
-            issues.append({"kind": "security_updates", "message": f"{u['security_total']} security updates"})
-        elif u["updates_total"] > 0:
-            issues.append({"kind": "updates", "message": f"{u['updates_total']} updates"})
+        total, security = upd_map.get(h.id, (0, 0))
+        regular = total - security
+        if security:
+            issues.append({"kind": "security_updates", "message": f"{security} security {'update' if security == 1 else 'updates'}"})
+        if regular:
+            issues.append({"kind": "updates", "message": f"{regular} regular {'update' if regular == 1 else 'updates'}"})
 
         if online:
             online_agent_ids.append(h.agent_id)
@@ -948,6 +1048,28 @@ def dashboard_notifications(db: Session = Depends(get_db), user=Depends(require_
                 })
 
     candidates.sort(key=lambda x: (x.get("severity") != "high", x.get("ts") or ""), reverse=True)
+
+    if is_admin(user):
+        reboot_hosts = db.scalars(
+            select(Host).where(Host.reboot_required.is_(True)).order_by(Host.agent_id)
+        ).all()
+        if reboot_hosts:
+            count = len(reboot_hosts)
+            identity = "|".join(f"{host.agent_id}:{host.reboot_required_since}" for host in reboot_hosts)
+            alert_id = hashlib.sha256(identity.encode()).hexdigest()[:24]
+            names = ", ".join(host.hostname or host.agent_id for host in reboot_hosts[:10])
+            if count > 10:
+                names += f" and {count - 10} more"
+            latest = max((_utc(host.reboot_required_since) for host in reboot_hosts if host.reboot_required_since),
+                         default=now)
+            candidates.insert(0, {
+                "id": f"manual-reboot:{alert_id}",
+                "severity": "high",
+                "kind": "manual_reboot_required",
+                "title": f"{count} {'host requires' if count == 1 else 'hosts require'} a manual reboot",
+                "detail": names,
+                "ts": latest.isoformat(),
+            })
 
     suppressed = 0
     if dedupe_enabled and cooldown_s > 0 and candidates:

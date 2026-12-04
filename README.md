@@ -10,19 +10,13 @@ infrastructure. A Go `fleet-agent` service runs on each managed host.
 The web interface currently displays the name **Linux Guardian**; it is the UI
 of this project.
 
-**Status: 0.1.0 beta.** Start with a pilot fleet and validate the operations you
+**Version: 1.0.0.** Start with a pilot fleet and validate the operations you
 need on your distributions before broader deployment. See the
 [changelog](CHANGELOG.md) and [distribution support](#linux-distribution-support).
 
 [Get started](#quick-start) · [Explore features](#linux-fleet-management-features) ·
 [Installation guide](docs/installation.md) ·
 [Report an issue](https://github.com/impsik/linux-central-management/issues)
-
-![Linux server management dashboard showing host inventory, security updates and fleet health](docs/screenshots/linux-server-management-dashboard.png)
-
-*Operations dashboard: see host availability, pending security updates and job
-success in one view. Screenshot uses the Linux Guardian UI name; appearance may
-vary by version.*
 
 ## Why use Linux Central Management?
 
@@ -50,12 +44,24 @@ Review [the installer](install.sh), then run it on the machine that will host
 the web application:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh | sh
+git clone https://github.com/impsik/linux-central-management.git
+cd linux-central-management
+sh install.sh --check --local-checkout
+sh install.sh --local-checkout
+```
+
+On systems without Git, download the script and review it before running it.
+The installer can install Git on supported APT-based admin nodes.
+
+```bash
+curl --proto '=https' -fL -o install.sh https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh
+sh install.sh --check
+sh install.sh
 ```
 
 The installer checks prerequisites, asks for the hostname and setup choices,
-configures TLS, applies database migrations and starts the application. You can
-leave the first managed-host prompt blank and add hosts from the UI later.
+configures TLS, applies database migrations and starts the application. Add
+managed hosts from the web UI after signing in.
 For a preflight-only run, use the
 [installation checks](docs/installation.md#run-the-installer).
 
@@ -105,10 +111,11 @@ The admin node runs the Python/FastAPI application and database with Docker
 Compose. Managed hosts run the Go agent as a systemd service and do not need
 nginx. Browser traffic goes through the admin node.
 
-Agent enrollment can use a one-time command executed on the host or SSH from
-the admin node. The installer’s subsequent agent-update workflow uses existing
-SSH access, even for hosts originally enrolled with a join command. See
-[update requirements](docs/installation.md#update-an-existing-installation).
+For unattended VM provisioning, request per-VM [cloud-init user data](docs/installation.md#automated-vm-enrollment-with-cloud-init).
+Use `UPDATE_AGENTS=true ./install.sh` to queue [signed agent updates over HTTPS](docs/installation.md#agent-updates-over-https).
+Use the [HTTPS migration helper](docs/installation.md#migrate-an-existing-agent-to-https-updates)
+to enable this on older agents while retaining their identity and configuration.
+SSH remains available through `./add-host.sh` for attachment and `UPDATE_AGENTS=ssh` for legacy updates.
 
 ## Linux Distribution Support
 
@@ -138,8 +145,8 @@ installed tools.
 ## Deployment status and security
 
 The shared server and agent release version is recorded in [`VERSION`](VERSION).
-The project is in beta; supported package-manager paths are not a guarantee
-that every operation has been validated on every distribution version.
+Validate the management operations you plan to use on each distribution version.
+Optional [usage reporting](docs/telemetry.md) starts disabled.
 
 The documented short 100-host capacity test met its UI API latency target;
 the 250-host test did not pass all acceptance checks. Review the
@@ -150,6 +157,7 @@ Use a management network, keep TLS verification enabled and restrict optional
 agent terminal access to the admin node. Read the
 [security baseline](docs/security-baseline.md) before deployment. Privileged-user
 MFA and configured high-risk-action approvals are enabled by default.
+The agent requires TLS for Console listeners outside loopback.
 
 ## Documentation
 

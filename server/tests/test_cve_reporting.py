@@ -126,7 +126,7 @@ def test_hourly_cve_report_does_not_create_patch_cronjob(app, monkeypatch):
             )
             db.commit()
 
-            result = cve_reporting.run_hourly_report_once(db)
+            result = cve_reporting.run_hourly_report_once(db, recipient="qa@example.invalid")
             assert result["sent"] is True
             assert result["finding_count"] >= 1
 
@@ -138,7 +138,7 @@ def test_hourly_cve_report_does_not_create_patch_cronjob(app, monkeypatch):
             assert cronjob_ids_after == cronjob_ids_before
             assert "cronjob_id" not in result
 
-    assert sent["recipient"] == "imre@localhost"
+    assert sent["recipient"] == "qa@example.invalid"
     assert "Affected packages:" in sent["body"]
     assert "package=openssl" in sent["body"]
     assert "srv1" in sent["body"]
@@ -187,7 +187,7 @@ def test_hourly_cve_report_tolerates_smtp_unavailable(monkeypatch):
 
     monkeypatch.setattr(cve_reporting, "send_report_via_smtp", smtp_refused)
 
-    result = cve_reporting.run_hourly_report_once(object())
+    result = cve_reporting.run_hourly_report_once(object(), recipient="qa@example.invalid")
 
     assert result["sent"] is False
     assert result["finding_count"] == 1
@@ -247,7 +247,7 @@ def test_hourly_cve_report_skips_offline_hosts(app, monkeypatch):
             )
             db.commit()
 
-            result = cve_reporting.run_hourly_report_once(db)
+            result = cve_reporting.run_hourly_report_once(db, recipient="qa@example.invalid")
             if result["sent"]:
                 assert sent["body"] is not None
                 assert "srv2" not in sent["body"]

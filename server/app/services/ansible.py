@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,7 @@ _ansible_setting = getattr(settings, "ansible_dir", "ansible")
 ANSIBLE_DIR = (Path(_ansible_setting) if Path(_ansible_setting).is_absolute() else (BASE_DIR / _ansible_setting)).resolve()
 _ansible_log_setting = getattr(settings, "ansible_log_dir", "ansible/logs")
 ANSIBLE_LOG_DIR = (Path(_ansible_log_setting) if Path(_ansible_log_setting).is_absolute() else (BASE_DIR / _ansible_log_setting)).resolve()
+SECRET_VAR = re.compile(r"(?:^|_)(?:password|passwd|passphrase|pass|token|secret|private_key)(?:_|$)", re.IGNORECASE)
 
 
 def _parse_playbook_prompts(playbook_path: Path) -> list[dict[str, Any]]:
@@ -38,7 +41,7 @@ def _parse_playbook_prompts(playbook_path: Path) -> list[dict[str, Any]]:
                 if not name:
                     continue
                 prompt = str(item.get("prompt") or name).strip()
-                private = bool(item.get("private", False))
+                private = bool(item.get("private", True))
                 prompts.append({"name": name, "prompt": prompt, "private": private})
         return prompts
     except Exception:
@@ -98,7 +101,7 @@ def _parse_playbook_prompts(playbook_path: Path) -> list[dict[str, Any]]:
         if not name:
             continue
         prompt = str(item.get("prompt") or name).strip()
-        private = bool(item.get("private", False))
+        private = bool(item.get("private", True))
         cleaned.append({"name": name, "prompt": prompt, "private": private})
     return cleaned
 
@@ -134,20 +137,19 @@ def list_playbooks() -> list[dict[str, Any]]:
     return playbooks
 
 
+def _private_var_names(prompts: list[dict[str, Any]], extra_vars: dict[str, Any]) -> set[str]:
+    return {p["name"] for p in prompts if p["private"]} | {
+        name for name in extra_vars if SECRET_VAR.search(name)
+    }
+
+
 def redact_extra_vars(playbook: str, extra_vars: dict[str, Any] | None) -> dict[str, Any]:
     playbooks = {p["name"]: p for p in list_playbooks()}
     if playbook not in playbooks:
         return {}
-    private_names = {p.get("name") for p in playbooks[playbook].get("prompts", []) if p.get("private")}
     extra_vars = extra_vars or {}
-
-    redacted: dict[str, Any] = {}
-    for k, v in extra_vars.items():
-        if k in private_names:
-            redacted[k] = "REDACTED"
-        else:
-            redacted[k] = v
-    return redacted
+    private_names = _private_var_names(playbooks[playbook]["prompts"], extra_vars)
+    return {name: "REDACTED" if name in private_names else value for name, value in extra_vars.items()}
 
 
 def run_playbook(
@@ -171,10 +173,11 @@ def run_playbook(
     if not playbook_path.exists() or not playbook_path.is_file():
         raise HTTPException(404, "Playbook not found")
 
-    extra_vars = extra_vars or {}
+    extra_vars = dict(extra_vars or {})
 
-    prompt_names = {p.get("name") for p in playbooks[playbook].get("prompts", []) if p.get("name")}
-    private_names = {p.get("name") for p in playbooks[playbook].get("prompts", []) if p.get("private")}
+    prompts = playbooks[playbook]["prompts"]
+    prompt_names = {p["name"] for p in prompts}
+    private_names = _private_var_names(prompts, extra_vars)
 
     # Auto-fill common target variables based on the selected agents.
     # Legacy playbooks use vars_prompt name "server"; newer ones use "target_hosts".
@@ -189,14 +192,7 @@ def run_playbook(
     if ("target_hosts" in prompt_names) and (not str(extra_vars.get("target_hosts", "")).strip()):
         extra_vars["target_hosts"] = " ".join(inv_hosts)
 
-    # Use resolved connection targets (IP/FQDN) if provided; fall back to agent ids.
-    inv_hosts = inventory_hosts or agent_ids
     inventory = ",".join([h for h in inv_hosts if str(h).strip()]) + ","
-
-    def _sanitize_log_value(key: str, value: Any) -> Any:
-        if key in private_names:
-            return "REDACTED"
-        return value
 
     log_dir = ANSIBLE_LOG_DIR
     log_dir_ok = True
@@ -218,20 +214,25 @@ def run_playbook(
 
     # Best-effort default key selection inside container
     if not key_file:
-        for candidate in ("/root/.ssh/id_ed25519", "/root/.ssh/id_rsa"):
+        for candidate in (Path.home() / ".ssh" / "id_ed25519", Path.home() / ".ssh" / "id_rsa"):
             try:
-                if Path(candidate).exists():
-                    key_file = candidate
+                if candidate.is_file():
+                    key_file = str(candidate)
                     break
             except Exception:
                 pass
 
-    cmd = ["ansible-playbook", str(playbook_path), "-i", inventory, "-u", ssh_user, "-e", json.dumps(extra_vars)]
+    cmd = ["ansible-playbook", str(playbook_path), "-i", inventory, "-u", ssh_user]
     if key_file:
         cmd += ["--private-key", key_file]
 
     try:
-        result = subprocess.run(cmd, cwd=str(ANSIBLE_DIR), capture_output=True, text=True, timeout=600)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json") as vars_file:
+            json.dump(extra_vars, vars_file)
+            vars_file.flush()
+            result = subprocess.run(
+                [*cmd, "-e", f"@{vars_file.name}"], cwd=str(ANSIBLE_DIR), capture_output=True, text=True, timeout=600
+            )
         rc = result.returncode
         stdout = result.stdout
         stderr = result.stderr
@@ -248,7 +249,19 @@ def run_playbook(
         stdout = ""
         stderr = str(e)
 
-    safe_vars = {k: _sanitize_log_value(k, v) for k, v in extra_vars.items()}
+    safe_vars = {name: "REDACTED" if name in private_names else value for name, value in extra_vars.items()}
+    # no_log protects password tasks. Also redact known inputs if another task
+    # or an error echoes them before output reaches the API, database or file.
+    secrets = set()
+    for name in private_names:
+        value = extra_vars.get(name)
+        if isinstance(value, str) and value:
+            secrets.update((value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]))
+    if secrets:
+        pattern = re.compile("|".join(re.escape(value) for value in sorted(secrets, key=len, reverse=True)))
+        stdout = pattern.sub("REDACTED", stdout)
+        stderr = pattern.sub("REDACTED", stderr)
+
     log_lines = [
         f"Playbook: {playbook}",
         f"Inventory: {inventory}",
@@ -264,7 +277,9 @@ def run_playbook(
     log_written = False
     if log_path is not None:
         try:
-            log_path.write_text("\n".join(log_lines), encoding="utf-8", errors="ignore")
+            fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as log_file:
+                log_file.write("\n".join(log_lines))
             log_written = True
         except Exception:
             log_written = False

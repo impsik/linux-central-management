@@ -101,7 +101,7 @@
     }
   }
 
-  function connect(ctx, agentId) {
+  function connect(ctx, agentId, ssh) {
     const access = ctx.getTerminalAccess?.(agentId);
     if (access?.blocked) {
       ctx.showToast(access.reason, 'error');
@@ -114,10 +114,14 @@
     if (typeof run === 'function') {
       run({
         agentId,
+        ssh,
         term,
         getWs: ctx.getWs,
         setWs: ctx.setWs,
-        setCurrentAgentId: ctx.setCurrentAgentId
+        setCurrentAgentId: ctx.setCurrentAgentId,
+        isActive: () => ctx.getCurrentAgentId() === agentId &&
+          document.getElementById('terminal-tab')?.classList.contains('active') &&
+          !ctx.getTerminalAccess?.(agentId)?.blocked
       });
       return;
     }
@@ -135,6 +139,12 @@
   }
 
   function initTerminalPendingCmdButton(ctx) {
+    document.getElementById('terminal-use-ssh-key')?.addEventListener('click', () => {
+      const agentId = ctx.getCurrentAgentId();
+      if (agentId) window.fleetConsoleSettings.openLogin(ssh => {
+        if (ctx.getCurrentAgentId() === agentId) connect(ctx, agentId, ssh);
+      });
+    });
     const btn = document.getElementById('terminal-run-pending-cmd');
     if (btn) {
       btn.addEventListener('click', (e) => {

@@ -1,6 +1,7 @@
 """Exercise the real shell entry point with read-only probes and mutation stubs."""
 from pathlib import Path
 import subprocess
+import shutil
 
 import pytest
 
@@ -16,7 +17,7 @@ def installer(tmp_path):
 
 
 def run_installer(installer, tmp_path, *, family='apt', port='', dns='192.0.2.10',
-                  git_ok=True, nginx=False, check=True, advanced=False, missing='', systemd='running'):
+                  git_ok=True, nginx=False, check=True, advanced=False, missing='', systemd='running', attach=''):
     trace = tmp_path / 'calls'
     harness = r'''
 . "$1"
@@ -35,6 +36,8 @@ systemd_state="$9"
 trace="${10}"
 mode="${11}"
 advanced="${12}"
+ATTACH_HOSTS="${13}"
+unset UPDATE_AGENTS
 INSTALL_ADVANCED="$advanced"
 have() { [ "$1" != "$missing" ] || return 1; case "$1" in apt-get) [ "$family" = apt ] ;; *) return 0 ;; esac; }
 uname() { printf Linux; }
@@ -53,7 +56,7 @@ if [ "$mode" = check ]; then main --check; else main; fi
 '''
     result = subprocess.run(['sh', '-c', harness, 'sh', str(installer), str(tmp_path),
         'yes' if nginx else 'no', family, port, dns, str(git_ok).lower(), missing, systemd,
-        str(trace), 'check' if check else 'install', str(advanced).lower()],
+        str(trace), 'check' if check else 'install', str(advanced).lower(), attach],
         cwd=tmp_path, capture_output=True, text=True, timeout=10)
     return result, trace.read_text() if trace.exists() else ''
 
@@ -66,13 +69,82 @@ def test_check_only_does_not_mutate_or_ask_for_secrets(installer, tmp_path):
     assert not (tmp_path / 'app').exists()
 
 
+@pytest.mark.parametrize(("release", "uses_apt"), [
+    ('ID=ubuntu\nID_LIKE=debian\n', True),
+    ('ID=rhel\nID_LIKE=fedora\n', False),
+])
+def test_installer_chooses_native_family_with_both_tools(installer, tmp_path, release, uses_apt):
+    os_release = tmp_path / "os-release"
+    os_release.write_text(release)
+    installer.write_text(installer.read_text().replace("/etc/os-release", str(os_release)))
+    result = subprocess.run(
+        ["sh", "-c", '. "$1"; have() { return 0; }; uses_apt', "sh", str(installer)],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert (result.returncode == 0) is uses_apt, result.stderr
+
+
+def test_local_checkout_uses_invoked_script_directory_and_preserves_local_files(installer, tmp_path):
+    app = tmp_path / 'portal checkout'
+    for path in ('server/app/main.py', 'deploy/docker/docker-compose.yml'):
+        source = app / path
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.touch()
+    shutil.copyfile(ROOT / 'install.sh', app / 'install.sh')
+    subprocess.run(['git', 'init', '-q', str(app)], check=True)
+    subprocess.run(['git', '-C', str(app), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(app), '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                    'commit', '-qm', 'Initial checkout'], check=True)
+    modified = app / 'server/app/main.py'
+    modified.write_text('# local deployment source\n')
+    progress = tmp_path / 'portal checkout.install-progress'
+    saved = 'STAGE=server-start\nLOCAL_CHECKOUT=true\n'
+    progress.write_text(saved)
+    harness = r'''
+. "$1"
+FLEET_HOSTNAME=192.0.2.10
+FLEET_SERVER_IP=192.0.2.10
+INSTALL_NGINX=yes
+id() { printf 0; }
+systemd_running() { return 0; }
+ss() { :; }
+curl() { printf 401; }
+timeout() { shift; "$@"; }
+git() {
+  if [ "$1" = -C ]; then
+    case "$3" in
+      ls-remote) [ "$local_checkout" = true ] || return 0 ;;
+      fetch|checkout|pull) ;;
+      *) command git "$@"; return ;;
+    esac
+    printf 'Unexpected Git operation: %s\n' "$3" >&2
+    exit 97
+  fi
+  command git "$@"
+}
+main "$2" --check
+if [ "$local_checkout" = true ]; then ensure_repo; fi
+'''
+    for option in ('--local-checkout', '--resume', '--advanced'):
+        result = subprocess.run(['sh', '-c', harness, str(app / 'install.sh'), str(installer), option],
+                                cwd=tmp_path, capture_output=True, text=True, timeout=10)
+        if option == '--advanced':
+            assert result.returncode != 0
+            assert 'Tracked changes exist' in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+            assert f'Using the existing checkout at {app} without Git network access' in result.stdout
+        assert modified.read_text() == '# local deployment source\n'
+        assert progress.read_text() == saved
+
+
 @pytest.mark.parametrize(('kwargs', 'message'), [
     ({'port': '443', 'nginx': True}, 'Port 443'),
     ({'port': '80', 'nginx': True}, 'Port 80'),
     ({'port': '18000'}, 'Port 18000'),
     ({'dns': '192.0.2.99'}, 'not 192.0.2.10'),
     ({'git_ok': False}, 'Cannot reach repository'),
-    ({'family': 'rpm', 'missing': 'go'}, 'Missing go'),
+    ({'family': 'rpm', 'missing': 'go', 'attach': 'node.example.test'}, 'Missing go'),
     ({'family': 'rpm', 'missing': 'nginx', 'nginx': True}, 'nginx is missing'),
     ({'systemd': 'offline'}, 'running systemd'),
 ])
@@ -108,16 +180,42 @@ def test_rpm_prepared_node_can_pass(installer, tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize('tool', ['go', 'ansible', 'ansible-inventory'])
+def test_https_install_does_not_require_ssh_deployment_tools(installer, tmp_path, tool):
+    result, _ = run_installer(installer, tmp_path, family='rpm', missing=tool)
+    assert result.returncode == 0, result.stderr
+
+
 def test_standard_mode_does_not_prompt_for_rotation(installer, tmp_path):
     result = subprocess.run(['sh', '-c', '. "$1"; advanced=false; confirm() { echo unexpected; }; advanced_confirm rotate || :',
                               'sh', str(installer)], capture_output=True, text=True)
     assert result.stdout == ''
 
 
+def test_installer_preserves_release_signing_key(installer, tmp_path):
+    if not shutil.which('openssl'):
+        pytest.skip('openssl is unavailable')
+    command = r'''
+. "$1"
+sudo_cmd() { "$@"; }
+prepare_agent_signing_key "$2"
+'''
+    args = ['sh', '-ec', command, 'sh', str(installer), str(tmp_path)]
+    subprocess.run(args, check=True, capture_output=True, timeout=10)
+    key = tmp_path / 'update-signing.key'
+    public = tmp_path / 'update-signing.pub'
+    previous = key.read_bytes(), public.read_bytes()
+    assert key.stat().st_mode & 0o777 == 0o600
+    assert public.stat().st_mode & 0o777 == 0o644
+    public.unlink()
+    subprocess.run(args, check=True, capture_output=True, timeout=10)
+    assert (key.read_bytes(), public.read_bytes()) == previous
+
+
 @pytest.mark.parametrize('existing', [False, True, 'console-disabled'])
 @pytest.mark.parametrize('console_answer', ['yes', 'no'])
 @pytest.mark.parametrize('attach', [False, True])
-@pytest.mark.parametrize('agent_update_ok', [False, True])
+@pytest.mark.parametrize('agent_update_ok', [None, False, True])
 def test_standard_install_questions_and_secret_preservation(installer, tmp_path, existing, attach, agent_update_ok, console_answer):
     app = tmp_path / 'app'
     (app / 'deploy/docker').mkdir(parents=True)
@@ -142,6 +240,8 @@ INSTALL_DIR="$2"
 trace="$3"
 ATTACH_HOSTS="$4"
 agent_update_ok="$5"
+unset UPDATE_AGENTS
+[ "$agent_update_ok" = none ] || UPDATE_AGENTS=true
 console_answer="$6"
 ANSIBLE_USER=operator
 unset FLEET_HOSTNAME INSTALL_NGINX
@@ -164,21 +264,30 @@ docker_compose() { :; }
 installation_fingerprint() { printf test-fingerprint; }
 sync_postgres_password() { :; }
 wait_for_health() { return 0; }
-write_inventory() { :; }
-update_existing_agents() { [ "$agent_update_ok" = true ]; }
+write_inventory() { printf 'ssh-inventory\n' >> "$trace"; }
+update_existing_agents() { printf 'ssh-update\n' >> "$trace"; return 95; }
+queue_https_agent_updates() { printf 'https-update\n' >> "$trace"; [ "$agent_update_ok" = true ]; }
 main
 '''
     result = subprocess.run(['sh', '-c', harness, 'sh', str(installer), str(app), str(trace), 'first-node' if attach else '', str(agent_update_ok).lower(), console_answer],
                             cwd=tmp_path, capture_output=True, text=True, timeout=10)
-    assert result.returncode == (0 if agent_update_ok else 1), result.stderr
-    if not agent_update_ok:
+    assert result.returncode == (1 if agent_update_ok is False else 0), result.stderr
+    progress = Path(str(app) + '.install-progress').read_text()
+    if agent_update_ok is False:
         assert 'Status: Master ready; agent updates pending' in result.stdout
-        assert 'STAGE=agent-update-pending' in Path(str(app) + '.install-progress').read_text()
+        assert 'STAGE=agent-update-pending' in progress
+        assert 'UPDATE_AGENTS=https' in progress
+    else:
+        assert 'UPDATE_AGENTS=false' in progress
     prompts = trace.read_text()
     assert prompts.index('checked') < prompts.index('installed')
     assert 'Internal CA certificate path' not in prompts
     assert 'Fleet server IPv4 address' not in prompts
-    assert 'Managed hosts' not in prompts
+    assert 'First managed host' not in prompts
+    assert 'SSH username' not in prompts
+    assert ('ssh-inventory' in prompts) == attach
+    assert ('https-update' in prompts) == (agent_update_ok is not None)
+    assert 'ssh-update' not in prompts
     assert 'Rotate' not in prompts
     env = (app / 'deploy/docker/.env').read_text()
     if existing:
@@ -199,16 +308,16 @@ main
         assert f'TERM_TOKEN={expected_token}\n' in (app / '.env').read_text()
         assert ('Console: enabled on Master' if expected_token else 'Console: disabled') in result.stdout
     assert 'INSTALL_NGINX=true' in (app / '.env').read_text()
-    assert 'Connect your first Linux host' in result.stdout
+    assert 'open Connect a Linux host and create a join command' in result.stdout
     assert (app / 'attached').exists() == attach
     if attach:
         assert (app / 'attached').read_text() == 'first-node|operator\n'
-    if existing is False and not attach and agent_update_ok:
+    if existing is False and not attach and agent_update_ok is None:
         # Resume must preserve both opt-in and opt-out without asking again,
         # even if a later answer would have changed the original choice.
         resumed = subprocess.run(
             ['sh', '-c', harness.replace('\nmain\n', '\nmain --resume\n'), 'sh',
-             str(installer), str(app), str(trace), '', 'true',
+             str(installer), str(app), str(trace), '', 'none',
              'no' if console_answer == 'yes' else 'yes'],
             cwd=tmp_path, capture_output=True, text=True, timeout=10,
         )
@@ -352,27 +461,30 @@ start_server_stack
     assert 'STACK_FINGERPRINT=' not in saved
 
 
-def test_resume_restores_answers_without_prompts_or_check_writes(installer, tmp_path):
+@pytest.mark.parametrize('stage', ['node-attach', 'complete'])
+def test_resume_restores_pending_answers_without_prompts_or_check_writes(installer, tmp_path, stage):
     app = tmp_path / 'app'
     progress = tmp_path / 'app.install-progress'
-    original = ('STAGE=node-attach\nINSTALL_REF=cleanup\nFLEET_HOSTNAME=chosen.example.test\n'
+    original = (f'STAGE={stage}\nINSTALL_REF=cleanup\nFLEET_HOSTNAME=chosen.example.test\n'
                 'FLEET_SERVER_IP=192.0.2.20\nFLEET_CA_CERT=/custom/ca.crt\n'
-                'INSTALL_NGINX=false\nATTACH_HOSTS=node.example.test\nANSIBLE_USER=operator\n')
+                'INSTALL_NGINX=false\nATTACH_HOSTS=node.example.test\nANSIBLE_USER=operator\nUPDATE_AGENTS=true\n')
     progress.write_text(original)
     result = subprocess.run(['sh', '-c', r'''
 . "$1"
 INSTALL_DIR="$2"
+unset ATTACH_HOSTS ANSIBLE_USER UPDATE_AGENTS
 primary_ip() { printf 192.0.2.10; }
 prompt() { echo UNEXPECTED_PROMPT >&2; exit 91; }
 preflight() {
   printf 'REF:%s\n' "$INSTALL_REF"
-  printf 'RESTORED:%s|%s|%s|%s|%s|%s\n' "$application_host" "$fleet_server_ip" "$fleet_ca_cert" "$install_nginx" "$ATTACH_HOSTS" "$ANSIBLE_USER"
+  printf 'RESTORED:%s|%s|%s|%s|%s|%s|%s\n' "$application_host" "$fleet_server_ip" "$fleet_ca_cert" "$install_nginx" "$deploy_hosts" "$ANSIBLE_USER" "$update_agents"
 }
 main --resume --check
 ''', 'sh', str(installer), str(app)], cwd=tmp_path, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert 'UNEXPECTED_PROMPT' not in result.stderr
-    assert 'RESTORED:chosen.example.test|192.0.2.20|/custom/ca.crt|false|node.example.test|operator' in result.stdout
+    host, update = ('node.example.test', 'https') if stage == 'node-attach' else ('', 'false')
+    assert f'RESTORED:chosen.example.test|192.0.2.20|/custom/ca.crt|false|{host}|operator|{update}' in result.stdout
     assert 'REF:cleanup' in result.stdout
     assert progress.read_text() == original
     assert not app.exists()
@@ -479,17 +591,6 @@ printf 'DEFERRED:%s\n' "$node_attach_deferred"
         assert 'DEFERRED:false' in result.stdout
         if choice == '2':
             assert 'ATTACH_HOSTS=new-node' in (tmp_path / 'progress').read_text()
-
-
-def test_normal_mode_deploys_selected_host_without_advanced_prompt(installer, tmp_path):
-    result = subprocess.run(['sh', '-c', r'''
-. "$1"
-advanced=false
-confirm() { echo UNEXPECTED_PROMPT; return 1; }
-should_deploy_agents
-''', 'sh', str(installer)], capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0
-    assert 'UNEXPECTED_PROMPT' not in result.stdout
 
 
 def test_inventory_preserves_existing_hosts_and_is_repeatable(installer, tmp_path):

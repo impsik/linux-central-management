@@ -128,12 +128,22 @@ EOF
     info "Installing the fleet internal CA on managed hosts"
     run_ansible -m file -a 'path=/etc/fleet-agent state=directory mode=0755'
     run_ansible -m copy -a "src=$ca_cert dest=/etc/fleet-agent/master-ca.crt mode=0644"
+    update_key="$(dirname "$ca_cert")/enrollment/update-signing.pub"
+    if as_root test -f "$update_key"; then
+      as_root cat "$update_key" > "$tmp_dir/update-signing.pub"
+      run_ansible -m copy -a "src=$tmp_dir/update-signing.pub dest=/etc/fleet-agent/update-signing.pub mode=0644"
+    fi
     run_ansible -m shell -a 'set -eu; if command -v update-ca-trust >/dev/null 2>&1; then install -m 0644 /etc/fleet-agent/master-ca.crt /etc/pki/ca-trust/source/anchors/fleet-internal-ca.crt; update-ca-trust extract; elif command -v update-ca-certificates >/dev/null 2>&1; then install -m 0644 /etc/fleet-agent/master-ca.crt /usr/local/share/ca-certificates/fleet-internal-ca.crt; update-ca-certificates; else echo "Install ca-certificates on the node first" >&2; exit 1; fi'
   fi
 
   if [ -n "$server_ip" ] && [ "$server_host" != "$server_ip" ]; then
     info "Ensuring $server_host resolves to $server_ip on managed hosts"
-    run_ansible -m blockinfile -a "path=/etc/hosts marker='# {mark} FLEET SERVER' block='$server_ip $server_host'"
+    cat "$ROOT_DIR/server/app/templates/master-hosts.py" > "$tmp_dir/master-hosts.py"
+    cat >> "$tmp_dir/master-hosts.py" <<'EOF'
+import sys
+ensure_master_hosts(sys.argv[1], sys.argv[2])
+EOF
+    run_ansible -m script -a "$tmp_dir/master-hosts.py $server_host $server_ip executable=python3"
   fi
 
   info "Checking node-to-Master connectivity and certificate trust"
@@ -293,8 +303,8 @@ main() {
   require_file "$DOCKER_ENV_FILE" "Run install.sh first."
   have ssh || err "OpenSSH client is required"
   have python3 || err "python3 is required"
-  have ansible || err "ansible is required. Install it or rerun install.sh on the admin node."
-  have go || err "go is required to build the fleet-agent. Install it or rerun install.sh on the admin node."
+  have ansible || err "Install Ansible on the admin node, or run ATTACH_HOSTS=<host> ./install.sh."
+  have go || err "Install Go on the admin node, or run ATTACH_HOSTS=<host> ./install.sh."
 
   server_url="$(get_env_value "$ROOT_ENV_FILE" "SERVER_URL")"
   [ -n "$server_url" ] || server_url="$(prompt "Server URL agents should use" "")"

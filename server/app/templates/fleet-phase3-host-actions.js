@@ -43,42 +43,59 @@
     if (!list) return;
     const row = document.createElement('div');
     row.setAttribute('data-host-meta-env-row', '1');
-    row.style.display = 'grid';
-    row.style.gridTemplateColumns = 'minmax(120px,1fr) minmax(180px,2fr) auto';
-    row.style.gap = '0.35rem';
     row.innerHTML = `
-      <input data-host-meta-env-key="1" class="host-search" type="text" placeholder="ENV_KEY" value="${w.escapeHtml(String(key || ''))}" />
-      <input data-host-meta-env-val="1" class="host-search" type="text" placeholder="value" value="${w.escapeHtml(String(val || ''))}" />
-      <button class="btn" data-host-meta-env-del="1" type="button">×</button>
+      <input data-host-meta-env-key="1" class="host-search" type="text" aria-label="Variable name" maxlength="128" placeholder="NAME" value="${w.escapeHtml(String(key || ''))}" />
+      <input data-host-meta-env-val="1" class="host-search" type="text" aria-label="Variable value" maxlength="2048" placeholder="Value" value="${w.escapeHtml(String(val || ''))}" />
+      <button class="btn" data-host-meta-env-del="1" type="button" aria-label="Remove variable">×</button>
     `;
     row.querySelector('[data-host-meta-env-del="1"]')?.addEventListener('click', (e) => {
       e.preventDefault();
       row.remove();
     });
     list.appendChild(row);
+    return row;
   }
 
-  function populateHostMetadataEditor(host) {
-    const nameEl = document.getElementById('host-meta-name');
-    const roleEl = document.getElementById('host-meta-role');
-    const teamEl = document.getElementById('host-meta-team');
-    const ownerEl = document.getElementById('host-meta-owner');
-    const list = document.getElementById('host-meta-env-list');
-    const statusEl = document.getElementById('host-meta-status');
-    if (!nameEl || !roleEl || !ownerEl || !list) return;
+  function renderHostAssignments(host) {
+    const target = document.getElementById('server-info-labels');
+    if (!target) return;
 
-    const labels = (host && typeof host.labels === 'object' && host.labels) ? host.labels : {};
-    const envVars = (labels && typeof labels.env_vars === 'object' && labels.env_vars) ? labels.env_vars : {};
+    const labels = host?.labels || {};
+    const values = [
+      ['Team', labels.team || 'Unassigned'],
+      ['Owner', labels.owner || 'Unassigned'],
+      ['Server role', labels.role || 'Unspecified'],
+    ];
+    const environment = labels.env || labels.env_vars?.env;
+    if (environment) values.push(['Environment', environment]);
+    target.innerHTML = values.map(([label, value]) =>
+      `<div><dt>${label}</dt><dd>${w.escapeHtml(String(value))}</dd></div>`
+    ).join('');
+  }
 
-    nameEl.value = String(host?.hostname || host?.agent_id || '');
-    roleEl.value = String(labels.role || '');
-    if (teamEl) teamEl.value = String(labels.team || '');
-    ownerEl.value = String(labels.owner || '');
-    list.innerHTML = '';
-    const pairs = Object.entries(envVars);
-    if (!pairs.length) appendEnvRow('', '');
-    else pairs.forEach(([k, v]) => appendEnvRow(k, v));
-    if (statusEl) statusEl.textContent = '';
+  function renderHostOverview(host) {
+    const status = document.getElementById('host-overview-status');
+    status.textContent = host.is_online ? 'Online' : 'Offline';
+    status.dataset.online = String(Boolean(host.is_online));
+    document.getElementById('host-overview-ip').textContent = host.ip_address || host.fqdn || 'No IP reported';
+    document.getElementById('host-overview-os').textContent = [host.os_id, host.os_version].filter(Boolean).join(' ') || 'Unknown';
+    document.getElementById('host-overview-version').textContent = host.agent_version || 'Unknown';
+    document.getElementById('host-overview-agent-id').textContent = host.agent_id;
+    renderHostAssignments(host);
+    renderHostReboot(host);
+  }
+
+  function renderHostReboot(host) {
+    const state = document.getElementById('host-overview-reboot');
+    const checked = document.getElementById('host-overview-reboot-checked');
+    if (!host || !state || !checked) return;
+    const labels = { required: 'Required', not_required: 'Not required', unknown: 'Unknown' };
+    state.dataset.state = labels[host.reboot_state] ? host.reboot_state : 'unknown';
+    state.textContent = labels[state.dataset.state];
+    state.classList.toggle('status-warn', state.dataset.state === 'required');
+    checked.dateTime = host.reboot_checked_at || '';
+    checked.textContent = host.reboot_checked_at
+      ? '· Checked ' + new Date(host.reboot_checked_at).toLocaleString() : '· Check time unavailable';
   }
 
   function populateDiskCleanupPanel(host) {
@@ -253,49 +270,132 @@
     return String(perms.role || '').toLowerCase() === 'admin' || !!perms.can_manage_users;
   }
 
-  function updateHostMetadataPermissions(api) {
-    const canManage = canManageHostAssignments(api);
-    ['host-meta-name', 'host-meta-team', 'host-meta-owner'].forEach((id) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.disabled = !canManage;
-      el.title = canManage ? '' : 'Admin privileges required';
-    });
-  }
-
   function initHostMetadataEditor(ctx) {
-    const api = ctx || {};
-    const addBtn = document.getElementById('host-meta-env-add');
-    const saveBtn = document.getElementById('host-meta-save');
-    const statusEl = document.getElementById('host-meta-status');
+    const dialog = document.getElementById('host-meta-dialog');
+    if (!dialog) return;
+    const form = document.getElementById('host-meta-form');
+    const name = document.getElementById('host-meta-name');
+    const role = document.getElementById('host-meta-role');
+    const team = document.getElementById('host-meta-team');
+    const owner = document.getElementById('host-meta-owner');
+    const search = document.getElementById('host-meta-owner-search');
+    const ownerStatus = document.getElementById('host-meta-owner-status');
+    const status = document.getElementById('host-meta-status');
+    const save = document.getElementById('host-meta-save');
+    const cancel = document.getElementById('host-meta-cancel');
+    const body = dialog.querySelector('.host-meta-body');
+    let currentHost;
+    let original;
+    let activeUsers = [];
 
-    addBtn?.addEventListener('click', (e) => {
-      e.preventDefault();
-      appendEnvRow('', '');
+    function updateOwnerChoices(selected) {
+      const query = search.value.trim().toLowerCase();
+      const matching = activeUsers.filter(username => username.toLowerCase().includes(query));
+      const choices = matching.map(username => new Option(username, username));
+      if (selected && !matching.includes(selected)) {
+        const caption = activeUsers.includes(selected) ? selected : `${selected} (current assignment)`;
+        choices.unshift(new Option(caption, selected));
+      }
+      owner.replaceChildren(new Option('Unassigned', ''), ...choices);
+      owner.value = selected;
+      return matching.length;
+    }
+
+    search.addEventListener('input', () => {
+      const matches = updateOwnerChoices(owner.value);
+      ownerStatus.textContent = search.value.trim() && !matches ? 'No matching active users.' : '';
+    });
+    search.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        owner.focus();
+      }
     });
 
-    updateHostMetadataPermissions(api);
+    document.getElementById('host-meta-edit').addEventListener('click', async () => {
+      const selected = ctx.getCurrentHost();
+      if (!selected || dialog.open) return;
+      const host = { ...selected };
+      currentHost = host;
+      const labels = host.labels || {};
+      original = normalizeHostMetadataPayload({ ...labels, hostname: host.hostname, env: labels.env_vars });
+      name.value = host.hostname || host.agent_id;
+      role.value = labels.role || '';
+      team.value = labels.team || '';
+      search.value = '';
+      search.disabled = true;
+      activeUsers = [];
+      updateOwnerChoices(original.owner);
+      const canManage = canManageHostAssignments(ctx);
+      for (const control of [name, team, owner]) control.disabled = !canManage;
+      ownerStatus.textContent = canManage ? 'Loading active users…' : 'An administrator can change the display name, team and owner.';
+      const envList = document.getElementById('host-meta-env-list');
+      envList.replaceChildren();
+      Object.entries(labels.env_vars || {}).forEach(([key, value]) => appendEnvRow(key, value));
+      document.getElementById('host-meta-advanced').open = false;
+      document.getElementById('host-meta-context').textContent = host.hostname || host.agent_id;
+      status.textContent = '';
+      dialog.showModal();
+      (canManage ? name : role).focus();
+      if (!canManage) return;
 
-    saveBtn?.addEventListener('click', async (e) => {
-      e.preventDefault();
-      const agentId = (typeof api.getCurrentAgentId === 'function') ? api.getCurrentAgentId() : null;
-      if (!agentId) return;
+      try {
+        const response = await fetch('/auth/admin/users');
+        if (!response.ok) throw new Error('Unable to load active users.');
+        const data = await response.json();
+        if (!dialog.open || currentHost !== host) return;
+        activeUsers = data.items.filter(user => user.active && user.username).map(user => user.username)
+          .sort((a, b) => a.localeCompare(b));
+        search.disabled = false;
+        updateOwnerChoices(owner.value);
+        ownerStatus.textContent = '';
+      } catch (_) {
+        if (dialog.open && currentHost === host) ownerStatus.textContent = 'Unable to load active users.';
+      }
+    });
+
+    const addVariable = document.getElementById('host-meta-env-add');
+    addVariable.addEventListener('click', () => {
+      appendEnvRow('', '')?.querySelector('[data-host-meta-env-key]')?.focus();
+    });
+    cancel.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('cancel', (event) => {
+      if (save.disabled) event.preventDefault();
+    });
+    dialog.addEventListener('close', () => {
+      if (!dialog.open) currentHost = null;
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!currentHost || save.disabled) return;
+      const agentId = currentHost.agent_id;
       const payload = normalizeHostMetadataPayload({
-        hostname: document.getElementById('host-meta-name')?.value || '',
-        role: document.getElementById('host-meta-role')?.value || '',
-        team: document.getElementById('host-meta-team')?.value || '',
-        owner: document.getElementById('host-meta-owner')?.value || '',
+        hostname: name.value,
+        role: role.value,
+        team: team.value,
+        owner: owner.value,
         env: collectEnvEntriesFromDom(),
       });
-      if (!canManageHostAssignments(api)) {
+      if (!canManageHostAssignments(ctx)) {
         delete payload.hostname;
         delete payload.team;
         delete payload.owner;
       }
+      for (const field of ['hostname', 'role', 'team', 'owner']) {
+        if (payload[field] === original[field]) delete payload[field];
+      }
+      if (JSON.stringify(payload.env) === JSON.stringify(original.env)) delete payload.env;
+      if (!Object.keys(payload).length) {
+        dialog.close();
+        return;
+      }
 
       try {
-        saveBtn.disabled = true;
-        if (statusEl) statusEl.textContent = 'Saving…';
+        save.disabled = true;
+        cancel.disabled = true;
+        body.inert = true;
+        status.textContent = 'Saving…';
         const r = await fetch(`/hosts/${encodeURIComponent(agentId)}/metadata`, {
           method: 'PATCH',
           credentials: 'include',
@@ -309,16 +409,23 @@
         let d = null; try { d = raw ? JSON.parse(raw) : null; } catch {}
         if (!r.ok) throw new Error((d && (d.detail || d.error)) || raw || `Save failed (${r.status})`);
 
-        if (typeof api.onMetadataSaved === 'function') api.onMetadataSaved(d?.host || null);
-        if (statusEl) statusEl.textContent = 'Saved.';
-        if (typeof w.showToast === 'function') w.showToast('Host metadata updated', 'success');
+        ctx.onMetadataSaved(d?.host || null);
+        dialog.close();
+        w.showToast('Host metadata updated', 'success');
       } catch (err) {
-        const msg = err?.message || String(err);
-        if (statusEl) statusEl.textContent = msg;
-        if (typeof w.showToast === 'function') w.showToast(msg, 'error');
+        status.textContent = err?.message || String(err);
       } finally {
-        saveBtn.disabled = false;
+        save.disabled = false;
+        cancel.disabled = false;
+        body.inert = false;
       }
+    });
+
+    document.getElementById('host-overview-copy-id').addEventListener('click', async () => {
+      const id = document.getElementById('host-overview-agent-id').textContent;
+      const copied = await ctx.copyTextWithFallback(id);
+      if (copied) w.showToast('Agent ID copied', 'success');
+      else w.showToast('Could not copy agent ID', 'error');
     });
   }
 
@@ -346,7 +453,9 @@
     initHostActionControls: initHostActionControls,
     normalizeHostMetadataPayload: normalizeHostMetadataPayload,
     initHostMetadataEditor: initHostMetadataEditor,
-    populateHostMetadataEditor: populateHostMetadataEditor,
+    renderHostAssignments: renderHostAssignments,
+    renderHostOverview: renderHostOverview,
+    renderHostReboot: renderHostReboot,
     populateDiskCleanupPanel: populateDiskCleanupPanel,
     terminalAccessPolicy: terminalAccessPolicy,
     terminalAccessState: terminalAccessState,

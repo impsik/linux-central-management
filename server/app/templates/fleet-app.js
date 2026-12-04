@@ -3,6 +3,7 @@
     let termFitAddon = null;
     let ws = null;
     let currentAgentId = null;
+    let currentHostOverview = null;
     let pendingInteractivePackageCmd = null;
     var currentUsername = null;
     var adminUsername = null;
@@ -21,8 +22,10 @@
         setTermFitAddon: (next) => { termFitAddon = next; return termFitAddon; },
         getWs: () => ws,
         setWs: (next) => { ws = next; return ws; },
+        getCurrentAgentId: () => currentAgentId,
         setCurrentAgentId: (next) => { currentAgentId = next; return currentAgentId; },
-        getPendingInteractivePackageCmd: () => pendingInteractivePackageCmd,
+        getPendingInteractivePackageCmd: () =>
+          pendingInteractivePackageCmd?.agentId === currentAgentId ? pendingInteractivePackageCmd.command : null,
         setPendingInteractivePackageCmd: (next) => { pendingInteractivePackageCmd = next; return pendingInteractivePackageCmd; },
         getTerminalInputHandlerAttached: () => terminalInputHandlerAttached,
         setTerminalInputHandlerAttached: (next) => { terminalInputHandlerAttached = !!next; return terminalInputHandlerAttached; },
@@ -153,6 +156,8 @@
     }
     // Initialized in initHostFilters(); refreshed when host filters change.
     let updateUpgradeControlsFn = () => { };
+    let renderHostFilterChips = () => {};
+    let vulnFilterLabel = '';
     let lastPkgVerification = null; // { packageName, vulnVersion, resultsByAgentId: { [aid]: { ok, found, version, status } } }
     let lastCveCheck = null; // { cve, resultsByAgentId: { [aid]: { affected, packages?: string[] } } }
     let lastCveAffectedAgentIds = []; // string[] for last CVE run (online hosts only)
@@ -163,8 +168,10 @@
     // Packages workflow state
     let packagesSearchQuery = '';
     let packagesSearchTimer = null;
-    let packagesUpdatesOnly = false;
+    let packagesUpdateFilter = '';
     let packagesCvesOnly = false;
+    let packageManager = null;
+    let packagesCveSeverity = '';
     let packagesSortBy = 'name';
     let pkgInteractiveTerminal = false;
     let selectedPackages = new Set();
@@ -173,6 +180,7 @@
 
     function getHostListCtx() {
       return {
+        getInventoryHosts: () => window.phase3Overview?.getInventoryHosts?.(),
         getAllHosts: () => allHosts,
         setAllHosts: (v) => { allHosts = syncHostFilterSelectionState('allHosts', v); return allHosts; },
         getHostSearchQuery: () => hostSearchQuery,
@@ -185,6 +193,8 @@
         getVulnFilteredAgentIds: () => vulnFilteredAgentIds,
         setLastRenderedAgentIds: (v) => { lastRenderedAgentIds = syncHostFilterSelectionState('lastRenderedAgentIds', v); return lastRenderedAgentIds; },
         getCurrentAgentId: () => currentAgentId,
+        clearCurrentHostSelection,
+        refreshHostReboot: (host) => window.phase3HostActions?.renderHostReboot(host),
         updateUpgradeControls: () => updateUpgradeControlsFn(),
       };
     }
@@ -203,13 +213,16 @@
         listMod.applyHostFilters(getHostListCtx());
       }
       const overviewMod = window.phase3Overview;
-      if (overviewMod && typeof overviewMod.applyHostsTableFilters === 'function') {
-        overviewMod.applyHostsTableFilters(getOverviewCtx());
-      }
+      overviewMod?.setHostsTablePage(1);
+      overviewMod?.applyHostsTableFilters(getOverviewCtx());
+      renderHostFilterChips();
     }
 
     function clearCurrentHostSelection() {
       currentAgentId = null;
+      currentHostOverview = null;
+      pendingInteractivePackageCmd = null;
+      updateTerminalPendingCmdButton();
       metricsLifecycleState.set('currentMetricsAgentId', null);
 
       // Stop any existing metrics updates
@@ -242,19 +255,27 @@
       if (timelineCount) timelineCount.textContent = '';
     }
 
-    function selectHost(agentId, hostname) {
+    function selectHost(agentId, hostname, tableHost) {
       const prevActiveTabId = document.querySelector('.tab-content-custom.active')?.id || 'server-info-tab';
+      if (currentAgentId !== agentId) pendingInteractivePackageCmd = null;
 
       currentAgentId = agentId;
+      updateTerminalPendingCmdButton();
 
       // Reset per-host package filters so they don't leak across hosts
-      packagesUpdatesOnly = false;
+      packagesUpdateFilter = '';
+      packageManager = null;
       packagesCvesOnly = false;
+      packagesCveSeverity = '';
       packagesSortBy = 'name';
-      const updatesOnlyEl = document.getElementById('packages-updates-only');
-      if (updatesOnlyEl) updatesOnlyEl.checked = false;
+      const updateFilterEl = document.getElementById('packages-update-filter');
+      if (updateFilterEl) updateFilterEl.value = '';
       const cvesOnlyEl = document.getElementById('packages-cves-only');
       if (cvesOnlyEl) cvesOnlyEl.checked = false;
+      const severityEl = document.getElementById('packages-cve-severity');
+      if (severityEl) severityEl.value = '';
+      const severityFilter = document.getElementById('packages-cve-severity-filter');
+      if (severityFilter) severityFilter.hidden = true;
       const sortEl = document.getElementById('packages-sort');
       if (sortEl) sortEl.value = 'name';
 
@@ -263,8 +284,7 @@
       const selPkgsEl = document.getElementById('select-visible-packages');
       if (selPkgsEl) selPkgsEl.checked = false;
       currentPackageName = null;
-      const infoEl = document.getElementById('package-info');
-      if (infoEl) infoEl.innerHTML = '';
+      window.phase3Packages?.hidePackageInfo?.();
 
       const hostActions = document.getElementById('host-actions');
       if (hostActions) hostActions.style.display = 'flex';
@@ -278,54 +298,26 @@
       // Update header content for the host overview panel
       document.getElementById('server-info-placeholder').style.display = 'none';
       document.getElementById('server-info-header').style.display = 'block';
-      document.getElementById('server-info-hostname').textContent = hostname;
 
-      const hostObj = (allHosts || []).find(h => h.agent_id === agentId);
+      const hostObj = (allHosts || []).find(h => h.agent_id === agentId) || tableHost ||
+        (currentHostOverview?.agent_id === agentId ? currentHostOverview : { agent_id: agentId, hostname });
+      currentHostOverview = hostObj;
       void loadHostDrift(agentId);
       void loadHostTimeline(agentId);
       const hostDisplayName = (hostObj?.hostname || hostname || agentId || '—');
       const hostIp = (hostObj?.ip_address || hostObj?.fqdn || 'n/a');
+      document.getElementById('server-info-hostname').textContent = hostDisplayName;
       document.querySelectorAll('.host-context-name').forEach((el) => { el.textContent = hostDisplayName; });
       document.querySelectorAll('.host-context-ip').forEach((el) => { el.textContent = hostIp; });
 
-      const detailsEl = document.getElementById('server-info-details');
-      if (detailsEl) {
-        const agentText = hostObj?.agent_id ? escapeHtml(hostObj.agent_id) : 'n/a';
-        const osParts = [];
-        if (hostObj?.os_id) osParts.push(String(hostObj.os_id));
-        if (hostObj?.os_version) osParts.push(String(hostObj.os_version));
-        const osText = osParts.length ? escapeHtml(osParts.join(' ')) : 'n/a';
-        detailsEl.innerHTML = `
-          <span class="detail-pill">Agent ID: <code>${agentText}</code></span>
-          <span class="detail-pill">Agent: <code>${escapeHtml(hostObj?.agent_version || 'unknown')}</code></span>
-          <span class="detail-pill">Health: <code>${hostObj?.is_online ? 'online' : 'offline'}</code></span>
-          <span class="detail-pill">OS: <code>${osText}</code></span>
-        `;
-      }
-
-      const labelsEl = document.getElementById('server-info-labels');
-      if (labelsEl) {
-        const labels = (hostObj && hostObj.labels && typeof hostObj.labels === 'object') ? hostObj.labels : {};
-        const envVars = (labels.env_vars && typeof labels.env_vars === 'object') ? labels.env_vars : {};
-        const env = labels.env ? String(labels.env) : (envVars.env ? String(envVars.env) : '');
-        const role = labels.role ? String(labels.role) : '';
-        const team = labels.team ? String(labels.team) : '';
-        const parts = [];
-        if (env) parts.push(`<span class="label-badge">env: <code>${escapeHtml(env)}</code></span>`);
-        if (role) parts.push(`<span class="label-badge">role: <code>${escapeHtml(role)}</code></span>`);
-        if (team) parts.push(`<span class="label-badge">team: <code>${escapeHtml(team)}</code></span>`);
-        labelsEl.innerHTML = parts.length ? parts.join('') : `<span class="label-badge">env: <code>n/a</code></span><span class="label-badge">role: <code>n/a</code></span>`;
-      }
+      window.phase3HostActions?.renderHostOverview(hostObj);
       try {
         const hostActionsMod = window.phase3HostActions;
-        if (hostActionsMod && typeof hostActionsMod.populateHostMetadataEditor === 'function') {
-          hostActionsMod.populateHostMetadataEditor(hostObj || { agent_id: agentId, hostname });
-        }
         if (hostActionsMod && typeof hostActionsMod.populateDiskCleanupPanel === 'function') {
-          hostActionsMod.populateDiskCleanupPanel(hostObj || { agent_id: agentId, hostname });
+          hostActionsMod.populateDiskCleanupPanel(hostObj);
         }
         if (hostActionsMod && typeof hostActionsMod.updateTerminalAccessIndicator === 'function') {
-          hostActionsMod.updateTerminalAccessIndicator(hostObj || { agent_id: agentId, hostname }, currentPermissions);
+          hostActionsMod.updateTerminalAccessIndicator(hostObj, currentPermissions);
         }
       } catch (_) { }
 
@@ -337,6 +329,7 @@
 
       document.querySelectorAll('.tab-content-custom, .tab-content').forEach(c => c.classList.remove('active'));
       document.getElementById(keepTabId)?.classList.add('active');
+      if (keepTabId === 'server-info-tab') window.scrollTo(0, 0);
 
       // Keep the host-action button highlight consistent
       if (keepTabId === 'terminal-tab') setHostActionActive('terminal');
@@ -360,8 +353,7 @@
       } else if (keepTabId === 'firewall-tab') {
         loadFirewall(currentAgentId);
       } else if (keepTabId === 'packages-tab') {
-        loadPackages(currentAgentId);
-        refreshPackagesNow(currentAgentId);
+        loadPackages(currentAgentId, { refreshIfMissing: true });
       } else {
         // Host overview: start metrics polling
         metricsLifecycleState.set('currentMetricsAgentId', agentId);
@@ -487,7 +479,7 @@
           detail: 'Collects inventory/update status. Does not install packages.',
         };
       }
-      if (jt === 'pkg-upgrade' || jt === 'dist-upgrade' || jt === 'security-campaign') {
+      if (jt === 'pkg-upgrade' || jt === 'cve-upgrade' || jt === 'dist-upgrade' || jt === 'security-campaign') {
         return {
           kind: 'warn',
           label: 'Installs/changes packages',
@@ -817,16 +809,30 @@
       loadFirewall(currentAgentId);
     }
 
-    function showPackages() {
+    function showPackages({ updateFilter, cveSeverity } = {}) {
       if (!currentAgentId) return;
+      if (updateFilter !== undefined || cveSeverity !== undefined) {
+        packagesUpdateFilter = updateFilter || '';
+        document.getElementById('packages-update-filter').value = packagesUpdateFilter;
+        if (cveSeverity !== undefined) {
+          packagesCvesOnly = true;
+          packagesCveSeverity = cveSeverity;
+          document.getElementById('packages-cves-only').checked = true;
+          document.getElementById('packages-cve-severity').value = cveSeverity;
+          document.getElementById('packages-cve-severity-filter').hidden = false;
+        }
+        clearTimeout(packagesSearchTimer);
+        packagesSearchTimer = null;
+        packagesSearchQuery = '';
+        document.getElementById('packages-search').value = '';
+        document.getElementById('packages-search-clear').style.display = 'none';
+      }
       setHostActionActive('packages');
       // Stop metrics updates when leaving server info view
       stopMetricsPolling(metricsLifecycleState);
       document.querySelectorAll('.tab-content-custom, .tab-content').forEach(c => c.classList.remove('active'));
       document.getElementById('packages-tab').classList.add('active');
-      // Load what's in DB immediately, then trigger an on-demand inventory refresh and reload.
-      loadPackages(currentAgentId);
-      refreshPackagesNow(currentAgentId);
+      loadPackages(currentAgentId, { refreshIfMissing: true });
     }
 
     function showServerInfo() {
@@ -977,6 +983,7 @@
           labelRoleFilter,
           labelOwnerFilter,
           vulnFilteredAgentIds,
+          vulnFilterLabel,
           selectedAgentIds,
           lastRenderedAgentIds,
           lastPkgVerification,
@@ -993,6 +1000,7 @@
           if (Object.prototype.hasOwnProperty.call(patch, 'labelRoleFilter')) labelRoleFilter = syncHostFilterSelectionState('labelRoleFilter', patch.labelRoleFilter || '');
           if (Object.prototype.hasOwnProperty.call(patch, 'labelOwnerFilter')) labelOwnerFilter = syncHostFilterSelectionState('labelOwnerFilter', patch.labelOwnerFilter || '');
           if (Object.prototype.hasOwnProperty.call(patch, 'vulnFilteredAgentIds')) vulnFilteredAgentIds = syncHostFilterSelectionState('vulnFilteredAgentIds', patch.vulnFilteredAgentIds);
+          if (Object.prototype.hasOwnProperty.call(patch, 'vulnFilterLabel')) vulnFilterLabel = patch.vulnFilterLabel;
           if (Object.prototype.hasOwnProperty.call(patch, 'selectedAgentIds')) selectedAgentIds = syncHostFilterSelectionState('selectedAgentIds', (patch.selectedAgentIds instanceof Set) ? patch.selectedAgentIds : new Set());
           if (Object.prototype.hasOwnProperty.call(patch, 'lastRenderedAgentIds')) lastRenderedAgentIds = syncHostFilterSelectionState('lastRenderedAgentIds', Array.isArray(patch.lastRenderedAgentIds) ? patch.lastRenderedAgentIds : []);
           if (Object.prototype.hasOwnProperty.call(patch, 'lastPkgVerification')) lastPkgVerification = patch.lastPkgVerification;
@@ -1003,6 +1011,9 @@
         },
         syncSelectionState: syncHostFilterSelectionState,
         applyHostFilters,
+        reloadHosts: loadHostsTable,
+        getLiveTargets: () => window.phase3Overview.getLiveTargets(getOverviewCtx()),
+        reviewHostTargets,
         pollJob: window.pollJob,
         escapeHtml,
         matchesGlob,
@@ -1012,6 +1023,8 @@
       updateUpgradeControlsFn = (out && typeof out.updateUpgradeControls === 'function')
         ? out.updateUpgradeControls
         : (() => {});
+      renderHostFilterChips = out?.renderFilterChips || (() => {});
+      renderHostFilterChips();
     }
 
     function getHostWorkflowsCtx() {
@@ -1079,12 +1092,15 @@
 
     function getPackagesCtx() {
       return {
+        canManagePackages: () => !!currentPermissions.can_manage_packages,
         getState: () => ({
           currentAgentId,
           packagesSearchQuery,
           packagesSearchTimer,
-          packagesUpdatesOnly,
+          packagesUpdateFilter,
+          packageManager,
           packagesCvesOnly,
+          packagesCveSeverity,
           packagesSortBy,
           pkgInteractiveTerminal,
           selectedPackages,
@@ -1094,30 +1110,23 @@
           if (!patch || typeof patch !== 'object') return;
           if (Object.prototype.hasOwnProperty.call(patch, 'packagesSearchQuery')) packagesSearchQuery = patch.packagesSearchQuery || '';
           if (Object.prototype.hasOwnProperty.call(patch, 'packagesSearchTimer')) packagesSearchTimer = patch.packagesSearchTimer || null;
-          if (Object.prototype.hasOwnProperty.call(patch, 'packagesUpdatesOnly')) packagesUpdatesOnly = !!patch.packagesUpdatesOnly;
+          if (Object.prototype.hasOwnProperty.call(patch, 'packagesUpdateFilter')) packagesUpdateFilter = patch.packagesUpdateFilter || '';
+          if (Object.prototype.hasOwnProperty.call(patch, 'packageManager')) packageManager = patch.packageManager;
           if (Object.prototype.hasOwnProperty.call(patch, 'packagesCvesOnly')) packagesCvesOnly = !!patch.packagesCvesOnly;
+          if (Object.prototype.hasOwnProperty.call(patch, 'packagesCveSeverity')) packagesCveSeverity = patch.packagesCveSeverity || '';
           if (Object.prototype.hasOwnProperty.call(patch, 'packagesSortBy')) packagesSortBy = String(patch.packagesSortBy || 'name');
           if (Object.prototype.hasOwnProperty.call(patch, 'pkgInteractiveTerminal')) pkgInteractiveTerminal = !!patch.pkgInteractiveTerminal;
           if (Object.prototype.hasOwnProperty.call(patch, 'selectedPackages')) selectedPackages = (patch.selectedPackages instanceof Set) ? patch.selectedPackages : new Set();
           if (Object.prototype.hasOwnProperty.call(patch, 'currentPackageName')) currentPackageName = patch.currentPackageName || null;
         },
-        runInteractivePackageCommand: (action, packages) => {
-          if (!currentAgentId || !Array.isArray(packages) || !packages.length) return false;
-          const esc = (s) => `'${String(s).replace(/'/g, `'"'"'`)}'`;
-          const pkgArgs = packages.map(esc).join(' ');
-          let cmd = '';
-          if (action === 'upgrade') cmd = `sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade ${pkgArgs}`;
-          else if (action === 'reinstall') cmd = `sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall ${pkgArgs}`;
-          else if (action === 'remove') cmd = `sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y ${pkgArgs}`;
-          if (!cmd) return false;
-
-          // Security: never collect terminal credentials in browser prompts.
-          // Queue command, switch to terminal, and let user run it after login.
-          pendingInteractivePackageCmd = cmd;
+        openPackageTerminal: (command) => {
+          if (!currentAgentId) throw new Error('Select a host first.');
+          const access = getTerminalCtx().getTerminalAccess(currentAgentId);
+          if (access?.blocked) throw new Error(access.reason);
+          pendingInteractivePackageCmd = { agentId: currentAgentId, command };
           updateTerminalPendingCmdButton();
           showTerminal();
           showToast('Terminal opened. Log in and click "Run pending package command".', 'info', 5000);
-          return true;
         },
       };
     }
@@ -1129,29 +1138,27 @@
       }
     }
 
-    async function loadPackages(agentId) {
+    async function loadPackages(agentId, options) {
       const mod = window.phase3Packages;
       if (mod && typeof mod.loadPackages === 'function') {
-        return mod.loadPackages(getPackagesCtx(), agentId);
-      }
-    }
-
-    async function refreshPackagesNow(agentId) {
-      const mod = window.phase3Packages;
-      if (mod && typeof mod.refreshPackagesNow === 'function') {
-        return mod.refreshPackagesNow(getPackagesCtx(), agentId);
+        return mod.loadPackages(getPackagesCtx(), agentId, options);
       }
     }
 
     function getOverviewCtx() {
       return {
+        getCurrentPermissions: () => currentPermissions,
+        getSelectedAgentIds: () => selectedAgentIds,
+        getSelectedInventoryIds: getSelectedHostAgentIds,
+        reviewHostTargets,
+        updateAnsibleSelection: () => window.phase3Ansible?.syncRunButton(getAnsibleCtx()),
+        updateUpgradeControls: () => updateUpgradeControlsFn(),
+        renderHostFilterChips: () => renderHostFilterChips(),
         formatShortTime,
         selectHost,
         openDiskModal,
         showServerInfo,
         showPackages,
-        loadPackages,
-        setPackagesUpdatesOnly: (v) => { packagesUpdatesOnly = !!v; },
         loadPendingUpdatesReport: (showToastOnManual = false, backgroundRefresh = false) => loadPendingUpdatesReport(showToastOnManual, backgroundRefresh),
         clearCurrentHostSelection,
         stopMetricsPolling: () => stopMetricsPolling(metricsLifecycleState),
@@ -1164,6 +1171,7 @@
         loadFleetOverview: (forceLive = false, backgroundRefresh = false) => loadFleetOverview(forceLive, backgroundRefresh),
         loadFailedRuns,
         loadQueueHealth,
+        openJobDetailModal,
         resetQueueHealthPagination,
         moveQueueHealthPage,
         cancelVisibleOldQueuedJobs,
@@ -1223,6 +1231,8 @@
         showToast,
         getCookie,
         copyTextWithFallback,
+        getCurrentPermissions: () => currentPermissions || {},
+        loadFleetOverview,
       };
     }
 
@@ -1303,6 +1313,7 @@
     async function loadHostsTable() {
       const mod = window.phase3Overview;
       if (mod && typeof mod.loadHostsTable === 'function') {
+        updateHostsSortIndicators(document.getElementById('hosts-sort')?.value, document.getElementById('hosts-order')?.value);
         return mod.loadHostsTable(getOverviewCtx());
       }
     }
@@ -1342,12 +1353,15 @@
     }
 
     function getSelectedHostAgentIds() {
-      const ids = [];
-      document.querySelectorAll('.hosts-row-select:checked').forEach(cb => {
-        const aid = cb.getAttribute('data-agent-id') || '';
-        if (aid) ids.push(aid);
-      });
-      return ids;
+      return window.phase3Overview?.getSelectedInventoryIds(getOverviewCtx()) || [];
+    }
+
+    function reviewHostTargets(ids, action) {
+      if (!ids.length) {
+        showToast('Select at least one host first.', 'error');
+        return Promise.resolve(false);
+      }
+      return window.phase3Overview.reviewHostTargets(ids, action);
     }
 
     function initHostsTableControls() {
@@ -1373,79 +1387,60 @@
         if (mod && typeof mod.moveHostsTablePage === 'function') mod.moveHostsTablePage(getOverviewCtx(), 1);
       });
 
-      document.getElementById('hosts-select-all')?.addEventListener('change', (e) => {
-        const checked = !!e.target.checked;
-        const selected = selectedAgentIds instanceof Set ? selectedAgentIds : new Set();
-        document.querySelectorAll('.hosts-row-select').forEach(cb => {
-          cb.checked = checked;
-          const aid = String(cb.getAttribute('data-agent-id') || '').trim();
-          if (!aid) return;
-          if (checked) selected.add(aid);
-          else selected.delete(aid);
-        });
-        selectedAgentIds = selected;
-        updateUpgradeControlsFn();
-      });
-
-      async function bulkPost(url, payload, okMsg) {
-        const statusEl = document.getElementById('hosts-bulk-status');
-        if (statusEl) statusEl.textContent = 'Working…';
-        try {
-          const r = await fetch(url, {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          if (!r.ok) throw new Error(`${url} failed (${r.status})`);
-          const d = await r.json();
-          showToast(okMsg, 'success');
-          if (statusEl) statusEl.textContent = '';
-          return d;
-        } catch (e) {
-          showToast(e.message, 'error');
-          if (statusEl) statusEl.textContent = '';
-        }
+      function changeSelection(scope, checked = true) {
+        window.phase3Overview.changeInventorySelection(getOverviewCtx(), scope, checked);
       }
 
-      document.getElementById('hosts-bulk-inventory')?.addEventListener('click', async (e) => {
-        e.preventDefault();
-        const ids = getSelectedHostAgentIds();
-        if (!ids.length) return showToast('Select hosts first', 'error');
-        await bulkPost('/jobs/inventory-now', { agent_ids: ids }, `Triggered inventory for ${ids.length} hosts`);
-      });
+      document.getElementById('hosts-select-all')?.addEventListener('change', (e) => changeSelection('page', e.target.checked));
+      document.getElementById('hosts-select-page')?.addEventListener('click', () => changeSelection('page'));
+      document.getElementById('hosts-select-matching')?.addEventListener('click', () => changeSelection('matching'));
+      document.getElementById('hosts-clear-selection')?.addEventListener('click', () => changeSelection('clear'));
 
-      document.getElementById('hosts-bulk-security')?.addEventListener('click', async (e) => {
-        e.preventDefault();
-        const ids = getSelectedHostAgentIds();
-        if (!ids.length) return showToast('Select hosts first', 'error');
-        const now = new Date();
-        const end = new Date(now.getTime() + 60 * 60 * 1000);
-        const payload = {
-          agent_ids: ids,
-          window_start: now.toISOString(),
-          window_end: end.toISOString(),
-          concurrency: 5,
-          reboot_if_needed: true,
-          include_kernel: false,
-        };
-        await bulkPost('/patching/campaigns/security-updates', payload, `Security campaign scheduled for ${ids.length} hosts`);
+      const controls = document.getElementById('hosts-sticky-controls');
+      const header = document.querySelector('.header');
+      const stickySizes = new ResizeObserver(() => {
+        const headerHeight = Math.ceil(header.getBoundingClientRect().height);
+        const styles = document.documentElement.style;
+        styles.setProperty('--hosts-header-offset', headerHeight + 'px');
+        styles.setProperty('--hosts-scroll-offset', (headerHeight + controls.offsetHeight) + 'px');
       });
+      stickySizes.observe(header);
+      stickySizes.observe(controls);
 
-      document.getElementById('hosts-bulk-dist')?.addEventListener('click', async (e) => {
-        e.preventDefault();
-        const ids = getSelectedHostAgentIds();
-        if (!ids.length) return showToast('Select hosts first', 'error');
-        const check = await confirmBlastRadius(ids, 'dist-upgrade preflight');
-        if (!check.ok) return;
-        await bulkPost('/jobs/dist-upgrade', { agent_ids: ids }, `dist-upgrade queued for ${ids.length} hosts`);
+      const tablist = document.getElementById('hosts-workflow-tabs');
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      function activateWorkflowTab(tab, moveFocus = false) {
+        for (const button of tabs) {
+          const active = button === tab;
+          button.setAttribute('aria-selected', String(active));
+          button.tabIndex = active ? 0 : -1;
+          document.getElementById(button.getAttribute('aria-controls')).hidden = !active;
+        }
+        if (moveFocus) tab.focus();
+      }
+      tablist.addEventListener('click', (event) => {
+        const tab = event.target.closest('[role="tab"]');
+        if (tab) activateWorkflowTab(tab);
+      });
+      tablist.addEventListener('keydown', (event) => {
+        const current = tabs.indexOf(event.target);
+        if (current < 0) return;
+        const index = {
+          ArrowLeft: (current + tabs.length - 1) % tabs.length,
+          ArrowRight: (current + 1) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1,
+        }[event.key];
+        if (!Number.isInteger(index)) return;
+        event.preventDefault();
+        activateWorkflowTab(tabs[index], true);
       });
 
       // Remove selected hosts
       document.getElementById('hosts-remove-selected')?.addEventListener('click', async (e) => {
         e.preventDefault();
         const ids = getSelectedHostAgentIds();
-        if (!ids.length) return showToast('Select hosts first', 'error');
+        if (!await reviewHostTargets(ids, 'Remove selected hosts')) return;
 
         const previewResp = await fetch('/hosts/remove', {
           method: 'POST',
@@ -1570,8 +1565,7 @@
         const curOrd = orderSel.value;
         if (cur === key) orderSel.value = (curOrd === 'asc') ? 'desc' : 'asc';
         else { sortSel.value = key; orderSel.value = 'asc'; }
-        updateHostsSortIndicators(sortSel.value, orderSel.value);
-        loadHostsTable();
+        sortSel.dispatchEvent(new Event('change'));
       }
       const hostsSortSel = document.getElementById('hosts-sort');
       const hostsOrderSel = document.getElementById('hosts-order');
@@ -1623,8 +1617,9 @@
         wireBusyClick,
         withBusyButton,
         confirmBlastRadius,
-        getAllHosts: () => allHosts,
-        getLastRenderedAgentIds: () => lastRenderedAgentIds,
+        getAllHosts: () => window.phase3Overview?.getInventoryHosts() || allHosts,
+        getSelectedInventoryIds: getSelectedHostAgentIds,
+        reviewHostTargets,
         getCronSelectedAgentIds,
         setCronSelectedAgentIds,
       };
@@ -2164,8 +2159,10 @@
       const mod = window.phase3HostActions;
       if (mod && typeof mod.initHostMetadataEditor === 'function') {
         return mod.initHostMetadataEditor({
-          getCurrentAgentId: () => currentAgentId,
+          getCurrentHost: () => (allHosts || []).find(host => host.agent_id === currentAgentId) ||
+            (currentHostOverview?.agent_id === currentAgentId ? currentHostOverview : null),
           getCurrentPermissions: () => currentPermissions,
+          copyTextWithFallback,
           onMetadataSaved: (updatedHost) => {
             if (!updatedHost || !updatedHost.agent_id) return;
             const idx = (allHosts || []).findIndex(h => h.agent_id === updatedHost.agent_id);
@@ -2175,22 +2172,14 @@
             }
 
             if (String(currentAgentId || '') === String(updatedHost.agent_id || '')) {
-              const labelsEl = document.getElementById('server-info-labels');
-              if (labelsEl) {
-                const labels = (updatedHost.labels && typeof updatedHost.labels === 'object') ? updatedHost.labels : {};
-                const envVars = (labels.env_vars && typeof labels.env_vars === 'object') ? labels.env_vars : {};
-                const env = labels.env ? String(labels.env) : (envVars.env ? String(envVars.env) : '');
-                const role = labels.role ? String(labels.role) : '';
-                const team = labels.team ? String(labels.team) : '';
-                const parts = [];
-                if (env) parts.push(`<span class="label-badge">env: <code>${escapeHtml(env)}</code></span>`);
-                if (role) parts.push(`<span class="label-badge">role: <code>${escapeHtml(role)}</code></span>`);
-                if (team) parts.push(`<span class="label-badge">team: <code>${escapeHtml(team)}</code></span>`);
-                labelsEl.innerHTML = parts.length ? parts.join('') : `<span class="label-badge">env: <code>n/a</code></span><span class="label-badge">role: <code>n/a</code></span>`;
-              }
+              currentHostOverview = { ...currentHostOverview, ...updatedHost };
+              mod.renderHostAssignments(updatedHost);
 
               const headerNameEl = document.getElementById('server-info-hostname');
-              if (headerNameEl && updatedHost.hostname) headerNameEl.textContent = String(updatedHost.hostname);
+              if (headerNameEl && updatedHost.hostname) {
+                headerNameEl.textContent = updatedHost.hostname;
+                document.querySelectorAll('.host-context-name').forEach(el => { el.textContent = updatedHost.hostname; });
+              }
               const hostActionsMod = window.phase3HostActions;
               if (hostActionsMod && typeof hostActionsMod.updateTerminalAccessIndicator === 'function') {
                 hostActionsMod.updateTerminalAccessIndicator(updatedHost, currentPermissions);
@@ -2235,7 +2224,6 @@
         setSshSelectedAgentIds,
         getSshSelectedKeyId,
         loadSshKeyRequests,
-        getAllHosts: () => allHosts,
       };
     }
 
@@ -2248,11 +2236,11 @@
 
     function getAnsibleCtx() {
       return {
+        getCurrentPermissions: () => currentPermissions,
         getAnsiblePlaybooks: () => ansiblePlaybooks,
         setAnsiblePlaybooks: (v) => { ansiblePlaybooks = Array.isArray(v) ? v : []; return ansiblePlaybooks; },
-        getSelectedAgentIds: () => selectedAgentIds,
-        getLastRenderedAgentIds: () => lastRenderedAgentIds,
-        getCurrentAgentId: () => currentAgentId,
+        getSelectedInventoryIds: getSelectedHostAgentIds,
+        reviewHostTargets,
       };
     }
 
@@ -2264,7 +2252,7 @@
     }
 
     function getReportsCtx() {
-      return { showToast };
+      return { getCookie, showToast };
     }
 
     function initReportsControls() {
@@ -2353,7 +2341,13 @@
       safeInit('initApprovalDetailModalControls', initApprovalDetailModalControls);
       safeInit('initFailedRunDetailModalControls', initFailedRunDetailModalControls);
       safeInit('initJobDetailModalControls', initJobDetailModalControls);
+      const linkedJob = new URLSearchParams(window.location.search).get('job') || sessionStorage.getItem('fleet-oidc-job');
+      sessionStorage.removeItem('fleet-oidc-job');
+      if (linkedJob) void openJobDetailModal(linkedJob);
       safeInit('initApprovalsFilterControls', initApprovalsFilterControls);
+      document.querySelectorAll('#fleet-actions button[id^="nav-"], #theme-toggle, #settings-btn').forEach(button => {
+        button.disabled = false;
+      });
     }
 
     bootUi().catch((e) => console.error('[bootUi failed]', e));
@@ -2384,24 +2378,6 @@
       }
     });
     safeInit('initAnsibleSection', initAnsibleSection);
-    safeInit('bindAnsibleOpenFallback', () => {
-      const btn = document.getElementById('ansible-open');
-      const sel = document.getElementById('ansible-playbook');
-      const status = document.getElementById('ansible-status');
-      if (!btn || btn.dataset.boundAnsibleOpenFallback === '1') return;
-      btn.addEventListener('click', (e) => {
-        const mod = window.phase3Ansible;
-        if (!mod || typeof mod.openAnsibleModal !== 'function') return;
-        e.preventDefault();
-        const pb = sel ? (sel.value || '') : '';
-        if (!pb) {
-          if (status) status.textContent = 'Select playbook first.';
-          return;
-        }
-        mod.openAnsibleModal(getAnsibleCtx(), pb);
-      });
-      btn.dataset.boundAnsibleOpenFallback = '1';
-    });
     safeInit('initTimelineFilters', initTimelineFilters);
 
     safeInit('initCommonModalDismissHandlers', () => {

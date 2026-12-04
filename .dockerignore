@@ -9,3 +9,16 @@
 **/*.install-progress
 **/*.install-logs
 agent/fleet-agent
+server/app/templates/fleet-console-bcrypt.js
+**/.env.*
+**/.ssh
+**/.netrc
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+**/.pytest_cache
+**/test-results
+**/ansible_logs

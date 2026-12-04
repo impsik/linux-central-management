@@ -166,7 +166,7 @@ def test_dashboard_urgent_updates_ranks_critical_cves_first(monkeypatch):
             db.add(
                 HostPackage(
                     host_id=critical.id,
-                    name="openssl",
+                    name="qa-openssl",
                     arch="amd64",
                     version="1.0.0",
                     manager="apt",
@@ -176,7 +176,7 @@ def test_dashboard_urgent_updates_ranks_critical_cves_first(monkeypatch):
             db.add(
                 HostPackageUpdate(
                     host_id=critical.id,
-                    name="openssl",
+                    name="qa-openssl",
                     installed_version="1.0.0",
                     candidate_version="1.0.2",
                     is_security=True,
@@ -188,13 +188,21 @@ def test_dashboard_urgent_updates_ranks_critical_cves_first(monkeypatch):
             db.add(
                 CVEPackage(
                     cve_id="CVE-2026-1111",
-                    package_name="openssl",
+                    package_name="qa-openssl",
                     release="noble",
                     fixed_version="1.0.2",
                     status="released",
                     severity="9.8",
                 )
             )
+            db.add(HostPackage(
+                host_id=critical.id, name="qa-openssl-tools", arch="amd64", version="1.0.0",
+                manager="dpkg", collected_at=datetime.now(timezone.utc),
+            ))
+            db.add(CVEPackage(
+                cve_id="CVE-2026-1111", package_name="qa-openssl-tools", release="noble",
+                fixed_version="1.0.2", status="released", severity="9.8",
+            ))
 
             for idx in range(12):
                 name = f"pkg{idx}"
@@ -220,6 +228,18 @@ def test_dashboard_urgent_updates_ranks_critical_cves_first(monkeypatch):
         assert critical_idx < backlog_idx
         critical_item = data["items"][critical_idx]
         backlog_item = data["items"][backlog_idx]
-        assert critical_item["critical_cves"] >= 1
+        assert critical_item["critical_cves"] == 1
+        assert critical_item["vulnerable_packages"] == 2
         assert critical_item["security_updates"] == 1
         assert backlog_item["security_updates"] == 12
+
+        route = "/hosts/critical-1/packages"
+        urgent = client.get(route, params={"cve_severity": "urgent"}).json()
+        assert urgent["total"] == 2
+        assert {item["name"]: item["cves"] for item in urgent["packages"]} == {
+            "qa-openssl": ["CVE-2026-1111"],
+            "qa-openssl-tools": ["CVE-2026-1111"],
+        }
+        assert urgent["packages"][1]["update_available"] is False
+        pending = client.get(route, params={"cve_severity": "urgent", "upgradable_only": True}).json()
+        assert [item["name"] for item in pending["packages"]] == ["qa-openssl"]

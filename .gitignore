@@ -32,6 +32,7 @@ loadtest-*.csv
 
 # Node/frontend
 node_modules/
+/server/app/templates/fleet-console-bcrypt.js
 
 # OS/editor
 .DS_Store
@@ -47,3 +48,21 @@ ansible/inventory.yml
 
 # Local fleet update diagnostics
 /agent-update-results.json
+
+# Credentials, databases and generated test data
+.ssh/
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+*.sqlite
+*.sqlite3
+*.db
+/agent-token
+.pytest_cache/
+.coverage
+htmlcov/
+playwright-report/
+test-results/

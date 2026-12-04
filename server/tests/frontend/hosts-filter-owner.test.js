@@ -18,9 +18,7 @@ describe('hosts owner filter UI', () => {
   });
 
   it('populates and applies owner filter values in host list filtering', () => {
-    expect(hostList).toContain("const ownerSel = document.getElementById('label-owner');");
-    expect(hostList).toContain('const ownerVals = new Set();');
-    expect(hostList).toContain('ctx.setLabelOwnerFilter(ownerSel.value || \'\');');
+    expect(hostList).toContain("rebuildFilterOptions('label-owner', 'Any owner', labels('owner'))");
     expect(hostList).toContain('const labelOwnerFilter = ctx.getLabelOwnerFilter();');
     expect(hostList).toContain("if (labelOwnerFilter) filtered = filtered.filter(h => (w.hostLabel(h, 'owner') || '') === labelOwnerFilter);");
   });

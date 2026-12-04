@@ -8,7 +8,7 @@ import tarfile
 import tempfile
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from sqlalchemy.orm import Session
 
@@ -32,6 +32,23 @@ def detect_sqlite_file(path: Path) -> Path | None:
     return None
 
 
+def _copy_archive_database(archive: tarfile.TarFile, destination: Path) -> bool:
+    candidates = {}
+    for member in archive:
+        name = PurePosixPath(member.name)
+        if name.is_absolute() or ".." in name.parts or not (member.isfile() or member.isdir()):
+            raise tarfile.FilterError("Backup archives must contain only regular files and directories")
+        if member.isfile():
+            candidates.setdefault(name.suffix, member)
+    for suffix in (".sqlite", ".db", ".sqlite3"):
+        member = candidates.get(suffix)
+        if member is not None:
+            with archive.extractfile(member) as source, destination.open("wb") as target:
+                shutil.copyfileobj(source, target)
+            return True
+    return False
+
+
 def rehearse_restore(path: Path, expected_schema_version: int | None) -> tuple[bool, bool, int | None, str]:
     """Restore rehearsal + version compatibility check.
 
@@ -40,22 +57,18 @@ def rehearse_restore(path: Path, expected_schema_version: int | None) -> tuple[b
     sqlite_candidate = detect_sqlite_file(path)
 
     with tempfile.TemporaryDirectory(prefix="lcm-backup-verify-") as tmp:
-        tmpdir = Path(tmp)
-
+        rehearse_copy = Path(tmp) / "rehearsal.sqlite"
         if tarfile.is_tarfile(path):
-            with tarfile.open(path, "r:*") as tf:
-                tf.extractall(tmpdir)
-            for ext in ("*.sqlite", "*.db", "*.sqlite3"):
-                found = list(tmpdir.rglob(ext))
-                if found:
-                    sqlite_candidate = found[0]
-                    break
+            try:
+                with tarfile.open(path, "r:*") as archive:
+                    _copy_archive_database(archive, rehearse_copy)
+            except (tarfile.TarError, OSError):
+                return False, False, None, "Backup archive is invalid or contains unsupported entries"
+        elif sqlite_candidate is not None and sqlite_candidate.exists():
+            shutil.copy2(sqlite_candidate, rehearse_copy)
 
-        if sqlite_candidate is None or not sqlite_candidate.exists():
-            return True, True, None, "No sqlite payload found; extraction rehearsal succeeded"
-
-        rehearse_copy = tmpdir / "rehearsal.sqlite"
-        shutil.copy2(sqlite_candidate, rehearse_copy)
+        if not rehearse_copy.exists():
+            return True, True, None, "No sqlite payload found; archive inspection succeeded"
 
         conn = sqlite3.connect(str(rehearse_copy))
         try:

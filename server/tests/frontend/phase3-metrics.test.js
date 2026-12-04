@@ -104,7 +104,7 @@ describe('phase3 metrics rendering', () => {
           disk_usage: { used_gb: '3.0', total_gb: '19.0' },
           memory: { used_gb: '0.55', total_gb: '15.62' },
           cpu: { cores: '2', load_1min: '0.12' },
-          ip_addresses: ['192.168.100.241'],
+          ip_addresses: ['10.42.0.241'],
           top_processes: [],
         }),
       }),

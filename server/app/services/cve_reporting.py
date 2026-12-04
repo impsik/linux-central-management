@@ -14,6 +14,9 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import SessionLocal
+from .distro_release import release_key_for_host
+from .package_manager import package_manager_for_os
+from .rpm_version import is_vulnerable as rpm_version_is_vulnerable
 from ..models import CVEDefinition, CVEPackage, Host, HostPackage, HostPackageUpdate
 from .background import run_blocking
 
@@ -61,16 +64,7 @@ def _online_cutoff() -> datetime:
 
 
 def _host_release_codename(host: Host) -> str | None:
-    os_version = str(getattr(host, "os_version", "") or "").strip().lower()
-    if not os_version:
-        return None
-    if "jammy" in os_version or "22.04" in os_version:
-        return "jammy"
-    if "noble" in os_version or "24.04" in os_version:
-        return "noble"
-    if "focal" in os_version or "20.04" in os_version:
-        return "focal"
-    return None
+    return release_key_for_host(host.os_id, host.os_version)
 
 
 def _parse_severity(value) -> float | None:
@@ -196,14 +190,12 @@ def _load_cve_severity_map(db: Session, cve_ids: list[str]) -> dict[str, float]:
     return result
 
 
-def collect_high_severity_findings(db: Session, *, min_severity: float = 7.0) -> list[SeverityFinding]:
+def collect_high_severity_findings(
+    db: Session, *, min_severity: float = 7.0, hosts: list[Host] | None = None,
+) -> list[SeverityFinding]:
     findings: list[SeverityFinding] = []
-    cutoff = _online_cutoff()
-    hosts = (
-        db.execute(select(Host).where(Host.last_seen.is_not(None), Host.last_seen >= cutoff))
-        .scalars()
-        .all()
-    )
+    if hosts is None:
+        hosts = list(db.scalars(select(Host).where(Host.last_seen >= _online_cutoff())))
     if not hosts:
         return findings
 
@@ -275,12 +267,14 @@ def collect_high_severity_findings(db: Session, *, min_severity: float = 7.0) ->
     upd_map = {(row.host_id, row.name): row.candidate_version for row in update_rows}
     # Repeated versions across hosts/CVEs need one comparison per request. Keep
     # the cache bounded and local so inventories and CVE changes are never stale.
-    version_lt = lru_cache(maxsize=8192)(_version_lt)
+    deb_version_lt = lru_cache(maxsize=8192)(_version_lt)
+    rpm_version_lt = lru_cache(maxsize=8192)(rpm_version_is_vulnerable)
 
     for host in hosts:
         release = host_release_map.get(host.id)
         if not release:
             continue
+        version_lt = rpm_version_lt if package_manager_for_os(host.os_id) == "rpm" else deb_version_lt
         host_pkg_names = sorted(names_by_host.get(host.id, ()))
         for pkg_name in host_pkg_names:
             installed_version = pkg_map[(host.id, pkg_name)]
@@ -375,7 +369,7 @@ def send_report_via_smtp(*, recipient: str, subject: str, body: str) -> None:
         smtp.send_message(msg)
 
 
-def run_hourly_report_once(db: Session, *, min_severity: float = 7.0, recipient: str = "imre@localhost") -> dict[str, object]:
+def run_hourly_report_once(db: Session, *, min_severity: float = 7.0, recipient: str) -> dict[str, object]:
     findings = collect_high_severity_findings(db, min_severity=min_severity)
     if not findings:
         return {"sent": False, "finding_count": 0}
@@ -395,8 +389,10 @@ def run_hourly_report_once(db: Session, *, min_severity: float = 7.0, recipient:
 
 def _run_hourly_report() -> None:
     # SQLAlchemy sessions belong to the worker thread that creates and uses them.
+    from ..config import settings
+
     with SessionLocal() as db:
-        run_hourly_report_once(db)
+        run_hourly_report_once(db, recipient=settings.cve_report_recipient)
 
 
 async def cve_reporting_loop(stop_event: asyncio.Event, *, interval_s: float = 3600.0) -> None:

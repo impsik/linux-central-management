@@ -70,18 +70,18 @@
       <h1>Sign in</h1>
       <button class="theme-btn" id="theme-btn" type="button">Theme</button>
     </div>
-    <div class="login-mode" id="login-mode">Active Directory</div>
+    <div class="login-mode" id="login-mode" aria-live="polite">Active Directory</div>
     <label for="u">Username</label>
     <input id="u" autocomplete="username" />
     <label for="p">Password</label>
     <input id="p" type="password" autocomplete="current-password" />
     <div class="caps-hint" id="caps-hint">Caps Lock is on.</div>
     <button id="btn" class="btn-ad">Sign in with Active Directory</button>
-    <button id="local-link" class="link-btn" type="button" style="display:none;">Use a Local User</button>
     <div class="local-login" id="local-actions">
       <div class="divider">Local user</div>
       <button id="local-btn" type="button">Login</button>
     </div>
+    <button id="local-link" class="link-btn" type="button" style="display:none;">Use a Local User</button>
     <button id="btn-oidc" class="btn-oidc" style="display:none;">Sign in with SSO</button>
     <div class="err" id="err"></div>
     <div class="hint">Your session is stored in a secure cookie (HttpOnly). Passwords are stored hashed in DB.</div>
@@ -133,54 +133,48 @@
       setTimeout(remove, timeoutMs);
     }
 
-    async function initOidcButton() {
+    function setLoginMode(local) {
+      useLocalLogin = !adEnabled || local;
+      const showLocalActions = adEnabled && useLocalLogin;
+      btn.style.display = showLocalActions ? 'none' : '';
+      btn.textContent = useLocalLogin ? 'Login' : 'Sign in with Active Directory';
+      btn.classList.toggle('btn-ad', !useLocalLogin);
+      localActions.style.display = showLocalActions ? 'block' : 'none';
+      localLink.style.display = adEnabled ? 'block' : 'none';
+      localLink.textContent = useLocalLogin ? 'Back to Active Directory' : 'Use a Local User';
+      loginMode.textContent = useLocalLogin ? 'Local user' : 'Active Directory';
+    }
+
+    async function initLoginOptions() {
       try {
         const r = await fetch('/auth/admin-info', { cache: 'no-store', credentials: 'same-origin' });
         if (!r.ok) throw new Error('admin info unavailable');
         const d = await r.json();
         adEnabled = !!(d && d.ad_enabled);
-        if (adEnabled) {
-          useLocalLogin = false;
-          btn.textContent = 'Sign in with Active Directory';
-          btn.classList.add('btn-ad');
-          if (localLink) localLink.style.display = 'block';
-          if (loginMode) loginMode.textContent = 'Active Directory';
-        } else {
-          useLocalLogin = true;
-          btn.textContent = 'Login';
-          btn.classList.remove('btn-ad');
-          if (loginMode) loginMode.textContent = 'Local user';
-        }
+        setLoginMode(false);
         if (d && d.oidc_enabled && oidcBtn) {
           oidcBtn.style.display = 'block';
           oidcBtn.addEventListener('click', (e) => {
             e.preventDefault();
+            const jobId = new URLSearchParams(window.location.search).get('job');
+            if (jobId && jobId.length <= 128) sessionStorage.setItem('fleet-oidc-job', jobId);
             window.location.href = '/auth/oidc/login';
           });
         }
       } catch {
-        useLocalLogin = true;
-        btn.textContent = 'Login';
-        btn.classList.remove('btn-ad');
-        if (loginMode) loginMode.textContent = 'Local user';
+        adEnabled = false;
+        setLoginMode(true);
       } finally {
         btn.disabled = false;
       }
     }
 
-    function showLocalLogin() {
-      useLocalLogin = true;
-      btn.style.display = 'none';
-      if (localLink) localLink.style.display = 'none';
-      if (localActions) localActions.style.display = 'block';
-      if (loginMode) loginMode.textContent = 'Local user';
-      u?.focus();
-    }
-
     async function login() {
+      if (btn.disabled) return;
       err.textContent = '';
       btn.disabled = true;
-      if (localBtn) localBtn.disabled = true;
+      localBtn.disabled = true;
+      localLink.disabled = true;
       try {
         const endpoint = useLocalLogin ? '/auth/login' : '/auth/ad/login';
         const resp = await fetch(endpoint, {
@@ -204,7 +198,10 @@
           showToast('Signed in.', 'success');
         }
         const nextUrl = (mfaPending && data && data.mfa_redirect) ? data.mfa_redirect : '/';
-        setTimeout(() => { window.location.href = nextUrl; }, 400);
+        const destination = new URL(nextUrl, window.location.origin);
+        const jobId = new URLSearchParams(window.location.search).get('job');
+        if (jobId && jobId.length <= 128) destination.searchParams.set('job', jobId);
+        setTimeout(() => { window.location.href = destination.href; }, 400);
       } catch (e) {
         console.error('[login failed]', e);
         const rawMsg = e?.message || String(e);
@@ -214,14 +211,19 @@
         showToast(msg, 'error', 5000);
       } finally {
         btn.disabled = false;
-        if (localBtn) localBtn.disabled = false;
+        localBtn.disabled = false;
+        localLink.disabled = false;
       }
     }
     btn.addEventListener('click', (e) => { e.preventDefault(); login(); });
     localBtn?.addEventListener('click', (e) => { e.preventDefault(); login(); });
-    localLink?.addEventListener('click', (e) => { e.preventDefault(); showLocalLogin(); });
+    localLink.addEventListener('click', () => {
+      p.value = '';
+      setLoginMode(!useLocalLogin);
+      u.focus();
+    });
     p.addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
-    initOidcButton();
+    initLoginOptions();
   </script>
 </body>
 </html>

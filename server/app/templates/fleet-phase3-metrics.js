@@ -49,7 +49,9 @@
       localStorage.setItem('fleet_metrics_debug', enabled ? '1' : '0');
     } catch (_) { }
     const panel = document.getElementById('metrics-debug-panel');
-    if (panel) panel.style.display = enabled ? '' : 'none';
+    if (panel) panel.hidden = !enabled;
+    const toggle = document.getElementById('metrics-debug-toggle');
+    if (toggle) toggle.setAttribute('aria-pressed', String(enabled));
   }
 
   function renderMetricsDebug(extra) {

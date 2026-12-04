@@ -75,6 +75,10 @@ def test_job_flow_sqlite(monkeypatch):
         csrf = client.cookies.get("fleet_csrf")
         headers = {"X-CSRF-Token": csrf} if csrf else {}
 
+        response = client.get("/hosts/srv-001/packages/--help/info", params={"wait": False})
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Invalid package name"
+
         # Create a query job
         r = client.post("/jobs/pkg-query", json={"agent_ids": ["srv-001"], "packages": ["bash"]}, headers=headers)
         assert r.status_code == 200, r.text
@@ -837,8 +841,8 @@ def test_package_inventory_invalidates_host_cve_cache(monkeypatch):
                 "agent_id": "srv-inventory-cve",
                 "hostname": "srv-inventory-cve",
                 "fqdn": None,
-                "os_id": "ubuntu",
-                "os_version": "24.04",
+                "os_id": "rhel",
+                "os_version": "9.9",
                 "kernel": "test",
                 "labels": {"env": "test"},
             },
@@ -865,11 +869,17 @@ def test_package_inventory_invalidates_host_cve_cache(monkeypatch):
                 "collected_at_unix": 1_700_000_000,
                 "manager": "rpm",
                 "packages": [
-                    {"name": "libpam-modules", "version": "1.5.3-5ubuntu5.4", "arch": "x86_64"},
+                    {"name": "expat", "version": "2.5.0-9.el9_9.4", "arch": "x86_64"},
+                    {"name": "expat", "version": "2.5.0-9.el9_9.4", "arch": "i686"},
+                    {"name": "kernel", "version": "5.14.0-100.el9", "arch": "x86_64"},
+                    {"name": "kernel", "version": "5.14.0-99.el9", "arch": "x86_64"},
+                    {"name": "gpg-pubkey", "version": "5a6340b3-6229229e", "arch": "(none)"},
+                    {"name": "gpg-pubkey", "version": "fd431d51-4ae0493b", "arch": "(none)"},
                 ],
             },
         )
         assert inv.status_code == 200, inv.text
+        assert inv.json() == {"ok": True, "packages": 3}
 
         with SessionLocal() as db:
             host = db.execute(select(Host).where(Host.agent_id == "srv-inventory-cve")).scalar_one()
@@ -881,16 +891,12 @@ def test_package_inventory_invalidates_host_cve_cache(monkeypatch):
             ).scalar_one_or_none()
             assert stale is None
 
-            package = db.execute(
-                select(HostPackage).where(
-                    HostPackage.host_id == host.id,
-                    HostPackage.name == "libpam-modules",
-                )
-            ).scalar_one_or_none()
-            assert package is not None
-            assert package.version == "1.5.3-5ubuntu5.4"
-            assert package.arch == "x86_64"
-            assert package.manager == "rpm"
+            packages = db.scalars(select(HostPackage).where(HostPackage.host_id == host.id)).all()
+            assert {(p.name, p.arch, p.version, p.manager) for p in packages} == {
+                ("expat", "x86_64", "2.5.0-9.el9_9.4", "rpm"),
+                ("expat", "i686", "2.5.0-9.el9_9.4", "rpm"),
+                ("kernel", "x86_64", "5.14.0-100.el9", "rpm"),
+            }
 
 
 def test_cleanup_offline_hosts_admin_only(monkeypatch):

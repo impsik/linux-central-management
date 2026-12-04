@@ -1,5 +1,9 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
 import re
+import subprocess
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -150,3 +154,68 @@ def test_tampered_bootstrap_is_never_executed(enroll_api, tmp_path):
     result = subprocess.run(['sh', '-c', data['command']], env=env, capture_output=True, timeout=10)
     assert result.returncode != 0
     assert not marker.exists()
+
+
+def test_provisioning_issues_scoped_cloud_init_and_consumes_token_privately(enroll_api, monkeypatch, tmp_path):
+    from app.models import HostEnrollment
+
+    client, db, _ = enroll_api
+    provisioner = 'p' * 43
+    monkeypatch.setenv('FLEET_PUBLIC_URL', 'https://fleet.example.test')
+    monkeypatch.setenv('FLEET_PROVISIONING_TOKEN_SHA256', hashlib.sha256(provisioner.encode()).hexdigest())
+    (tmp_path / 'master-ca.crt').write_text('test-pinned-ca')
+    path = '/provisioning/enrollments'
+    auth = {'Authorization': f'Bearer {provisioner}'}
+    assert client.post(path).status_code == 401
+    assert client.post('http://fleet.example.test' + path, headers=auth).status_code == 401
+    assert client.post('/onboarding/enrollments', headers=auth).status_code == 401
+    response = client.post(path, headers=auth)
+    assert response.status_code == 200, response.text
+    assert response.headers['cache-control'] == 'no-store'
+    data = response.json()['user_data']
+    assert data.startswith('#cloud-config\n') and provisioner not in data
+    config = json.loads(data.split('\n', 1)[1])
+    ca, claim = config['write_files']
+    assert ca['permissions'] == claim['permissions'] == '0600'
+    assert ca['content'] == 'test-pinned-ca'
+    token = claim['content']
+    command = config['runcmd'][0][-1]
+    assert '--cacert' in command and '--insecure' not in command and token not in command
+    assert db.scalar(select(HostEnrollment)).token_hash == hashlib.sha256(token.encode()).hexdigest()
+
+    work = tmp_path / 'vm'
+    work.mkdir()
+    (work / 'master-ca.crt').write_text(ca['content'])
+    (work / 'token').write_text(token)
+    curl = tmp_path / 'curl'
+    curl.write_text('#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\n'
+                    'printf "# verified bootstrap\\n" > "$2"\n')
+    python = tmp_path / 'python3'
+    python.write_text('#!/bin/sh\ncat > "$MARKER"\n')
+    for executable in (curl, python):
+        executable.chmod(0o755)
+    marker = work / 'consumed'
+    env = dict(os.environ, PATH=str(tmp_path) + ':' + os.environ['PATH'], MARKER=str(marker))
+    result = subprocess.run(['sh', '-ec', command.replace('/run/fleet-join/', f'{work}/')],
+                            env=env, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text() == token
+    assert token.encode() not in result.stdout + result.stderr
+    assert not (work / 'token').exists() and not (work / 'bootstrap.py').exists()
+
+
+def test_enrollment_retries_after_lost_response_with_same_local_credential(enroll_api):
+    from app.models import Host, Job
+
+    client, db, payload = enroll_api
+    _, token = issue(client)
+    credential = 'a' * 43
+    first = redeem(client, token, dict(payload, agent_credential=credential))
+    assert first.status_code == 200, first.text
+    assert first.json()['agent_token'] == credential
+    assert db.scalar(select(Host)).last_seen is None
+    assert redeem(client, token, dict(payload, agent_credential='b' * 43)).status_code == 401
+    retry = redeem(client, token, dict(payload, agent_credential=credential))
+    assert retry.status_code == 200, retry.text
+    assert retry.json()['agent_id'] == first.json()['agent_id']
+    assert len(db.scalars(select(Host)).all()) == len(db.scalars(select(Job)).all()) == 1

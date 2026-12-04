@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from html import escape
+from pathlib import Path
+from string import Template
+from typing import Annotated, Literal
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 from io import BytesIO
 
 from openpyxl import Workbook
+from pydantic import BaseModel, Field
 from sqlalchemy import select, func, delete
 from sqlalchemy.orm import Session
 
@@ -14,15 +21,295 @@ from ..db import get_db
 from ..deps import require_ui_user
 from ..models import Host, HostUser
 from ..routers.reports import hosts_updates_report
+from ..services.cve_patch_history import CVE_ID
+from ..services.cve_patch_report import (
+    REPORT_TIME_FORMAT,
+    REPORT_TIME_NOTE,
+    PatchHistoryReport,
+    load_patch_history_report,
+    patch_report_distribution,
+    patch_report_result,
+    patch_report_source,
+    patch_report_timestamp,
+)
+from ..services.cve_patch_report_pdf import history_text_cells, render_history_pdf, render_patch_history_pdf
 from ..services.cve_reporting import collect_high_severity_findings, merge_findings_by_package
 from ..services.db_utils import transaction
 from ..services.hosts import is_host_online
 from ..services.job_wait import wait_for_job_run
 from ..services.jobs import create_job_with_runs, push_job_to_agents
 from ..services.json_utils import loads_or
+from ..services.package_history import (
+    PACKAGE_ACTION_LABELS, PACKAGE_HISTORY_EXPORT_LIMIT, PackageHistoryFilters, list_package_history,
+)
 from ..services.user_scopes import is_host_visible_to_user
 
 router = APIRouter(prefix="/reports", tags=["reports"])
+
+
+HISTORY_REPORT = Template(
+    (Path(__file__).resolve().parents[1] / "templates" / "cve_patch_report.html").read_text(encoding="utf-8")
+)
+
+
+def _patch_report_time(value: datetime, zone: ZoneInfo) -> str:
+    local = value.astimezone(zone)
+    return f'<time datetime="{local.isoformat()}">{local:{REPORT_TIME_FORMAT}}</time>'
+
+
+PACKAGE_HISTORY_HEADINGS = ("Event time", "Host", "Distribution", "Package", "Action", "Versions", "Source", "Initiated by")
+PACKAGE_HISTORY_TIME_NOTE = (
+    "APT shows the dpkg event time. DNF shows transaction completion time. "
+    "Dependency counts refer to automatic installs in the same transaction."
+)
+
+
+def _dependency_count(count: int) -> str:
+    return f"+ {count} {'dependency' if count == 1 else 'dependencies'}"
+
+
+def _package_history_fields(row: dict, *, for_pdf: bool = False) -> list[list[str]]:
+    versions = [f'{label} {row[key]}' for label, key in (("Before", "before_version"), ("After", "after_version")) if row[key]]
+    source = [row["source"]]
+    if row["transaction_id"]:
+        source.append(f'Transaction {row["transaction_id"]}')
+    package = [value for value in (row["package"], row["arch"]) if value]
+    if for_pdf and row["dependency_count"]:
+        package.append(_dependency_count(row["dependency_count"]))
+    return [
+        [value for value in (row["hostname"], row["ip_address"]) if value],
+        [row["distribution"]],
+        package,
+        [row["action_label"]],
+        versions,
+        source,
+        [row["initiated_by"]],
+    ]
+
+
+def _package_history_html_row(row: dict, zone: ZoneInfo) -> str:
+    cells = ["<br>".join(map(escape, lines)) for lines in _package_history_fields(row)]
+    count = _dependency_count(row["dependency_count"])
+    if packages := row["dependencies"]:
+        names = "".join(f"<li><code>{escape(package)}</code></li>" for package in packages)
+        cells[2] += f"<details><summary>{count}</summary><ul>{names}</ul></details>"
+    elif row["dependency_count"]:
+        cells[2] += f'<div class="secondary">{count}</div>'
+    return (
+        f'<tr><td>{_patch_report_time(row["occurred_at"], zone)}</td>'
+        + "".join(f"<td>{cell}</td>" for cell in cells)
+        + "</tr>"
+    )
+
+
+class PackageHistoryExport(PackageHistoryFilters):
+    download: bool = False
+
+
+@router.get("/package-history.{format}", response_class=Response)
+def export_package_history(
+    format: Literal["html", "pdf"],
+    filters: Annotated[PackageHistoryExport, Query()],
+    db: Session = Depends(get_db),
+    user=Depends(require_ui_user),
+):
+    result = list_package_history(db, user, filters, limit=PACKAGE_HISTORY_EXPORT_LIMIT + 1)
+    records, hosts = result["items"], result["hosts"]
+    if len(records) > PACKAGE_HISTORY_EXPORT_LIMIT or result["total"] > PACKAGE_HISTORY_EXPORT_LIMIT:
+        raise HTTPException(422, f"Narrow the filters to export at most {PACKAGE_HISTORY_EXPORT_LIMIT} records")
+    zone = ZoneInfo(filters.tz)
+    generated = datetime.now(timezone.utc)
+    package = filters.package.strip()
+    title = f"{package} package history" if package else "Package history"
+    scope = " · ".join(filter(None, (
+        f"Host {filters.host.strip()}" if filters.host.strip() else "",
+        f"Distribution {filters.distribution.strip()}" if filters.distribution.strip() else "",
+        PACKAGE_ACTION_LABELS.get(filters.action, ""),
+        f"From {filters.since}" if filters.since else "",
+        f"Through {filters.until}" if filters.until else "",
+    )))
+    headers = {"Cache-Control": "no-store"}
+    if format == "pdf":
+        cells = [
+            history_text_cells([[row["occurred_at"].astimezone(zone).strftime(REPORT_TIME_FORMAT)]]
+                               + _package_history_fields(row, for_pdf=True))
+            for row in records
+        ]
+        return Response(
+            render_history_pdf(
+                title=title, zone=zone, generated_at=generated, scope=scope, headings=PACKAGE_HISTORY_HEADINGS,
+                shares=(.140, .182, .096, .124, .080, .137, .108, .133), body=cells, host_summary="Hosts with matching events",
+                hosts=hosts, time_note=PACKAGE_HISTORY_TIME_NOTE, empty_message="No matching package events.",
+                footer_title="Package history",
+            ),
+            media_type="application/pdf",
+            headers={**headers, "Content-Disposition": 'attachment; filename="package-history.pdf"'},
+        )
+
+    headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    links = ""
+    if filters.download:
+        headers["Content-Disposition"] = 'attachment; filename="package-history.html"'
+    else:
+        query = escape(urlencode({key: val for key, val in filters.model_dump(exclude_none=True).items() if val}))
+        links = (f'<a class="download" href="/reports/package-history.html?{query}&amp;download=true">Download HTML</a> '
+                 f'<a class="download" href="/reports/package-history.pdf?{query}">Download PDF</a>')
+    rows = "".join(_package_history_html_row(row, zone) for row in records)
+    return HTMLResponse(
+        HISTORY_REPORT.substitute(
+            title=escape(title), scope=f'<p class="secondary">{escape(scope)}</p>' if scope else "",
+            generated=_patch_report_time(generated, zone), timezone=escape(zone.key), hosts=hosts,
+            host_summary="Hosts with matching events", count=len(records), download_link=links,
+            time_note=PACKAGE_HISTORY_TIME_NOTE,
+            headings="".join(f'<th scope="col">{heading}</th>' for heading in PACKAGE_HISTORY_HEADINGS),
+            rows=rows or f'<tr><td colspan="{len(PACKAGE_HISTORY_HEADINGS)}">No matching package events.</td></tr>',
+        ),
+        headers=headers,
+    )
+
+
+def _patch_report_row(row: dict, report: PatchHistoryReport) -> str:
+    host = f'<strong>{escape(row["hostname"])}</strong>'
+    if row["ip_address"]:
+        host += f'<div class="secondary">{escape(row["ip_address"])}</div>'
+    if row["host_removed"]:
+        host += '<div class="secondary">Removed from inventory</div>'
+    distribution = patch_report_distribution(row) or "—"
+    packages = "<br>".join(f"<code>{escape(name)}</code>" for name in row["packages"]) or "—"
+    if row.get("before_version"):
+        packages += f'<div class="secondary">{escape(row["before_version"])} → {escape(row["after_version"])}</div>'
+    source = escape(patch_report_source(row))
+    if row["job_id"]:
+        source += f'<div class="secondary"><code>{escape(row["job_id"])}</code></div>'
+    result = patch_report_result(row)
+    timestamp, event = patch_report_timestamp(row)
+    applied = ' class="applied"' if row["outcome"] == "applied" else ""
+    cve = "" if report.cve else f'<td><code>{escape(row["cve"])}</code></td>'
+    return (
+        f'<tr><td>{_patch_report_time(timestamp, report.zone)}<div class="secondary">{event}</div></td>{cve}'
+        f'<th scope="row">{host}</th><td>{escape(distribution)}</td><td>{packages}</td>'
+        f'<td>{source}</td><td>{escape(row["initiated_by"])}</td><td{applied}>{result}</td></tr>'
+    )
+
+
+def _get_patch_report(
+    db: Session, user, cve: str, tz: str, host: str, distribution: str, record_ids: tuple[str, ...] = (),
+) -> PatchHistoryReport:
+    cve = cve.strip().upper()
+    if cve and not CVE_ID.fullmatch(cve):
+        raise HTTPException(400, "Enter a CVE ID such as CVE-2026-66046")
+    try:
+        zone = ZoneInfo(tz)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise HTTPException(400, "Unknown time zone") from exc
+
+    return load_patch_history_report(
+        db, user, cve, zone, host=host.strip(), distribution=distribution.strip(), record_ids=record_ids,
+    )
+
+
+def _patch_html_response(report: PatchHistoryReport, *, download: bool) -> HTMLResponse:
+    rows = "".join(_patch_report_row(row, report) for row in report.records)
+    download_link = ""
+    if not download:
+        query = {"cve": report.cve, "host": report.host, "distribution": report.distribution, "tz": report.zone.key}
+        pdf_query = escape(urlencode({k: v for k, v in query.items() if v}))
+        download_link = (
+            f'<a class="download" href="/reports/cve-patch-history.html?{pdf_query}&amp;download=true">Download HTML</a> '
+            f'<a class="download" href="/reports/cve-patch-history.pdf?{pdf_query}">Download PDF</a>'
+        )
+    headers = {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+    }
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{report.filename_stem}.html"'
+
+    headings = ("Event time",) + (() if report.cve else ("CVE",)) + (
+        "Host", "Distribution", "Packages", "Source", "Initiated by", "Result",
+    )
+    scope = f'<p class="secondary">{escape(report.scope)}</p>' if report.scope else ""
+    return HTMLResponse(
+        HISTORY_REPORT.substitute(
+            title=escape(report.title),
+            scope=scope,
+            generated=_patch_report_time(report.generated_at, report.zone),
+            timezone=escape(report.zone.key),
+            hosts=report.applied_hosts,
+            host_summary="Hosts with confirmed upgrades",
+            count=len(report.records),
+            download_link=download_link,
+            time_note=escape(REPORT_TIME_NOTE),
+            headings="".join(f'<th scope="col">{heading}</th>' for heading in headings),
+            rows=rows or f'<tr><td colspan="{len(headings)}">No patch history found.</td></tr>',
+        ),
+        headers=headers,
+    )
+
+
+def _patch_pdf_response(report: PatchHistoryReport) -> Response:
+    return Response(
+        content=render_patch_history_pdf(report),
+        media_type="application/pdf",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{report.filename_stem}.pdf"',
+        },
+    )
+
+
+@router.get("/cve-patch-history.html", response_class=HTMLResponse)
+def cve_patch_history_html(
+    cve: str = Query(default="", max_length=64),
+    tz: str = Query(default="UTC", max_length=128),
+    download: bool = False,
+    db: Session = Depends(get_db),
+    user=Depends(require_ui_user),
+    host: Annotated[str, Query(max_length=255)] = "",
+    distribution: Annotated[str, Query(max_length=128)] = "",
+):
+    report = _get_patch_report(db, user, cve, tz, host, distribution)
+    return _patch_html_response(report, download=download)
+
+
+@router.get("/cve-patch-history.pdf", response_class=Response, responses={200: {"content": {"application/pdf": {}}}})
+def cve_patch_history_pdf(
+    cve: str = Query(default="", max_length=64),
+    tz: str = Query(default="UTC", max_length=128),
+    db: Session = Depends(get_db),
+    user=Depends(require_ui_user),
+    host: Annotated[str, Query(max_length=255)] = "",
+    distribution: Annotated[str, Query(max_length=128)] = "",
+):
+    return _patch_pdf_response(_get_patch_report(db, user, cve, tz, host, distribution))
+
+
+PatchRecordId = Annotated[
+    str, Field(pattern=r"^(portal:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|package-log:[0-9a-f]{64})$"),
+]
+
+
+class PatchHistoryExport(BaseModel):
+    cve: str = Field(default="", max_length=64)
+    host: str = Field(default="", max_length=255)
+    distribution: str = Field(default="", max_length=128)
+    tz: str = Field(default="UTC", max_length=128)
+    format: Literal["html", "pdf"]
+    record_ids: list[PatchRecordId] = Field(min_length=1)
+
+
+@router.post("/cve-patch-history/export", response_class=Response)
+def export_selected_patch_history(
+    payload: PatchHistoryExport,
+    db: Session = Depends(get_db),
+    user=Depends(require_ui_user),
+):
+    report = _get_patch_report(
+        db, user, payload.cve, payload.tz, payload.host, payload.distribution, tuple(dict.fromkeys(payload.record_ids)),
+    )
+    if payload.format == "pdf":
+        return _patch_pdf_response(report)
+    return _patch_html_response(report, download=True)
 
 
 @router.get("/hosts-updates.html", response_class=HTMLResponse)

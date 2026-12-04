@@ -2,7 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-04
+
+- Default to HTTPS host enrollment and support signed HTTPS agent updates.
+- Add package and CVE history, PDF exports, and distribution-aware package actions.
+- Add optional reporting of a random portal ID and the number of registered VMs.
+- Cover AD sign-in and LDAP recovery with Brave regression tests.
 
 ### Added
 - Installer updates registered agents from the same Master build using existing

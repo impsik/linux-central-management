@@ -329,6 +329,13 @@ func TestParseRpmCheckUpdateLine(t *testing.T) {
 	}
 }
 
+func TestQueryPkgInfoRejectsOptionOperand(t *testing.T) {
+	_, _, code, message := queryPkgInfo(context.Background(), "--help")
+	if code == 0 || message != "invalid package name" {
+		t.Fatalf("queryPkgInfo accepted an option as a package name: exit=%d, error=%q", code, message)
+	}
+}
+
 func TestParseOSReleaseValue(t *testing.T) {
 	content := "NAME=\"Red Hat Enterprise Linux\"\nID=\"rhel\"\nVERSION_ID=\"9.8\"\n"
 	if got := parseOSReleaseValue(content, "ID"); got != "rhel" {

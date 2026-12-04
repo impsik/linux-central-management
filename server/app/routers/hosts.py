@@ -3,9 +3,13 @@ from __future__ import annotations
 import re
 import secrets
 from datetime import datetime, timezone, timedelta
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import and_, delete, func, or_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -13,17 +17,20 @@ from ..deps import require_admin_user, require_ui_user
 from ..config import settings
 from ..models import Host, HostMetricsSnapshot, HostPackage, HostPackageUpdate, HostLoadMetric
 from ..models import HostCVEStatus, HostUser, PatchCampaign, PatchCampaignHost, Job, JobRun, CVEPackage, CronJob, AppUser
+from ..services.distro_release import release_key_for_host
+from ..services.cve_reporting import collect_high_severity_findings
+from ..services.package_manager import package_manager_for_os, package_version_is_vulnerable
 from ..services.db_utils import transaction
-from ..services.jobs import create_job_with_runs, push_job_to_agents
-from ..services.hosts import is_host_online, seconds_since_seen
+from ..services.jobs import build_agent_job_payload, create_job_with_runs, push_job_to_agents
+from ..services.hosts import is_host_online, join_pending_package_updates, reboot_state, record_package_update_check, seconds_since_seen
 from ..services.job_wait import wait_for_job_run
+from ..services.maintenance import assert_action_allowed_now
 from ..services.audit import log_event
 from ..services.agent_auth import hash_agent_token
 from ..services.rbac import permissions_for
 from ..services.user_scopes import is_host_visible_to_user
 from ..services.package_names import sanitize_package_list
-from ..services.deb_version import is_vulnerable
-from ..schemas import DiskCleanupRequest, FirewallRuleRequest, HostMetadataUpdate
+from ..schemas import DiskCleanupRequest, FirewallRuleRequest, HostMetadataUpdate, RebootCheck
 
 router = APIRouter(prefix="/hosts", tags=["hosts"])
 
@@ -86,6 +93,8 @@ def list_hosts(online_only: bool = False, db: Session = Depends(get_db), user=De
             "last_seen": h.last_seen,
             "last_seen_seconds_ago": seconds_since_seen(h),
             "reboot_required": bool(getattr(h, "reboot_required", False)),
+            "reboot_state": reboot_state(h),
+            "reboot_checked_at": h.reboot_checked_at,
             "is_online": is_host_online(h, now),
         }
         for h in rows
@@ -529,10 +538,14 @@ def host_drift(
         },
         {
             "key": "reboot_required",
-            "title": "Reboot required",
-            "status": "warn" if bool(host.reboot_required) else "pass",
-            "severity": "warn" if bool(host.reboot_required) else "ok",
-            "detail": "Reboot required by host" if bool(host.reboot_required) else "No reboot required",
+            "title": "Restart status",
+            "status": "pass" if reboot_state(host) == "not_required" else "warn",
+            "severity": "ok" if reboot_state(host) == "not_required" else "warn",
+            "detail": {
+                "required": "Restart required",
+                "not_required": "No restart required",
+                "unknown": "Restart requirement unknown",
+            }[reboot_state(host)],
         },
     ]
 
@@ -767,6 +780,8 @@ def list_host_packages(
     cves_only: bool = False,
     limit: int = 500,
     offset: int = 0,
+    update_type: Literal["security", "regular"] | None = None,
+    cve_severity: Literal["urgent"] | None = None,
     db: Session = Depends(get_db),
     user=Depends(require_ui_user),
 ):
@@ -783,61 +798,46 @@ def list_host_packages(
     if not is_host_visible_to_user(db, user, host):
         raise HTTPException(404, "Host not found")
 
-    base_filter = [HostPackage.host_id == host.id]
+    host_filter = HostPackage.host_id == host.id
+    package_manager = package_manager_for_os(host.os_id)
+    if package_manager is None:
+        inventory_managers = set(db.scalars(select(HostPackage.manager).where(host_filter).distinct()))
+        if inventory_managers in ({"dpkg"}, {"rpm"}):
+            package_manager = inventory_managers.pop()
+    package_query = select(HostPackage).where(host_filter)
     if search:
         q = f"%{search}%"
-        base_filter.append(or_(HostPackage.name.ilike(q), HostPackage.version.ilike(q)))
+        package_query = package_query.where(or_(HostPackage.name.ilike(q), HostPackage.version.ilike(q)))
 
-    if upgradable_only:
-        join_on = and_(HostPackageUpdate.host_id == HostPackage.host_id, HostPackageUpdate.name == HostPackage.name)
-        total = db.execute(
-            select(func.count())
-            .select_from(HostPackage)
-            .join(HostPackageUpdate, join_on)
-            .where(
-                *base_filter,
-                HostPackageUpdate.update_available == True,  # noqa: E712
-                HostPackageUpdate.candidate_version.is_not(None),
-                HostPackageUpdate.candidate_version != HostPackage.version,
-            )
-        ).scalar_one()
-    else:
-        total = db.execute(select(func.count()).select_from(HostPackage).where(*base_filter)).scalar_one()
+    if upgradable_only or update_type is not None:
+        package_query = join_pending_package_updates(package_query)
+        if update_type is not None:
+            package_query = package_query.where(HostPackageUpdate.is_security.is_(update_type == "security"))
 
-    collected_at = db.execute(select(func.max(HostPackage.collected_at)).where(*base_filter[:1])).scalar_one()
+    pkg_cves: dict[str, list[str]] = {}
+    if cve_severity == "urgent":
+        urgent_cves: dict[str, set[str]] = {}
+        for finding in collect_high_severity_findings(db, hosts=[host]):
+            urgent_cves.setdefault(finding.package_name, set()).add(finding.cve_id)
+        pkg_cves = {name: sorted(cves) for name, cves in urgent_cves.items()}
+        package_query = package_query.where(HostPackage.name.in_(list(pkg_cves)))
+
+    total = db.scalar(package_query.with_only_columns(func.count(), maintain_column_froms=True))
+    collected_at = db.scalar(select(func.max(HostPackage.collected_at)).where(host_filter))
 
     # For CVE-only view we need a wider candidate set before vulnerability filtering,
     # otherwise a vulnerable package can be outside the first page and appear missing.
-    base_query_limit = 10000 if cves_only else limit
-    base_query_offset = 0 if cves_only else offset
+    filter_cves_after_query = cves_only and cve_severity is None
+    base_query_limit = 10000 if filter_cves_after_query else limit
+    base_query_offset = 0 if filter_cves_after_query else offset
 
-    if upgradable_only:
-        join_on = and_(HostPackageUpdate.host_id == HostPackage.host_id, HostPackageUpdate.name == HostPackage.name)
-        rows = db.execute(
-            select(HostPackage)
-            .join(HostPackageUpdate, join_on)
-            .where(
-                *base_filter,
-                HostPackageUpdate.update_available == True,  # noqa: E712
-                HostPackageUpdate.candidate_version.is_not(None),
-                HostPackageUpdate.candidate_version != HostPackage.version,
-            )
-            .order_by(HostPackage.name.asc())
-            .limit(base_query_limit)
-            .offset(base_query_offset)
-        ).scalars().all()
-    else:
-        rows = db.execute(
-            select(HostPackage)
-            .where(*base_filter)
-            .order_by(HostPackage.name.asc())
-            .limit(base_query_limit)
-            .offset(base_query_offset)
-        ).scalars().all()
+    rows = db.scalars(
+        package_query.order_by(HostPackage.name.asc()).limit(base_query_limit).offset(base_query_offset)
+    ).all()
 
     names = [r.name for r in rows]
     updates_map: dict[str, HostPackageUpdate] = {}
-    last_checked_at = db.execute(
+    last_checked_at = host.package_updates_checked_at or db.execute(
         select(func.max(HostPackageUpdate.checked_at)).where(HostPackageUpdate.host_id == host.id)
     ).scalar_one()
     if names:
@@ -846,24 +846,13 @@ def list_host_packages(
         ).scalars().all()
         updates_map = {u.name: u for u in updates}
 
-    # Fetch CVEs for these packages (if host release is supported)
-    # Determine host release codename (best effort)
-    release_codename = None
-    if host.os_version:
-        v = host.os_version.lower()
-        if "20.04" in v or "focal" in v:
-            release_codename = "focal"
-        elif "22.04" in v or "jammy" in v:
-            release_codename = "jammy"
-        elif "24.04" in v or "noble" in v:
-            release_codename = "noble"
-    
-    pkg_cves = {} # pkg_name -> [cve1, cve2]
-    if release_codename and names:
+    release_codename = release_key_for_host(host.os_id, host.os_version)
+    if cve_severity is None and release_codename and names:
         cve_rows = db.execute(
             select(CVEPackage)
             .where(
                 CVEPackage.release == release_codename,
+                CVEPackage.status == "released",
                 CVEPackage.package_name.in_(names)
             )
         ).scalars().all()
@@ -877,12 +866,12 @@ def list_host_packages(
         for c in cve_rows:
             pkg_ver = installed_versions.get(c.package_name)
             
-            if pkg_ver and is_vulnerable(pkg_ver, c.fixed_version):
+            if pkg_ver and package_version_is_vulnerable(package_manager, pkg_ver, c.fixed_version):
                 if c.package_name not in pkg_cves:
                     pkg_cves[c.package_name] = []
                 pkg_cves[c.package_name].append(c.cve_id)
 
-    if cves_only:
+    if filter_cves_after_query:
         rows = [r for r in rows if pkg_cves.get(r.name)]
         total = len(rows)
         if offset:
@@ -892,6 +881,7 @@ def list_host_packages(
 
     return {
         "agent_id": agent_id,
+        "package_manager": package_manager,
         "packages": [
             {
                 "name": r.name,
@@ -933,6 +923,8 @@ async def get_package_info(agent_id: str, pkg_name: str, wait: bool = True, db: 
     pkg_name = (pkg_name or "").strip()
     if not pkg_name:
         raise HTTPException(400, "Package name is required")
+    if sanitize_package_list([pkg_name]) != [pkg_name]:
+        raise HTTPException(400, "Invalid package name")
 
     with transaction(db):
         created = create_job_with_runs(
@@ -1016,6 +1008,12 @@ async def check_host_package_updates(agent_id: str, refresh: bool = True, wait: 
 
     updates = payload.get("updates", []) or []
 
+    host = db.scalar(select(Host).where(Host.id == host.id).with_for_update().execution_options(populate_existing=True))
+    reboot_check = RebootCheck.model_validate(payload["reboot_check"]) if payload.get("reboot_check") else None
+    if not host or not record_package_update_check(host, checked_at, payload.get("reboot_required"), reboot_check):
+        db.commit()
+        return {"ok": True, "job_id": created.job_key, "updates": len(updates), "checked_at": checked_at.isoformat()}
+
     db.execute(delete(HostPackageUpdate).where(HostPackageUpdate.host_id == host.id))
     for u in updates:
         name = (u.get("name") if isinstance(u, dict) else None) or ""
@@ -1028,6 +1026,7 @@ async def check_host_package_updates(agent_id: str, refresh: bool = True, wait: 
                 name=name,
                 installed_version=(u.get("installed_version") if isinstance(u, dict) else None),
                 candidate_version=(u.get("candidate_version") if isinstance(u, dict) else None),
+                is_security=bool(u.get("is_security")),
                 update_available=True,
                 checked_at=checked_at,
             )
@@ -1108,6 +1107,7 @@ async def host_packages_action(
             job_type=job_type,
             payload={"packages": packages},
             agent_ids=[agent_id],
+            created_by=getattr(user, "username", None),
             commit=False,
         )
 
@@ -1136,6 +1136,102 @@ async def host_packages_action(
     )
 
     return {"job_id": created.job_key, "agent_id": agent_id, "action": action, "packages": packages}
+
+
+class AutoremovePreview(BaseModel):
+    manager: Literal["apt", "dnf"]
+    count: int = Field(gt=0, strict=True)
+    plan: str = Field(min_length=1, max_length=256 * 1024)
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class AutoremoveConfirmation(BaseModel):
+    preview_job_id: UUID
+    confirmed: bool = Field(strict=True)
+
+
+def _autoremove_host(db: Session, user, agent_id: str) -> Host:
+    if not permissions_for(user)["can_manage_packages"]:
+        raise HTTPException(403, "Insufficient permissions to remove packages")
+    host = db.scalar(select(Host).where(Host.agent_id == agent_id))
+    if not host or not is_host_visible_to_user(db, user, host):
+        raise HTTPException(404, "Host not found")
+    if not is_host_online(host):
+        raise HTTPException(503, "Agent appears offline")
+    return host
+
+
+@router.post("/{agent_id}/packages/autoremove/preview")
+async def preview_autoremove(agent_id: str, db: Session = Depends(get_db), user=Depends(require_ui_user)):
+    host = _autoremove_host(db, user, agent_id)
+    created = create_job_with_runs(
+        db=db, job_type="pkg-autoremove-preview", payload={}, agent_ids=[agent_id], created_by=user.username,
+    )
+    await push_job_to_agents(
+        agent_ids=[agent_id], job_payload_builder=lambda aid: build_agent_job_payload(created.job, aid),
+    )
+    return {"job_id": created.job_key, "hostname": host.hostname}
+
+
+@router.post("/{agent_id}/packages/autoremove/apply")
+async def apply_autoremove(
+    agent_id: str, payload: AutoremoveConfirmation, request: Request,
+    db: Session = Depends(get_db), user=Depends(require_ui_user),
+):
+    host = _autoremove_host(db, user, agent_id)
+    if not payload.confirmed:
+        raise HTTPException(400, "Confirm the package removal plan first")
+    try:
+        assert_action_allowed_now("pkg-autoremove")
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+    with transaction(db):
+        record = db.execute(
+            select(Job, JobRun).join(JobRun, JobRun.job_id == Job.id)
+            .where(Job.job_key == str(payload.preview_job_id), Job.job_type == "pkg-autoremove-preview",
+                   JobRun.agent_id == agent_id, Job.created_by == user.username)
+            .with_for_update(of=Job)
+        ).one_or_none()
+        if record is None:
+            raise HTTPException(404, "Preview not found")
+        preview, run = record
+        if job_id := preview.payload.get("apply_job_id"):
+            return {"job_id": job_id}
+        if run.status != "success" or not run.finished_at:
+            raise HTTPException(409, "Run a successful preview before confirming removal")
+        finished_at = run.finished_at
+        if finished_at.tzinfo is None:
+            finished_at = finished_at.replace(tzinfo=timezone.utc)
+        expires = finished_at + timedelta(minutes=10)
+        if expires <= datetime.now(timezone.utc):
+            raise HTTPException(409, "Preview expired. Run a new preview")
+        try:
+            plan = AutoremovePreview.model_validate_json(run.stdout or "")
+        except ValueError as exc:
+            raise HTTPException(409, "Preview has no verified packages to remove") from exc
+        if sha256(f"{plan.manager}\n{plan.plan}".encode()).hexdigest() != plan.fingerprint:
+            raise HTTPException(409, "Preview has no verified packages to remove")
+
+        created = create_job_with_runs(
+            db=db, job_type="pkg-autoremove", agent_ids=[agent_id], created_by=user.username, commit=False,
+            payload={
+                "preview_job_id": preview.job_key,
+                "plan_fingerprint": plan.fingerprint,
+                "confirm_before_unix": int(expires.timestamp()),
+                "package_count": plan.count,
+            },
+        )
+        preview.payload = {**preview.payload, "apply_job_id": created.job_key}
+        log_event(
+            db, action="packages.autoremove", actor=user, request=request,
+            target_type="host", target_id=agent_id, target_name=host.hostname,
+            meta={"job_id": created.job_key, "preview_job_id": preview.job_key, "count": plan.count},
+        )
+    await push_job_to_agents(
+        agent_ids=[agent_id], job_payload_builder=lambda aid: build_agent_job_payload(created.job, aid),
+    )
+    return {"job_id": created.job_key}
 
 
 @router.get("/{agent_id}/users")
@@ -1206,7 +1302,7 @@ async def control_user(
     if username.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_-]+", username):
         raise HTTPException(400, "Invalid username")
     if username == "root":
-        raise HTTPException(400, "Cannot lock root account")
+        raise HTTPException(400, "Cannot lock or unlock the root account")
 
     host = db.execute(select(Host).where(Host.agent_id == agent_id)).scalar_one_or_none()
     if not host:
@@ -1675,7 +1771,9 @@ async def disk_cleanup_host(
             actions.append(action)
 
     if not actions:
-        actions = ["apt_cache", "dnf_cache", "journald", "user_cache_old"]
+        cache = {"dpkg": "apt_cache", "rpm": "dnf_cache"}.get(package_manager_for_os(host.os_id))
+        if cache:
+            actions = [cache, "journald", "user_cache_old"]
 
     with transaction(db):
         created = create_job_with_runs(

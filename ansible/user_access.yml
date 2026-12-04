@@ -5,7 +5,7 @@
   become: true
 
   # Prefer non-interactive usage (CI / automation):
-  #   ansible-playbook -i inventory.yml user_access.yml --limit <host-or-group> -e username=... -e sudo=true -e generate_password=true
+  #   ansible-playbook -i inventory.yml user_access.yml --limit <host-or-group> -e @private-vars.yml
   # Prompts are only used if variables are not provided.
   vars_prompt:
     - name: username
@@ -14,9 +14,10 @@
     - name: sudo
       prompt: "Grant sudo access? (yes/no)"
       private: false
-    - name: generate_password
-      prompt: "Generate a new strong password? (yes/no)"
-      private: false
+    - name: user_password
+      prompt: "New password (optional)"
+      private: true
+      default: ""
 
   pre_tasks:
     - name: Validate inputs
@@ -27,24 +28,34 @@
         fail_msg: "Missing username (pass -e username=<name> or use the prompt)."
 
   tasks:
-    - name: Generate a strong password for user {{ username }}
-      ansible.builtin.set_fact:
-        user_password_plain: "{{ lookup('password', '/dev/null length=20 chars=ascii_letters,digits') }}"
-      when: generate_password | bool
+    - name: Check legacy password-generation option
+      ansible.builtin.assert:
+        that: not (generate_password | default(false) | bool)
+        fail_msg: Supply user_password through the private prompt or a protected vars file.
+
+    - name: Check password input
+      ansible.builtin.assert:
+        that:
+          - user_password is string
+          - user_password is not search('[\r\n\x00]')
+      no_log: true
+      when: user_password is defined
 
     - name: Hash user password
-      ansible.builtin.command: "openssl passwd -6 {{ user_password_plain }}"
+      ansible.builtin.command:
+        argv: [openssl, passwd, '-6', -stdin]
+        stdin: "{{ user_password }}"
       register: user_password_hash_cmd
       delegate_to: localhost
       changed_when: false
       no_log: true
-      when: generate_password | bool
+      when: user_password | default('') | length > 0
 
     - name: Store password hash
       ansible.builtin.set_fact:
         user_password_hash: "{{ user_password_hash_cmd.stdout }}"
       no_log: true
-      when: generate_password | bool
+      when: user_password | default('') | length > 0
 
     - name: "Create wheel user (RedHat): {{ username }}"
       ansible.builtin.user:
@@ -56,7 +67,7 @@
       when:
         - ansible_os_family == 'RedHat'
         - sudo | bool
-      register: user_create_redhat
+      no_log: true
 
     - name: "Create sudo user (Debian): {{ username }}"
       ansible.builtin.user:
@@ -68,7 +79,7 @@
       when:
         - ansible_os_family == 'Debian'
         - sudo | bool
-      register: user_create_debian
+      no_log: true
 
     - name: "Create user without sudo/wheel (RedHat): {{ username }}"
       ansible.builtin.user:
@@ -78,7 +89,7 @@
       when:
         - ansible_os_family == 'RedHat'
         - not (sudo | bool)
-      register: user_create_redhat_nosudo
+      no_log: true
 
     - name: "Create user without sudo/wheel (Debian): {{ username }}"
       ansible.builtin.user:
@@ -88,14 +99,7 @@
       when:
         - ansible_os_family == 'Debian'
         - not (sudo | bool)
-      register: user_create_debian_nosudo
-
-    - name: Show generated password (only when user is created)
-      ansible.builtin.debug:
-        msg: "User {{ username }} password: {{ user_password_plain }}"
-      when:
-        - generate_password | bool
-        - (user_create_redhat is changed) or (user_create_debian is changed) or (user_create_redhat_nosudo is changed) or (user_create_debian_nosudo is changed)
+      no_log: true
 
     - name: Grant passwordless sudo via dedicated sudoers include
       ansible.builtin.copy:

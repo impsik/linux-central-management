@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.:~-]*$", re.IGNORECASE)
+_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+._:~-]*$", re.IGNORECASE)
 
 
 def normalize_package_token(raw: object) -> str:

@@ -11,14 +11,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import SessionLocal
-from ..models import CronJob, CronJobRun
+from ..models import AppUser, CronJob, CronJobRun, Host, Job, JobRun
 from .backup_verification_policy import run_policy_tick_once
 from .db_utils import transaction
-from .jobs import create_job_with_runs, push_job_to_agents
+from .cve_patch_history import snapshot_cve_targets
+from .jobs import CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, fail_queued_cve_patches, push_job_to_agents
+from .rbac import is_admin
+from .user_scopes import filter_agent_ids_for_user
 
 logger = logging.getLogger(__name__)
 
 MISSED_RECURRING_GRACE = timedelta(minutes=15)
+CVE_PICKUP_WINDOW = timedelta(hours=2)
 
 
 async def cronjob_loop(stop_event: asyncio.Event, *, tick_s: float = 2.0) -> None:
@@ -95,12 +99,22 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
             logger.warning("Skipped missed recurring cronjob %s; next_run_at=%s", cj.id, next_run_at)
             return
 
-        cj.status = "running"
-        cj.started_at = now
-        cj.last_error = None
-        run = CronJobRun(cron_job_id=cj.id, status="running", started_at=now)
-        db.add(run)
-        db.flush()
+        if cj.action == CVE_AUTO_PATCH:
+            created, targets = _queue_cve_patch(db, cj, now)
+        else:
+            cj.status = "running"
+            cj.started_at = now
+            cj.last_error = None
+            run = CronJobRun(cron_job_id=cj.id, status="running", started_at=now)
+            db.add(run)
+            db.flush()
+
+    if cj.action == CVE_AUTO_PATCH:
+        if created:
+            await push_job_to_agents(
+                agent_ids=targets, job_payload_builder=lambda aid: build_agent_job_payload(created.job, aid),
+            )
+        return
 
     action = cj.action
     agent_ids = (cj.selector or {}).get("agent_ids") or []
@@ -211,6 +225,64 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
             run2.finished_at = done_at
             run2.error = str(e)
         raise
+
+
+def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
+    """Queue a bounded, targeted job in the same transaction as claiming its schedule."""
+    run = CronJobRun(cron_job_id=cron.id, started_at=now, finished_at=now, status="skipped")
+    db.add(run)
+    cve = (cron.payload or {}).get("cve")
+    owner = db.get(AppUser, cron.user_id)
+    targets = []
+    created = None
+    if owner is None or not owner.is_active or not is_admin(owner):
+        run.error = "Schedule owner no longer has admin privileges"
+        cron.status = "failed"
+        cron.last_error = run.error
+        cron.finished_at = now
+        return created, targets
+
+    selected = (cron.selector or {}).get("agent_ids") or []
+    scoped = filter_agent_ids_for_user(db, owner, selected)
+    # Lock hosts in a consistent order so two schedules for the same CVE
+    # cannot both queue unfinished work on the same host.
+    hosts = list(db.scalars(
+        select(Host.agent_id).where(Host.agent_id.in_(scoped)).order_by(Host.agent_id)
+        .with_for_update()
+    ))
+    matching = select(Job.id).where(Job.payload["cve"].as_string() == cve)
+    fail_queued_cve_patches(
+        db, matching.where(Job.payload["run_before_unix"].as_integer() <= int(now.timestamp())),
+        "Scheduled maintenance window expired before the host picked up the job", now,
+    )
+    busy = set(db.scalars(
+        select(JobRun.agent_id).join(Job, JobRun.job_id == Job.id).where(
+            Job.job_type == CVE_AUTO_PATCH, Job.payload["cve"].as_string() == cve,
+            JobRun.agent_id.in_(hosts), JobRun.status.in_(("queued", "running")),
+        )
+    ))
+    targets = [agent_id for agent_id in hosts if agent_id not in busy]
+    if targets:
+        created = create_job_with_runs(
+            db=db, job_type=CVE_AUTO_PATCH, agent_ids=targets, created_by=owner.username, commit=False,
+            payload={
+                "cve": cve, "cronjob_id": str(cron.id),
+                "run_before_unix": int((now + CVE_PICKUP_WINDOW).timestamp()),
+                "host_snapshots": snapshot_cve_targets(db, targets),
+            },
+        )
+        run.status = "success"
+        run.job_key = created.job_key
+    else:
+        run.error = "All selected hosts already have a pending run for this CVE" if busy else "No selected hosts remain"
+
+    next_run_at = _next_recurring_run_at(cron, after=now)
+    cron.last_error = None
+    if next_run_at is None:
+        cron.status, cron.finished_at = "done", now
+    else:
+        cron.status, cron.run_at = "scheduled", next_run_at
+    return created, targets
 
 
 def _schedule_payload(cj: CronJob) -> dict | None:

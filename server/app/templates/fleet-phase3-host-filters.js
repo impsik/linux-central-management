@@ -12,14 +12,15 @@
       throw new Error('phase3HostFiltersVuln.initHostFiltersVuln is required');
     }
 
-    let updateUpgradeControls = function () { };
+    let clearVulnerability = function () { };
 
     const uiOut = uiModule.initHostFiltersUi({
       getState: api.getState,
       setState: api.setState,
       syncSelectionState: api.syncSelectionState,
       applyHostFilters: api.applyHostFilters,
-      updateUpgradeControls: function () { updateUpgradeControls(); },
+      clearVulnerability: (render) => clearVulnerability(render),
+      reloadHosts: api.reloadHosts,
       getCurrentPermissions: api.getCurrentPermissions,
     }) || {};
 
@@ -32,14 +33,15 @@
       escapeHtml: api.escapeHtml,
       matchesGlob: api.matchesGlob,
       setVulnOpen: uiOut.setVulnOpen,
+      getLiveTargets: api.getLiveTargets,
+      getCurrentPermissions: api.getCurrentPermissions,
+      reviewHostTargets: api.reviewHostTargets,
     }) || {};
 
-    if (typeof vulnOut.updateUpgradeControls === 'function') {
-      updateUpgradeControls = vulnOut.updateUpgradeControls;
-    }
-
+    if (typeof vulnOut.clearVulnFilter === 'function') clearVulnerability = vulnOut.clearVulnFilter;
     return {
-      updateUpgradeControls: updateUpgradeControls,
+      updateUpgradeControls: vulnOut.updateUpgradeControls,
+      renderFilterChips: uiOut.renderFilterChips,
     };
   }
 

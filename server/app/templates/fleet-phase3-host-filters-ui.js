@@ -5,7 +5,8 @@
     const setState = typeof api.setState === 'function' ? api.setState : function () { };
     const syncSelectionState = typeof api.syncSelectionState === 'function' ? api.syncSelectionState : function (_, v) { return v; };
     const applyHostFilters = typeof api.applyHostFilters === 'function' ? api.applyHostFilters : function () { };
-    const updateUpgradeControls = typeof api.updateUpgradeControls === 'function' ? api.updateUpgradeControls : function () { };
+    const reloadHosts = api.reloadHosts || (() => {});
+    const clearVulnerability = api.clearVulnerability || (() => {});
     const getCurrentPermissions = typeof api.getCurrentPermissions === 'function' ? api.getCurrentPermissions : function () { return {}; };
 
     const searchEl = document.getElementById('host-search');
@@ -13,21 +14,19 @@
     const roleSel = document.getElementById('label-role');
     const ownerSel = document.getElementById('label-owner');
     const labelsClearBtn = document.getElementById('labels-clear');
-    const labelsSection = document.getElementById('labels-filter-section');
-    const labelsToggle = document.getElementById('labels-filter-toggle');
-    const labelsToggleBtn = document.getElementById('labels-toggle-btn');
-    const selectVisibleEl = document.getElementById('select-visible-hosts');
-    const vulnSection = document.getElementById('vuln-filter-section');
-    const vulnToggle = document.getElementById('vuln-filter-toggle');
-    const vulnToggleBtn = document.getElementById('vuln-toggle-btn');
-    const ansibleSection = document.getElementById('ansible-filter-section');
-    const ansibleToggle = document.getElementById('ansible-filter-toggle');
-    const ansibleToggleBtn = document.getElementById('ansible-toggle-btn');
+    const teamSel = document.getElementById('label-team');
+    const distributionSel = document.getElementById('host-distribution');
+    const statusSel = document.getElementById('host-status');
+    const attentionSel = document.getElementById('host-attention');
+    const sortSel = document.getElementById('hosts-sort');
+    const orderSel = document.getElementById('hosts-order');
+    const activeFiltersEl = document.getElementById('hosts-active-filters');
+    const chipsEl = document.getElementById('hosts-filter-chips');
+    const clearAllBtn = document.getElementById('hosts-clear-filters');
 
     const savedViewNameEl = document.getElementById('saved-view-name');
     const savedViewSelectEl = document.getElementById('saved-view-select');
     const savedViewSaveBtn = document.getElementById('saved-view-save');
-    const savedViewApplyBtn = document.getElementById('saved-view-apply');
     const savedViewDeleteBtn = document.getElementById('saved-view-delete');
     const savedViewSharedEl = document.getElementById('saved-view-shared');
     const savedViewDefaultEl = document.getElementById('saved-view-default');
@@ -36,25 +35,60 @@
     function st() { return getState() || {}; }
     function setPatch(patch) { setState(patch || {}); }
 
-    function setLabelsOpen(open) {
-      if (!labelsSection || !labelsToggleBtn) return;
-      labelsSection.classList.toggle('open', open);
-      labelsToggleBtn.textContent = open ? '−' : '+';
-      labelsToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    function bindDisclosure(buttonId, panelId) {
+      const button = document.getElementById(buttonId);
+      const panel = document.getElementById(panelId);
+      const setOpen = (open) => {
+        if (!button || !panel) return;
+        panel.hidden = !open;
+        button.setAttribute('aria-expanded', String(open));
+      };
+      if (button && panel) button.addEventListener('click', () => setOpen(panel.hidden));
+      return setOpen;
     }
 
-    function setAnsibleOpen(open) {
-      if (!ansibleSection || !ansibleToggleBtn) return;
-      ansibleSection.classList.toggle('open', open);
-      ansibleToggleBtn.textContent = open ? '−' : '+';
-      ansibleToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
+    bindDisclosure('labels-toggle-btn', 'labels-filter-body');
+    bindDisclosure('hosts-views-toggle', 'hosts-views-panel');
+    const setVulnOpen = bindDisclosure('vuln-toggle-btn', 'vuln-filter-body');
 
-    function setVulnOpen(open) {
-      if (!vulnSection || !vulnToggleBtn) return;
-      vulnSection.classList.toggle('open', open);
-      vulnToggleBtn.textContent = open ? '−' : '+';
-      vulnToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const facetControls = [
+      [distributionSel, 'Distribution'], [statusSel, 'Status'], [attentionSel, 'Needs attention'],
+      [teamSel, 'Team'], [ownerSel, 'Owner'], [envSel, 'Environment'], [roleSel, 'Role'],
+    ];
+
+    function renderFilterChips() {
+      if (!activeFiltersEl || !chipsEl) return;
+      const chips = [];
+      const query = (searchEl?.value || '').trim();
+      if (query) chips.push([searchEl.id, 'Search: ' + query, () => {
+        searchEl.value = '';
+        updateSearch();
+      }]);
+      for (const [control, label] of facetControls) {
+        if (!control?.value) continue;
+        const text = control.selectedOptions[0]?.textContent || control.value;
+        chips.push([control.id, label + ': ' + text, () => {
+          control.value = '';
+          onLabelsChanged();
+        }]);
+      }
+      if (st().vulnFilterLabel) chips.push(['vulnerability', st().vulnFilterLabel, () => clearVulnerability()]);
+      activeFiltersEl.hidden = !chips.length;
+      const focus = document.activeElement?.dataset?.hostFilterChip;
+      chipsEl.replaceChildren(...chips.map(([key, label, remove]) => {
+        const button = document.createElement('button');
+        button.className = 'btn hosts-filter-chip';
+        button.type = 'button';
+        button.dataset.hostFilterChip = key;
+        button.textContent = label + ' ×';
+        button.setAttribute('aria-label', 'Remove filter ' + label);
+        button.addEventListener('click', remove);
+        return button;
+      }));
+      if (focus) {
+        const chip = Array.from(chipsEl.children).find((button) => button.dataset.hostFilterChip === focus);
+        (chip || (chips.length ? chipsEl.firstElementChild : searchEl))?.focus();
+      }
     }
 
     let savedViewsCache = [];
@@ -85,7 +119,7 @@
         savedViewDefaultEl.disabled = !mayEdit;
         savedViewDefaultEl.checked = !!(view && view.is_default_startup);
       }
-      if (savedViewDeleteBtn) savedViewDeleteBtn.disabled = !mayEdit;
+      if (savedViewDeleteBtn) savedViewDeleteBtn.disabled = !view?.can_edit;
     }
 
     syncSavedViewPermissionControls(null);
@@ -126,16 +160,35 @@
         labelEnvFilter: envSel?.value || '',
         labelRoleFilter: roleSel?.value || '',
         labelOwnerFilter: ownerSel?.value || '',
+        team: teamSel?.value || '',
+        distribution: distributionSel?.value || '',
+        status: statusSel?.value || '',
+        attention: attentionSel?.value || '',
+        sort: sortSel?.value || 'hostname',
+        order: orderSel?.value || 'asc',
       };
     }
 
-    function setViewInUrl(name) {
+    function setViewInUrl(name, owner) {
       try {
         const u = new URL(window.location.href);
         if (name) u.searchParams.set('view', name);
         else u.searchParams.delete('view');
+        if (name && owner) u.searchParams.set('viewOwner', owner);
+        else u.searchParams.delete('viewOwner');
         window.history.replaceState({}, '', u.toString());
       } catch (_) { }
+    }
+
+    function setSelectValue(select, value) {
+      if (!select) return;
+      if (value && select.options && !Array.from(select.options).some((option) => option.value === value)) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = value;
+        select.appendChild(option);
+      }
+      select.value = value;
     }
 
     function applySavedView(view, opts) {
@@ -147,20 +200,30 @@
       const labelOwner = String(view.labelOwnerFilter || '');
 
       if (searchEl) searchEl.value = hostSearchQuery;
-      if (envSel) envSel.value = labelEnv;
-      if (roleSel) roleSel.value = labelRole;
-      if (ownerSel) ownerSel.value = labelOwner;
+      setSelectValue(envSel, labelEnv);
+      setSelectValue(roleSel, labelRole);
+      setSelectValue(ownerSel, labelOwner);
+      setSelectValue(teamSel, String(view.team || ''));
+      setSelectValue(distributionSel, String(view.distribution || ''));
+      if (statusSel) statusSel.value = String(view.status || '');
+      if (attentionSel) attentionSel.value = String(view.attention || '');
+
+      // Legacy views store no sort and retain the current table sort.
+      const previousSort = sortSel?.value;
+      const previousOrder = orderSel?.value;
+      if (sortSel && Array.from(sortSel.options || []).some((o) => o.value === view.sort)) sortSel.value = view.sort;
+      if (orderSel && ['asc', 'desc'].includes(view.order)) orderSel.value = view.order;
 
       syncSelectionState('hostSearchQuery', hostSearchQuery);
       syncSelectionState('labelEnvFilter', labelEnv);
       syncSelectionState('labelRoleFilter', labelRole);
       syncSelectionState('labelOwnerFilter', labelOwner);
       setPatch({ hostSearchQuery, labelEnvFilter: labelEnv, labelRoleFilter: labelRole, labelOwnerFilter: labelOwner });
+      if (st().vulnFilterLabel || st().vulnFilteredAgentIds) clearVulnerability(false);
       applyHostFilters();
+      if (previousSort !== sortSel?.value || previousOrder !== orderSel?.value) reloadHosts();
 
-      if (options.setUrl !== false) {
-        setViewInUrl(String(options.viewName || view.name || ''));
-      }
+      if (options.setUrl !== false) setViewInUrl(String(options.viewName || view.name || ''), options.owner);
     }
 
     function clearSavedViewSelection() {
@@ -170,36 +233,23 @@
       setSavedViewStatus('', null);
     }
 
-    if (searchEl) {
-      searchEl.addEventListener('input', function () {
-        const val = searchEl.value || '';
-        syncSelectionState('hostSearchQuery', val);
-        setPatch({ hostSearchQuery: val });
-        applyHostFilters();
-      });
+    function markSavedViewEdited() {
+      if (!savedViewSelectEl?.value) return;
+      setViewInUrl('');
+      setSavedViewStatus('View changed. Save current to keep these settings.', null);
     }
 
-    setLabelsOpen(false);
-    setAnsibleOpen(false);
-    setVulnOpen(false);
+    sortSel?.addEventListener('change', markSavedViewEdited);
+    orderSel?.addEventListener('change', markSavedViewEdited);
 
-    labelsToggle?.addEventListener('click', function (e) {
-      if (e.target && (e.target.id === 'label-env' || e.target.id === 'label-role' || e.target.id === 'label-owner')) return;
-      e.preventDefault();
-      const isOpen = labelsSection?.classList.contains('open');
-      setLabelsOpen(!isOpen);
-    });
-    ansibleToggle?.addEventListener('click', function (e) {
-      e.preventDefault();
-      const isOpen = ansibleSection?.classList.contains('open');
-      setAnsibleOpen(!isOpen);
-    });
-    vulnToggle?.addEventListener('click', function (e) {
-      if (e.target && (e.target.id === 'vuln-cve' || e.target.id === 'vuln-package' || e.target.id === 'vuln-version')) return;
-      e.preventDefault();
-      const isOpen = vulnSection?.classList.contains('open');
-      setVulnOpen(!isOpen);
-    });
+    function updateSearch() {
+      const val = searchEl?.value || '';
+      syncSelectionState('hostSearchQuery', val);
+      setPatch({ hostSearchQuery: val });
+      markSavedViewEdited();
+      applyHostFilters();
+    }
+    searchEl?.addEventListener('input', updateSearch);
 
     function onLabelsChanged() {
       const env = envSel?.value || '';
@@ -209,22 +259,29 @@
       syncSelectionState('labelRoleFilter', role);
       syncSelectionState('labelOwnerFilter', owner);
       setPatch({ labelEnvFilter: env, labelRoleFilter: role, labelOwnerFilter: owner });
+      markSavedViewEdited();
       applyHostFilters();
     }
     envSel?.addEventListener('change', onLabelsChanged);
     roleSel?.addEventListener('change', onLabelsChanged);
     ownerSel?.addEventListener('change', onLabelsChanged);
-    labelsClearBtn?.addEventListener('click', function (e) {
-      e.preventDefault();
-      if (envSel) envSel.value = '';
-      if (roleSel) roleSel.value = '';
-      if (ownerSel) ownerSel.value = '';
-      syncSelectionState('labelEnvFilter', '');
-      syncSelectionState('labelRoleFilter', '');
-      syncSelectionState('labelOwnerFilter', '');
-      setPatch({ labelEnvFilter: '', labelRoleFilter: '', labelOwnerFilter: '' });
+    for (const control of [teamSel, distributionSel, statusSel, attentionSel]) {
+      control?.addEventListener('change', onLabelsChanged);
+    }
+    labelsClearBtn?.addEventListener('click', () => {
+      for (const control of [envSel, roleSel, ownerSel, teamSel]) if (control) control.value = '';
+      onLabelsChanged();
       clearSavedViewSelection();
-      applyHostFilters();
+    });
+    clearAllBtn?.addEventListener('click', () => {
+      if (searchEl) searchEl.value = '';
+      syncSelectionState('hostSearchQuery', '');
+      setPatch({ hostSearchQuery: '' });
+      for (const [control] of facetControls) if (control) control.value = '';
+      clearVulnerability(false);
+      onLabelsChanged();
+      clearSavedViewSelection();
+      searchEl?.focus();
     });
 
     savedViewSaveBtn?.addEventListener('click', async function (e) {
@@ -252,30 +309,15 @@
         await fetchSavedViews();
         refreshSavedViewsUi();
         const saved = (savedViewsCache || []).find((it) => it && it.name === name && !!it.can_edit);
-        if (savedViewSelectEl && saved) savedViewSelectEl.value = viewKey(saved);
+        if (savedViewSelectEl && saved) {
+          savedViewSelectEl.value = viewKey(saved);
+          setViewInUrl(saved.name, saved.owner_username);
+          syncSavedViewPermissionControls(saved);
+        }
         setSavedViewStatus(`Saved view "${name}".`, 'success');
       } catch (err) {
         setSavedViewStatus((err && err.message) ? err.message : 'Failed to save view', 'error');
       }
-    });
-
-    savedViewApplyBtn?.addEventListener('click', function (e) {
-      e.preventDefault();
-      const key = String(savedViewSelectEl?.value || '').trim();
-      if (!key) {
-        setSavedViewStatus('Select a saved view first.', 'error');
-        return;
-      }
-      const view = (savedViewsCache || []).find((it) => viewKey(it) === key);
-      if (!view) {
-        setSavedViewStatus('Saved view not found.', 'error');
-        refreshSavedViewsUi();
-        return;
-      }
-      applySavedView(view.payload || {}, { viewName: String(view.name || '') });
-      if (savedViewNameEl) savedViewNameEl.value = String(view.name || '');
-      syncSavedViewPermissionControls(view);
-      setSavedViewStatus(`Applied view "${String(view.name || '')}".`, 'success');
     });
 
     savedViewDeleteBtn?.addEventListener('click', async function (e) {
@@ -300,6 +342,8 @@
         if (!r.ok) throw new Error(`delete failed (${r.status})`);
         await fetchSavedViews();
         refreshSavedViewsUi();
+        clearSavedViewSelection();
+        if (savedViewNameEl) savedViewNameEl.value = '';
         setSavedViewStatus(`Deleted view "${String(view.name || '')}".`, 'success');
       } catch (err) {
         setSavedViewStatus((err && err.message) ? err.message : 'Failed to delete view', 'error');
@@ -316,7 +360,8 @@
       if (!view) return;
       if (savedViewNameEl) savedViewNameEl.value = String(view.name || '');
       syncSavedViewPermissionControls(view);
-      setSavedViewStatus('Click Apply to use selected view.', null);
+      applySavedView(view.payload || {}, { viewName: view.name, owner: view.owner_username });
+      setSavedViewStatus(`Applied view "${view.name}".`, 'success');
     });
 
     (async () => {
@@ -326,11 +371,10 @@
 
         let target = null;
         try {
-          const q = new URL(window.location.href).searchParams.get('view');
-          const qv = String(q || '').trim();
-          if (qv) {
-            target = (savedViewsCache || []).find((it) => String(it?.name || '') === qv) || null;
-          }
+          const { searchParams } = new URL(window.location.href);
+          const name = searchParams.get('view');
+          const owner = searchParams.get('viewOwner');
+          if (name) target = savedViewsCache.find((view) => view.name === name && (!owner || view.owner_username === owner));
         } catch (_) { }
 
         if (!target) {
@@ -338,7 +382,7 @@
         }
 
         if (target) {
-          applySavedView(target.payload || {}, { viewName: String(target.name || '') });
+          applySavedView(target.payload || {}, { viewName: target.name, owner: target.owner_username });
           if (savedViewSelectEl) savedViewSelectEl.value = viewKey(target);
           if (savedViewNameEl) savedViewNameEl.value = String(target.name || '');
           syncSavedViewPermissionControls(target);
@@ -349,22 +393,8 @@
       }
     })();
 
-    selectVisibleEl?.addEventListener('change', function () {
-      const nextSet = selectVisibleEl.checked ? new Set(st().lastRenderedAgentIds || []) : new Set();
-      syncSelectionState('selectedAgentIds', nextSet);
-      setPatch({ selectedAgentIds: nextSet });
-      applyHostFilters();
-      updateUpgradeControls();
-    });
-
-    return {
-      setVulnOpen: setVulnOpen,
-      setLabelsOpen: setLabelsOpen,
-      setAnsibleOpen: setAnsibleOpen,
-    };
+    return { renderFilterChips, setVulnOpen };
   }
 
-  w.phase3HostFiltersUi = {
-    initHostFiltersUi: initHostFiltersUi,
-  };
+  w.phase3HostFiltersUi = { initHostFiltersUi };
 })(window);

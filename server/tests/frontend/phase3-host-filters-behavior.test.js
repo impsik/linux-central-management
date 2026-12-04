@@ -67,6 +67,7 @@ describe('phase3 host-filter behavior flows', () => {
     run(vulnPath, win);
 
     const state = {
+      allHosts: [{ agent_id: 'a1' }],
       selectedAgentIds: new Set(['a1']),
       lastRenderedAgentIds: ['a1'],
       lastCveCheck: null,
@@ -81,22 +82,26 @@ describe('phase3 host-filter behavior flows', () => {
     doc.getElementById('vuln-cve').value = 'CVE-2025-1234';
     api.updateUpgradeControls();
     expect(doc.getElementById('upgrade-selected').disabled).toBe(true);
-    expect(doc.getElementById('upgrade-status').textContent).toContain('Run CVE check');
+    expect(doc.getElementById('upgrade-status').textContent).toContain('Search for this CVE');
 
     state.lastCveCheck = {
       cve: 'CVE-2025-1234',
-      resultsByAgentId: { a1: { packages: ['openssl'] } },
+      resultsByAgentId: { a1: { affected: true, packages: ['openssl'] } },
     };
     state.lastCveUnionPackages = ['openssl'];
     state.selectedCvePackages = new Set(['openssl']);
     api.updateUpgradeControls();
 
     expect(doc.getElementById('upgrade-selected').disabled).toBe(false);
+    expect(doc.getElementById('upgrade-selected').textContent).toBe('Review CVE fix…');
     expect(doc.getElementById('upgrade-status').textContent).toContain('Packages selected: 1');
     expect(doc.getElementById('upgrade-status').textContent).toContain('CVE: CVE-2025-1234');
   });
 
-  it('keeps CVE filter empty when no hosts are affected', async () => {
+  it.each([
+    ['unknown', [], 'No confirmed result on 1'],
+    ['awaiting_fix', ['a3'], 'Awaiting an available fix on 1'],
+  ])('shows CVE results without enabling upgrades for %s', async (status, matchedHosts, message) => {
     const doc = createDocument([
       'vuln-cve', 'vuln-package', 'vuln-version', 'vuln-apply', 'vuln-clear', 'vuln-status',
       'select-visible-hosts', 'upgrade-selected', 'upgrade-status', 'cve-packages-panel', 'cve-packages-list', 'cve-plan-summary',
@@ -126,51 +131,141 @@ describe('phase3 host-filter behavior flows', () => {
       applyHostFilters: () => { applyCount += 1; },
       pollJob: async () => ({
         runs: [
-          { agent_id: 'a1', status: 'success', stdout: '{"cve":"CVE-2026-3888","affected":false,"packages":[]}' },
-          { agent_id: 'a2', status: 'success', stdout: '{"cve":"CVE-2026-3888","affected":false,"packages":[]}' },
-          { agent_id: 'a3', status: 'success', stdout: '{"cve":"CVE-2026-3888","affected":false,"packages":[]}' },
+          { agent_id: 'a1', status: 'success', stdout: '{"cve":"CVE-2026-3888","status":"no_update","affected":false,"packages":[]}' },
+          { agent_id: 'a2', status: 'success', stdout: '{"cve":"CVE-2026-3888","status":"fix_installed","affected":false,"packages":[]}' },
+          { agent_id: 'a3', status: 'success', stdout: JSON.stringify({ status, affected: status === 'awaiting_fix', packages: [] }) },
         ],
       }),
     });
 
     doc.getElementById('vuln-cve').value = 'CVE-2026-3888';
-    await api.applyVulnFilter();
+    await api.applyVulnFilter(true);
 
-    expect(state.vulnFilteredAgentIds.size).toBe(0);
-    expect(state.selectedAgentIds.size).toBe(0);
-    expect(doc.getElementById('vuln-status').textContent).toContain('0/3 host(s) affected');
-    expect(doc.getElementById('vuln-status').textContent).toContain('Showing no hosts');
+    expect([...state.vulnFilteredAgentIds]).toEqual(matchedHosts);
+    expect(doc.getElementById('upgrade-selected').disabled).toBe(true);
+    expect(Array.from(state.selectedAgentIds)).toEqual(['a1']);
+    expect(doc.getElementById('vuln-status').textContent).toContain('Fix available on 0/3 hosts');
+    expect(doc.getElementById('vuln-status').textContent).toContain('Installed advisory on 1');
+    expect(doc.getElementById('vuln-status').textContent).toContain('No installed match on 1');
+    expect(doc.getElementById('vuln-status').textContent).toContain(message);
     expect(applyCount).toBe(1);
   });
 
-  it('select all visible hosts propagates selection + refresh callbacks', () => {
-    const doc = createDocument([
-      'host-search', 'label-env', 'label-role', 'labels-clear', 'labels-filter-section', 'labels-filter-toggle', 'labels-toggle-btn',
-      'select-visible-hosts', 'vuln-filter-section', 'vuln-filter-toggle', 'vuln-toggle-btn', 'ansible-filter-section', 'ansible-filter-toggle', 'ansible-toggle-btn',
-    ]);
-    const win = { window: null, document: doc, console };
+  it('keeps RPM architecture suffixes in a mixed CVE patch plan', async () => {
+    const doc = createDocument(['vuln-cve', 'vuln-status', 'cve-packages-panel', 'cve-packages-list', 'upgrade-selected']);
+    const win = {
+      window: null, document: doc, console,
+      fetch: async () => ({ ok: true, json: async () => ({ job_id: 'mixed' }) }),
+    };
     win.window = win;
-    run(uiPath, win);
-
-    const state = { lastRenderedAgentIds: ['a1', 'a2'], selectedAgentIds: new Set() };
-    let applyCount = 0;
-    let upgradeCount = 0;
-
-    win.phase3HostFiltersUi.initHostFiltersUi({
+    run(vulnPath, win);
+    const state = { allHosts: [{ agent_id: 'ubuntu' }, { agent_id: 'rhel' }] };
+    const api = win.phase3HostFiltersVuln.initHostFiltersVuln({
       getState: () => state,
       setState: (patch) => Object.assign(state, patch),
-      syncSelectionState: (_, value) => value,
-      applyHostFilters: () => { applyCount += 1; },
-      updateUpgradeControls: () => { upgradeCount += 1; },
+      pollJob: async () => ({ runs: [
+        { agent_id: 'ubuntu', status: 'success', stdout: '{"affected":true,"packages":["libssl3t64:amd64"]}' },
+        { agent_id: 'rhel', status: 'success', stdout: '{"affected":true,"packages":["openssl-libs.x86_64"]}' },
+      ] }),
     });
+    doc.getElementById('vuln-cve').value = 'CVE-2026-3888';
+    await api.applyVulnFilter(true);
+    expect([...state.vulnFilteredAgentIds]).toEqual(['ubuntu', 'rhel']);
+    expect(state.lastCveUnionPackages).toEqual(['libssl3t64:amd64', 'openssl-libs.x86_64']);
+  });
 
-    const cb = doc.getElementById('select-visible-hosts');
-    cb.checked = true;
-    cb.dispatch('change');
+  it('looks up recorded CVE results without starting a live job', async () => {
+    const doc = createDocument(['vuln-cve', 'vuln-status', 'vuln-apply', 'vuln-check-live', 'upgrade-selected']);
+    const requests = [];
+    const win = {
+      window: null, document: doc, console, URLSearchParams,
+      fetch: async (url) => {
+        requests.push(url);
+        return { ok: true, json: async () => [
+          { agent_id: 'affected', affected: true, checked_at: '2026-11-22T10:00:00Z' },
+          { agent_id: 'known', affected: false, checked_at: '2026-11-22T09:00:00Z' },
+        ] };
+      },
+    };
+    win.window = win;
+    run(vulnPath, win);
+    const state = { allHosts: [{ agent_id: 'affected' }, { agent_id: 'known' }], selectedAgentIds: new Set(['known']) };
+    const api = win.phase3HostFiltersVuln.initHostFiltersVuln({
+      getState: () => state,
+      setState: (patch) => Object.assign(state, patch),
+    });
+    doc.getElementById('vuln-cve').value = 'CVE-2026-66046';
+    await api.applyVulnFilter();
+    expect(requests).toEqual(['/search/cve?cve=CVE-2026-66046&affected=false']);
+    expect(Array.from(state.vulnFilteredAgentIds)).toEqual(['affected']);
+    expect(Array.from(state.selectedAgentIds)).toEqual(['known']);
+    expect(doc.getElementById('vuln-status').textContent).toContain('Recorded results: 2');
+    expect(doc.getElementById('vuln-check-live').disabled).toBe(false);
+    expect(doc.getElementById('upgrade-selected').disabled).toBe(true);
 
-    expect(Array.from(state.selectedAgentIds)).toEqual(['a1', 'a2']);
-    expect(applyCount).toBe(1);
-    expect(upgradeCount).toBe(1);
+    state.selectedAgentIds.clear();
+    api.updateUpgradeControls();
+    expect(doc.getElementById('upgrade-selected').disabled).toBe(false);
+    expect(doc.getElementById('upgrade-selected').textContent).toBe('Check for a fix');
+  });
+
+  it('checks missing online CVE results and keeps saved matches', async () => {
+    const doc = createDocument(['vuln-cve', 'vuln-status', 'vuln-apply', 'vuln-check-live']);
+    const requests = [];
+    const win = {
+      window: null, document: doc, console, URLSearchParams,
+      fetch: async (url, opts) => {
+        requests.push([url, opts?.body]);
+        return { ok: true, json: async () => url === '/jobs/cve-check'
+          ? { job_id: 'job' }
+          : [{ agent_id: 'saved', affected: true }] };
+      },
+    };
+    win.window = win;
+    run(vulnPath, win);
+    const state = {};
+    const api = win.phase3HostFiltersVuln.initHostFiltersVuln({
+      getState: () => state,
+      setState: (patch) => Object.assign(state, patch),
+      getLiveTargets: () => ['saved', 'rhel'],
+      getCurrentPermissions: () => ({ can_manage_packages: true }),
+      pollJob: async () => ({ runs: [
+        { agent_id: 'rhel', status: 'success', stdout: '{"affected":true,"packages":["webkit2gtk3-jsc.x86_64"]}' },
+      ] }),
+    });
+    doc.getElementById('vuln-cve').value = 'CVE-2023-4860';
+    await api.applyVulnFilter();
+    expect(requests.map(([url]) => url)).toEqual(['/search/cve?cve=CVE-2023-4860&affected=false', '/jobs/cve-check']);
+    expect(JSON.parse(requests[1][1])).toEqual({ agent_ids: ['rhel'], cve: 'CVE-2023-4860' });
+    expect([...state.vulnFilteredAgentIds]).toEqual(['rhel', 'saved']);
+    expect(state.lastCveUnionPackages).toEqual(['webkit2gtk3-jsc.x86_64']);
+    expect(doc.getElementById('vuln-status').textContent).toContain('Fix available on 1/1 hosts');
+  });
+
+  it('preserves the host list and skips live checks on an empty read-only search', async () => {
+    const doc = createDocument(['vuln-cve', 'vuln-status', 'vuln-apply', 'vuln-check-live']);
+    const requests = [];
+    const win = {
+      window: null, document: doc, console, URLSearchParams,
+      fetch: async (url) => {
+        requests.push(url);
+        return { ok: true, json: async () => [] };
+      },
+    };
+    win.window = win;
+    run(vulnPath, win);
+    const state = {};
+    const api = win.phase3HostFiltersVuln.initHostFiltersVuln({
+      getState: () => state,
+      setState: (patch) => Object.assign(state, patch),
+      getLiveTargets: () => ['rhel'],
+      getCurrentPermissions: () => ({ can_manage_packages: false }),
+    });
+    doc.getElementById('vuln-cve').value = 'CVE-2023-4860';
+    await api.applyVulnFilter();
+    expect(requests).toEqual(['/search/cve?cve=CVE-2023-4860&affected=false']);
+    expect(state.vulnFilteredAgentIds).toBeNull();
+    expect(doc.getElementById('vuln-check-live').disabled).toBe(true);
   });
 
   it('label clear resets env/role filters and reapplies filtering', () => {

@@ -20,6 +20,8 @@ services:
     build:
       context: ../..
       dockerfile: server/Dockerfile
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     env_file:
       - .env
     environment:
@@ -112,9 +114,8 @@ services:
       - ${FLEET_ENROLLMENT_PKI_DIR:-/etc/fleet-pki/enrollment}:/run/fleet-enrollment:ro
       - ../../ansible:/ansible:ro
       - ../../ansible_logs:/ansible_logs
-      # Optional: mount SSH keys for in-container Ansible.
-      # Set SSH_DIR in deploy/docker/.env (example: SSH_DIR=/home/youruser/.ssh)
-      - ${SSH_DIR:-/root/.ssh}:/root/.ssh:ro
+      # Optional dedicated directory for in-container Ansible. Never mount root's SSH directory by default.
+      - ${SSH_DIR:-../../ansible/.ssh}:/home/fleet/.ssh:ro
 
 volumes:
   fleet_postgres_data:

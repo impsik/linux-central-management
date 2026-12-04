@@ -106,6 +106,59 @@ def test_user_presence_search_and_fleet_lock_targets_online_matches(monkeypatch)
             assert [run.agent_id for run in runs] == ["srv-online"]
 
 
+def test_operator_can_control_selected_visible_accounts_but_readonly_cannot(monkeypatch):
+    app = _boot_app(monkeypatch)
+
+    from app.db import SessionLocal
+    from app.models import AppUser, Host, HostUser, Job, JobRun
+    from app.routers.auth import pwd_context
+    from fastapi.testclient import TestClient
+
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            for role in ("operator", "readonly"):
+                db.add(AppUser(username=role, role=role, password_hash=pwd_context.hash("test-password")))
+            for aid, owner in (("assigned", "operator"), ("unassigned", "another")):
+                host = Host(agent_id=aid, hostname=aid, labels={"owner": owner}, last_seen=datetime.now(timezone.utc))
+                db.add(host)
+                db.flush()
+                db.add(HostUser(host_id=host.id, username="linux-account", uid=1001, gid=1001))
+            db.commit()
+
+        def login(role):
+            response = client.post("/auth/login", json={"username": role, "password": "test-password"})
+            assert response.status_code == 200, response.text
+            return {"X-CSRF-Token": client.cookies.get("fleet_csrf")}
+
+        headers = login("operator")
+        assert client.get("/auth/me").json()["permissions"]["can_lock_users"] is True
+        endpoint = "/reports/user-presence/lock"
+        payload = {"username": "linux-account", "agent_ids": []}
+        assert client.post(endpoint, json=payload, headers=headers).status_code == 400
+        assert client.post(endpoint, json={**payload, "agent_ids": ["unassigned"]}, headers=headers).status_code == 400
+        assert client.post(endpoint, json={"username": "root", "agent_ids": ["assigned"]}, headers=headers).status_code == 400
+        assert client.post("/hosts/unassigned/users/linux-account/lock?wait=false", headers=headers).status_code == 404
+
+        response = client.post(endpoint, json={**payload, "agent_ids": ["assigned", "unassigned"]}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["targets"] == ["assigned"]
+        assert response.json()["unknown_or_unmatched"] == ["unassigned"]
+        unlock = client.post("/hosts/assigned/users/linux-account/unlock?wait=false", headers=headers)
+        assert unlock.status_code == 200, unlock.text
+
+        headers = login("readonly")
+        assert client.get("/auth/me").json()["permissions"]["can_lock_users"] is False
+        assert client.post(endpoint, json={**payload, "agent_ids": ["assigned"]}, headers=headers).status_code == 403
+        assert client.post("/hosts/assigned/users/linux-account/lock?wait=false", headers=headers).status_code == 403
+        with SessionLocal() as db:
+            runs = db.execute(
+                select(Job.job_type, JobRun.agent_id)
+                .join(JobRun, JobRun.job_id == Job.id)
+                .where(JobRun.agent_id.in_(["assigned", "unassigned"]))
+            ).all()
+            assert set(runs) == {("user-lock", "assigned"), ("user-unlock", "assigned")}
+
+
 def test_service_presence_action_targets_online_selected_hosts(monkeypatch):
     app = _boot_app(monkeypatch)
 

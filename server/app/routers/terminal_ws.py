@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import suppress
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -16,6 +17,8 @@ from ..services.audit import log_event
 from ..services.hosts import resolve_host_target
 from ..services.user_scopes import is_host_visible_to_user
 from ..terminal_pipe import raw_pipe
+from ..terminal_ssh import ssh_console
+from .sshkeys import personal_console_keys
 
 logger = logging.getLogger(__name__)
 
@@ -301,6 +304,22 @@ async def ws_terminal(ws: WebSocket, agent_id: str) -> None:
             await ws.close(code=1008, reason="Terminal disabled")
             return
 
+        ssh_user = ws.query_params.get('ssh_user')
+        ssh_slots = ws.query_params.get('ssh_keys')
+        keys = []
+        if ssh_user is not None or ssh_slots is not None:
+            slots = (ssh_slots or '').split(',')
+            saved = personal_console_keys(user)
+            if (not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]{0,31}', ssh_user or '')
+                    or len(set(slots)) != len(slots) or any(slot not in saved for slot in slots)):
+                _audit_terminal_event(db, action='terminal.session.denied', user=user, host=host,
+                                      agent_id=agent_id, ws=ws, role=role, term_access=term_access,
+                                      reason='invalid_ssh_console_credentials')
+                await ws.send_text('[ERROR] Choose a Linux login and one or more saved Console SSH keys.\r\n')
+                await ws.close(code=4403, reason='Invalid Console SSH credentials')
+                return
+            keys = [saved[slot] for slot in slots]
+
         logger.info("Connecting to agent terminal: agent_id=%s url=%s", agent_id, agent_url)
         _audit_terminal_event(
             db,
@@ -313,7 +332,10 @@ async def ws_terminal(ws: WebSocket, agent_id: str) -> None:
             term_access=term_access,
             connect_target=connect_to,
         )
-        await raw_pipe(ws, agent_url, headers={"X-Fleet-Terminal-Token": term_token}, allow_input=allow_input)
+        if keys:
+            await ssh_console(ws, connect_to, agent_id, ssh_user, keys)
+        else:
+            await raw_pipe(ws, agent_url, headers={"X-Fleet-Terminal-Token": term_token}, allow_input=allow_input)
         _audit_terminal_event(
             db,
             action="terminal.session.closed",

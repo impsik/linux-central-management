@@ -17,25 +17,26 @@ jobs:
 
     steps:
       - name: Checkout (full history for secret scanning)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           # Pin to patched stdlib release required by current govulncheck advisories.
-          go-version: '1.26.6'
+          go-version: '1.27.4'
           cache: false
 
       - name: Install security tooling
@@ -43,31 +44,41 @@ jobs:
           set -euo pipefail
           python -m pip install --upgrade pip
           pip install semgrep pip-audit
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Secret scan (full git history)
-        uses: gitleaks/gitleaks-action@v2
+        if: ${{ !cancelled() }}
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITLEAKS_ENABLE_COMMENTS: "false"
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "true"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: SAST scan (Semgrep)
-        run: semgrep --config auto .
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          # Keep the reviewed xterm payload fixed while its minified line carries a targeted rule exception.
+          printf '%s  server/app/static/js/xterm.js\n' 86a9a5b1334c0a188a2b597285573bf040e7ea7b21a5d9d2c31c1581707aaafc | sha256sum --check
+          semgrep scan --config p/default --metrics off --error .
 
       - name: Python dependency vulnerabilities
+        if: ${{ !cancelled() }}
         run: pip-audit -r server/requirements.txt
 
-      - name: Node dependency vulnerabilities (prod deps)
-        run: npm audit --omit=dev
+      - name: Node dependency vulnerabilities
+        if: ${{ !cancelled() }}
+        run: npm audit
 
       - name: Go vulnerability check
+        if: ${{ !cancelled() }}
         working-directory: agent
         run: govulncheck ./...
 
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@v0.35.0
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           version: v0.70.0
           cache: false
@@ -78,7 +89,8 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Trivy config scan (IaC)
-        uses: aquasecurity/trivy-action@v0.35.0
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           version: v0.70.0
           cache: false

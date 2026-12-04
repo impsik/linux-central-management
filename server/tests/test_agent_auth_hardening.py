@@ -81,7 +81,7 @@ def _agent_hmac_headers(token: str, method: str, target: str, body: bytes = b'')
 def test_insecure_no_token_mode_is_loopback_only(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=True, token='')
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as remote_client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as remote_client:
         r = remote_client.post('/agent/register', json=_register_payload())
         assert r.status_code == 401, r.text
         assert 'Agent token required' in r.text
@@ -95,7 +95,7 @@ def test_insecure_no_token_mode_is_loopback_only(monkeypatch):
 def test_agent_routes_require_token_when_configured(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         no_token = client.post('/agent/register', json=_register_payload())
         assert no_token.status_code == 401, no_token.text
 
@@ -125,7 +125,7 @@ def test_agent_routes_require_token_when_configured(monkeypatch):
 def test_agent_register_issues_per_agent_token(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         reg = client.post(
             '/agent/register',
             json=_register_payload('srv-token'),
@@ -157,7 +157,7 @@ def test_agent_register_issues_per_agent_token(monkeypatch):
 def test_per_agent_token_cannot_claim_another_agent_id(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         reg = client.post(
             '/agent/register',
             json=_register_payload('srv-bound'),
@@ -180,7 +180,7 @@ def test_per_agent_token_cannot_claim_another_agent_id(monkeypatch):
 def test_per_agent_token_requires_agent_id_header(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         reg = client.post(
             '/agent/register',
             json=_register_payload('srv-header'),
@@ -199,7 +199,7 @@ def test_per_agent_token_requires_agent_id_header(monkeypatch):
 def test_per_agent_hmac_can_be_required(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123', hmac_required=True)
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         agent_token = _register_agent(client, 'srv-hmac')
         target = '/agent/heartbeat?agent_id=srv-hmac'
 
@@ -260,7 +260,7 @@ def test_agent_hmac_body_disconnect_is_auth_failure(monkeypatch):
 def test_shared_token_can_rebind_existing_agent_during_migration(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         old_token = _register_agent(client, 'srv-bound-existing')
 
         rebound = client.post(
@@ -291,7 +291,7 @@ def test_shared_token_rebind_can_be_disabled(monkeypatch):
         allow_shared_rebind=False,
     )
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         agent_token = _register_agent(client, 'srv-bound-existing')
 
         denied = client.post(
@@ -317,7 +317,7 @@ def test_shared_token_rebind_can_be_disabled(monkeypatch):
 def test_shared_token_runtime_is_rejected_and_audited(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         agent_token = _register_agent(client, 'known-agent')
         missing = client.post(
             '/agent/heartbeat?agent_id=missing-agent',
@@ -350,7 +350,7 @@ def test_shared_token_runtime_can_be_temporarily_allowed(monkeypatch):
         allow_shared_runtime=True,
     )
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         _register_agent(client, 'missing-agent')
         missing = client.post(
             '/agent/heartbeat?agent_id=still-missing',
@@ -390,7 +390,7 @@ def test_each_agent_route_rejects_missing_token_when_configured(monkeypatch):
         ),
     ]
 
-    with TestClient(app, client=('192.168.100.50', 12345)) as client:
+    with TestClient(app, client=('10.42.0.50', 12345)) as client:
         for method, path, kwargs in requests:
             response = getattr(client, method)(path, **kwargs)
             assert response.status_code == 401, f'{method.upper()} {path}: {response.text}'
@@ -399,7 +399,7 @@ def test_each_agent_route_rejects_missing_token_when_configured(monkeypatch):
 def test_agent_register_prefers_reported_guest_ip_over_request_peer(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.1', 12345)) as client:
+    with TestClient(app, client=('10.42.0.1', 12345)) as client:
         payload = _register_payload('srv-ip')
         payload['ip_addresses'] = ['127.0.0.1', '192.16.1.25']
         ok = client.post(
@@ -419,7 +419,7 @@ def test_agent_register_prefers_reported_guest_ip_over_request_peer(monkeypatch)
 def test_agent_register_ip_change_is_audited(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.1', 12345)) as client:
+    with TestClient(app, client=('10.42.0.1', 12345)) as client:
         payload = _register_payload('srv-ip-change')
         payload['ip_addresses'] = ['192.16.1.25']
         first = client.post(
@@ -449,14 +449,14 @@ def test_agent_register_ip_change_is_audited(monkeypatch):
             assert event.meta['old_ip'] == '192.16.1.25'
             assert event.meta['new_ip'] == '192.16.1.27'
             assert event.meta['reported_ip'] == '192.16.1.27'
-            assert event.meta['client_ip'] == '192.168.100.1'
+            assert event.meta['client_ip'] == '10.42.0.1'
             assert event.meta['auth_kind'] == 'per_agent'
 
 
 def test_agent_heartbeat_does_not_clobber_reported_guest_ip(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=False, token='shared-secret-123')
 
-    with TestClient(app, client=('192.168.100.1', 12345)) as client:
+    with TestClient(app, client=('10.42.0.1', 12345)) as client:
         payload = _register_payload('srv-heartbeat-ip')
         payload['ip_addresses'] = ['192.16.1.26']
         ok = client.post(
@@ -483,7 +483,7 @@ def test_agent_heartbeat_does_not_clobber_reported_guest_ip(monkeypatch):
             assert host.ip_address == '192.16.1.26'
 
 
-def test_all_agent_routes_have_router_level_auth_dependency(monkeypatch):
+def test_agent_routes_require_token_outside_bootstrap_and_redemption(monkeypatch):
     app = _boot_app(monkeypatch, insecure_no_token=True, token='')
     agent_auth = importlib.import_module('app.services.agent_auth')
 
@@ -493,12 +493,24 @@ def test_all_agent_routes_have_router_level_auth_dependency(monkeypatch):
     ]
     assert agent_routes, 'expected at least one /agent route'
 
-    enrollment_routes = {'/agent/enroll/bootstrap.py', '/agent/enroll/binary/{arch}', '/agent/enroll/redeem'}
-    assert enrollment_routes.issubset({route.path for route in agent_routes})
+    # The HTTPS bootstrap downloads are public. Enrollment redemption validates a
+    # one-time token. The enrollment and HTTPS update tests cover both contracts.
+    token_exempt = {
+        ('GET', '/agent/enroll/bootstrap.py'),
+        ('GET', '/agent/enroll/binary/{arch}'),
+        ('POST', '/agent/enroll/redeem'),
+        ('GET', '/agent/releases/migrate.py'),
+    }
+    registered = {(method, route.path) for route in agent_routes for method in route.methods}
+    assert token_exempt.issubset(registered)
+
+    def requires_agent_token(dependency):
+        return dependency.call is agent_auth.require_agent_token_dep or any(
+            requires_agent_token(child) for child in dependency.dependencies
+        )
+
     for route in agent_routes:
-        # Bootstrap artifacts are public; redemption has its own one-time token.
-        # Their authentication and replay protection are covered by test_host_enrollment.
-        if route.path in enrollment_routes:
-            continue
-        dep_calls = [getattr(dep, 'call', None) for dep in route.dependant.dependencies]
-        assert agent_auth.require_agent_token_dep in dep_calls, f'missing agent auth dependency on {route.path}'
+        for method in route.methods:
+            if (method, route.path) in token_exempt:
+                continue
+            assert requires_agent_token(route.dependant), f'missing agent auth dependency on {method} {route.path}'

@@ -1,5 +1,8 @@
 import importlib
 import sys
+from types import SimpleNamespace
+
+import pytest
 
 
 def _reload_app_modules():
@@ -140,6 +143,7 @@ def test_ad_search_uses_generic_attributes_for_generic_ldap_filters(monkeypatch)
         def __init__(self):
             self.entries = []
             self.searches = []
+            self.result = {"result": ad_mod.RESULT_SUCCESS}
 
         def search(self, search_base, search_filter, attributes, size_limit):
             self.searches.append(attributes)
@@ -170,6 +174,7 @@ def test_ad_search_falls_back_for_ad_attribute_rejection(monkeypatch):
         def __init__(self):
             self.entries = []
             self.searches = []
+            self.result = {"result": ad_mod.RESULT_SUCCESS}
 
         def search(self, search_base, search_filter, attributes, size_limit):
             self.searches.append(attributes)
@@ -186,6 +191,84 @@ def test_ad_search_falls_back_for_ad_attribute_rejection(monkeypatch):
         ["*", "+"],
     ]
     assert len(conn.entries) == 1
+
+
+def test_ad_search_rejects_partial_result_if_directory_is_unavailable():
+    ad_mod = importlib.import_module("app.services.ad_auth")
+    conn = SimpleNamespace(entries=[object()], result={"result": ad_mod.RESULT_UNAVAILABLE}, search=lambda **_: True)
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        ad_mod._search_user(conn, "dc=example,dc=com", "(uid=alice)")
+
+
+@pytest.mark.parametrize("verify_user", [False, True])
+def test_ad_bind_reopens_after_socket_error_and_closes_connections(monkeypatch, verify_user):
+    ad_mod = importlib.import_module("app.services.ad_auth")
+    connections = []
+
+    class Conn:
+        def __init__(self, server, **kwargs):
+            self.server = server
+            self.closed = True
+            connections.append(self)
+
+        def bind(self, *, read_server_info):
+            assert read_server_info is not verify_user
+            if len(connections) == 1:
+                raise ad_mod.LDAPSocketOpenError("connection reset")
+            self.closed = False
+            return True
+
+        def unbind(self):
+            self.closed = True
+
+    monkeypatch.setattr(ad_mod, "Connection", Conn)
+    monkeypatch.setattr(ad_mod, "_LDAP_RETRY_DELAY", 0)
+    with ad_mod._bound_connection("ldap://dc.example.local", False, "alice", "test-password", verify_user=verify_user) as conn:
+        assert not conn.closed
+    assert len(connections) == 2
+    assert connections[0].server is not connections[1].server
+    assert all(conn.closed for conn in connections)
+
+
+@pytest.mark.parametrize(
+    "verify_user, outcomes, expected_error",
+    [
+        (True, [49], ValueError),
+        (False, [49], RuntimeError),
+        (True, [51, None], None),
+        (True, [52, 52], RuntimeError),
+    ],
+)
+def test_ad_bind_handles_directory_results(monkeypatch, verify_user, outcomes, expected_error):
+    ad_mod = importlib.import_module("app.services.ad_auth")
+    connections = []
+
+    class Conn:
+        def __init__(self, *args, **kwargs):
+            self.closed = True
+            self.code = outcomes[len(connections)]
+            connections.append(self)
+
+        def bind(self, **kwargs):
+            self.closed = False
+            self.result = {"result": self.code}
+            return self.code is None
+
+        def unbind(self):
+            self.closed = True
+
+    monkeypatch.setattr(ad_mod, "Connection", Conn)
+    monkeypatch.setattr(ad_mod, "_LDAP_RETRY_DELAY", 0)
+    connection = ad_mod._bound_connection("ldap://dc.example.local", False, "alice", "test-password", verify_user=verify_user)
+    if expected_error is None:
+        with connection:
+            pass
+    else:
+        with pytest.raises(expected_error):
+            with connection:
+                pytest.fail("A failed LDAP bind must not establish an authenticated connection")
+    assert len(connections) == len(outcomes)
+    assert all(conn.closed for conn in connections)
 
 
 def test_ad_login_auto_creates_operator_user(monkeypatch):

@@ -19,16 +19,18 @@ def test_phase3_vuln_upgrade_status_copy_smoke():
     root = Path(__file__).resolve().parents[2]
     vuln_js = (root / "server" / "app" / "templates" / "fleet-phase3-host-filters-vuln.js").read_text(encoding="utf-8")
 
-    # CVE flow status lines used by UI and support docs/operators.
-    assert 'Running CVE check…' in vuln_js
-    assert 'CVE check started (job_id: ' in vuln_js
+    # The lookup reads recorded results and can check online hosts for a fix.
+    assert "'/search/cve?'" in vuln_js
+    assert "if (cve && (live || targets.length))" in vuln_js
+    assert "fetch('/jobs/cve-check', { method: 'POST'" in vuln_js
+    assert 'Running live CVE check…' in vuln_js
     assert 'Enter a CVE or a package name.' in vuln_js
 
     # Upgrade status rendering strings (package mode + CVE mode)
-    assert 'Starting CVE upgrade on ' in vuln_js
-    assert 'Starting upgrade of ' in vuln_js
+    assert 'Review CVE fix…' in vuln_js
+    assert 'Review package upgrade…' in vuln_js
     assert 'Selected: ' in vuln_js
-    assert 'Run CVE check to see affected packages.' in vuln_js
+    assert 'Check for a fix' in vuln_js
 
     # Package tokens from CVE output must be normalized before UI selection/job payload.
     assert 'function normalizePackageToken' in vuln_js

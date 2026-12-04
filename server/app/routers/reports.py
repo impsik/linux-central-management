@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
@@ -14,10 +16,12 @@ from ..config import settings
 from ..db import SessionLocal, get_db
 from ..deps import require_ui_user
 from ..models import Host, HostPackageUpdate, HostUser, JobRun
+from ..services.cve_patch_history import CVE_ID, list_cve_patch_history
+from ..services.package_history import PACKAGE_HISTORY_EXPORT_LIMIT, PackageHistoryFilters, list_package_history
 from ..services.cve_reporting import collect_high_severity_findings, merge_findings_by_package
 from ..services.db_utils import transaction
 from ..services.audit import log_event
-from ..services.hosts import is_host_online
+from ..services.hosts import is_host_online, package_update_check_state, reboot_state
 from ..services.background import run_blocking
 from ..services.jobs import create_job_with_runs, push_job_to_agents
 from ..services.json_utils import loads_or
@@ -371,6 +375,9 @@ def hosts_updates_report(
             Host.labels,
             Host.last_seen,
             Host.reboot_required,
+            Host.reboot_status_known,
+            Host.reboot_checked_at,
+            Host.package_updates_checked_at,
             updates_total,
             updates_security,
         )
@@ -395,7 +402,7 @@ def hosts_updates_report(
         "last_seen": Host.last_seen,
     }
     col = sort_col_map[sort]
-    q = q.order_by(col.asc() if order == "asc" else col.desc())
+    q = q.order_by(col.asc() if order == "asc" else col.desc(), Host.agent_id.asc())
 
     all_rows = db.execute(q).all()
     visible_rows = [
@@ -428,6 +435,10 @@ def hosts_updates_report(
                 "last_seen": r.last_seen,
                 "is_online": is_online,
                 "reboot_required": bool(getattr(r, "reboot_required", False)),
+                "reboot_state": reboot_state(r),
+                "reboot_checked_at": r.reboot_checked_at,
+                "updates_checked_at": r.package_updates_checked_at,
+                "update_check_state": package_update_check_state(r.package_updates_checked_at, now),
                 "updates": int(r.updates or 0),
                 "security_updates": int(r.security_updates or 0),
             }
@@ -440,6 +451,37 @@ def hosts_updates_report(
         "offset": offset,
         "items": items,
     }
+
+
+@router.get("/cve-patch-history")
+def cve_patch_history(
+    cve: str = Query(default="", max_length=64),
+    host: str = Query(default="", max_length=255),
+    distribution: str = Query(default="", max_length=128),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    user=Depends(require_ui_user),
+):
+    cve = cve.strip().upper()
+    if cve and not CVE_ID.fullmatch(cve):
+        raise HTTPException(400, "Enter a CVE ID such as CVE-2026-66046")
+    return list_cve_patch_history(db, user, cve, limit=limit, offset=offset, host=host, distribution=distribution)
+
+
+class PackageHistoryPage(PackageHistoryFilters):
+    limit: int = Field(default=50, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
+
+
+@router.get("/package-history")
+def package_history(
+    filters: Annotated[PackageHistoryPage, Query()],
+    db: Session = Depends(get_db),
+    user=Depends(require_ui_user),
+):
+    return {**list_package_history(db, user, filters, limit=filters.limit, offset=filters.offset),
+            "export_limit": PACKAGE_HISTORY_EXPORT_LIMIT}
 
 
 @router.get("/cve-high-severity")
@@ -898,8 +940,14 @@ async def user_presence_action(
     username = (payload.username or "").strip()
     if not username:
         raise HTTPException(400, "username is required")
+    if username.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_-]+", username):
+        raise HTTPException(400, "Invalid username")
     if username == "root":
-        raise HTTPException(400, "Cannot lock root account")
+        raise HTTPException(400, "Cannot lock or unlock the root account")
+
+    requested = {str(a).strip() for a in (payload.agent_ids or []) if str(a).strip()}
+    if not requested and perms["role"] != "admin":
+        raise HTTPException(400, "Select at least one host")
 
     total, rows = _user_presence_rows(
         db=db,
@@ -911,7 +959,7 @@ async def user_presence_action(
         offset=0,
     )
 
-    requested = {str(a).strip() for a in (payload.agent_ids or []) if str(a).strip()}
+    rows = [row for row in rows if row["username"] == username]
     matched_agent_ids = {str(r["agent_id"]) for r in rows if r.get("agent_id")}
     if requested:
         unknown = sorted(requested - matched_agent_ids)

@@ -1,4 +1,27 @@
 (function (w) {
+  function buildInteractivePackageCommand(manager, action, packages) {
+    if (!Array.isArray(packages) || !packages.length ||
+        packages.some(name => typeof name !== 'string' || !/^[a-z0-9]/i.test(name) || /[^a-z0-9+._:~-]/i.test(name))) {
+      throw new Error('Select valid package names.');
+    }
+    if (!['upgrade', 'reinstall', 'remove'].includes(action)) throw new Error('Unsupported package action.');
+    const args = packages.map(name => "'" + name + "'").join(' ');
+    if (manager === 'dpkg') {
+      const apt = { upgrade: 'install --only-upgrade', reinstall: 'install --reinstall', remove: 'remove' };
+      return 'sudo apt-get ' + apt[action] + ' -- ' + args;
+    }
+    if (manager === 'rpm') {
+      // Resolve the RPM frontend on the actual terminal host.
+      return "sh -c 'for manager in dnf dnf5 yum; do if command -v \"$manager\" >/dev/null 2>&1; then exec sudo \"$manager\" " +
+        action + " -- \"$@\"; fi; done; echo \"DNF or YUM is required\" >&2; exit 127' fleet-packages " + args;
+    }
+    throw new Error('The host package manager is unknown. Refresh package inventory and try again.');
+  }
+
+  let packageListRequest = 0;
+  let packageInfoRequest = 0;
+  const inventoryRefreshes = new Set();
+
   function getState(ctx) {
     return (ctx && typeof ctx.getState === 'function') ? ctx.getState() : {};
   }
@@ -8,12 +31,37 @@
     ctx.setState(patch || {});
   }
 
+  function isPackageNavigationKey(event) {
+    return !event.defaultPrevented && !event.isComposing &&
+      !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  }
+
+  function focusPackage(list, card) {
+    const previous = list.querySelector('.package-card[tabindex="0"]');
+    if (previous && previous !== card) previous.tabIndex = -1;
+    card.tabIndex = 0;
+    card.focus();
+  }
+
+  function focusedPackage(list) {
+    const active = document.activeElement;
+    return active?.matches('.package-card') && list.contains(active) ? active : null;
+  }
+
+  function isPackagesOpen(ctx, agentId) {
+    return getState(ctx).currentAgentId === agentId &&
+      document.getElementById('packages-tab')?.classList.contains('active');
+  }
+
   function initPackagesSearch(ctx) {
     const el = document.getElementById('packages-search');
     const checkBtn = document.getElementById('packages-check-updates');
+    const refreshBtn = document.getElementById('packages-refresh-inventory');
     const clearBtn = document.getElementById('packages-search-clear');
-    const updatesOnlyEl = document.getElementById('packages-updates-only');
+    const updateFilterEl = document.getElementById('packages-update-filter');
     const cvesOnlyEl = document.getElementById('packages-cves-only');
+    const cveSeverityEl = document.getElementById('packages-cve-severity');
+    const cveSeverityFilter = document.getElementById('packages-cve-severity-filter');
     const sortEl = document.getElementById('packages-sort');
     const selectVisibleEl = document.getElementById('select-visible-packages');
     const interactiveEl = document.getElementById('pkg-interactive-terminal');
@@ -21,6 +69,48 @@
     const reinstallBtn = document.getElementById('pkg-reinstall-selected');
     const statusEl = document.getElementById('pkg-actions-status');
     if (!el) return;
+    initAutoremove(ctx);
+
+    const packagesTab = document.getElementById('packages-tab');
+    const packageList = document.getElementById('packages-list');
+    const packageInfo = document.getElementById('package-info');
+    function closePackageInfo() {
+      setState(ctx, { currentPackageName: null });
+      hidePackageInfo();
+      document.querySelectorAll('.package-card.active').forEach(card => card.classList.remove('active'));
+      el.focus({ preventScroll: true });
+    }
+
+    document.getElementById('package-info-close')?.addEventListener('click', closePackageInfo);
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (!packagesTab?.classList.contains('active') || !packageInfo || packageInfo.hidden) return;
+      if (document.querySelector('.modal-overlay.open, dialog[open]')) return;
+
+      event.preventDefault();
+      closePackageInfo();
+    }, true);
+
+    el.addEventListener('keydown', (event) => {
+      if (!isPackageNavigationKey(event) || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+      const cards = packageList?.querySelectorAll('.package-card');
+      if (!cards?.length) return;
+      event.preventDefault();
+      focusPackage(packageList, event.key === 'ArrowDown' ? cards[0] : cards[cards.length - 1]);
+    });
+
+    packageList?.addEventListener('keydown', (event) => {
+      if (!isPackageNavigationKey(event) || !event.target.matches('.package-card')) return;
+      const card = event.target;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (!event.repeat) void selectPackage(ctx, card.dataset.pkg);
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const next = event.key === 'ArrowDown' ? card.nextElementSibling : card.previousElementSibling;
+        if (next) focusPackage(packageList, next);
+      }
+    });
 
     function syncClearVisibility() {
       if (clearBtn) clearBtn.style.display = el.value ? 'inline-flex' : 'none';
@@ -38,6 +128,11 @@
       const st = getState(ctx);
       setState(ctx, { packagesSearchQuery: el.value || '' });
       syncClearVisibility();
+      if (packageList && isPackagesOpen(ctx, st.currentAgentId)) {
+        packageListRequest++;
+        packageList.innerHTML = '<div class="loading">Loading packages...</div>';
+        document.getElementById('packages-meta').textContent = '';
+      }
       if (st.packagesSearchTimer) clearTimeout(st.packagesSearchTimer);
       const timer = setTimeout(() => {
         const s2 = getState(ctx);
@@ -61,11 +156,10 @@
 
     syncClearVisibility();
 
-    updatesOnlyEl?.addEventListener('change', () => {
+    updateFilterEl?.addEventListener('change', () => {
       const st = getState(ctx);
-      setState(ctx, { packagesUpdatesOnly: !!updatesOnlyEl.checked, currentPackageName: null });
-      const infoEl = document.getElementById('package-info');
-      if (infoEl) infoEl.innerHTML = '';
+      setState(ctx, { packagesUpdateFilter: updateFilterEl.value, currentPackageName: null });
+      hidePackageInfo();
       if (st.currentAgentId && document.getElementById('packages-tab')?.classList.contains('active')) {
         void loadPackages(ctx, st.currentAgentId);
       }
@@ -73,9 +167,19 @@
 
     cvesOnlyEl?.addEventListener('change', () => {
       const st = getState(ctx);
-      setState(ctx, { packagesCvesOnly: !!cvesOnlyEl.checked, currentPackageName: null });
-      const infoEl = document.getElementById('package-info');
-      if (infoEl) infoEl.innerHTML = '';
+      if (cveSeverityEl) cveSeverityEl.value = '';
+      if (cveSeverityFilter) cveSeverityFilter.hidden = !cvesOnlyEl.checked;
+      setState(ctx, { packagesCvesOnly: cvesOnlyEl.checked, packagesCveSeverity: '', currentPackageName: null });
+      hidePackageInfo();
+      if (st.currentAgentId && document.getElementById('packages-tab')?.classList.contains('active')) {
+        void loadPackages(ctx, st.currentAgentId);
+      }
+    });
+
+    cveSeverityEl?.addEventListener('change', () => {
+      const st = getState(ctx);
+      setState(ctx, { packagesCveSeverity: cveSeverityEl.value, currentPackageName: null });
+      hidePackageInfo();
       if (st.currentAgentId && document.getElementById('packages-tab')?.classList.contains('active')) {
         void loadPackages(ctx, st.currentAgentId);
       }
@@ -112,6 +216,11 @@
       updatePkgActionControls();
     });
 
+    refreshBtn?.addEventListener('click', () => {
+      const agentId = getState(ctx).currentAgentId;
+      if (agentId) void refreshPackagesNow(ctx, agentId);
+    });
+
     checkBtn?.addEventListener('click', async (e) => {
       e.preventDefault();
       const st = getState(ctx);
@@ -138,12 +247,10 @@
       }
 
       try {
-        if (st.pkgInteractiveTerminal && ctx && typeof ctx.runInteractivePackageCommand === 'function') {
-          const ok = ctx.runInteractivePackageCommand(action, selected);
-          if (ok) {
-            if (statusEl) statusEl.textContent = `Interactive ${action} command sent to terminal.`;
-            return;
-          }
+        if (st.pkgInteractiveTerminal) {
+          ctx.openPackageTerminal(buildInteractivePackageCommand(st.packageManager, action, selected));
+          if (statusEl) statusEl.textContent = `Interactive ${action} command ready in Console.`;
+          return;
         }
 
         if (statusEl) statusEl.textContent = `${action} in progress…`;
@@ -156,7 +263,11 @@
         const raw = await r.text();
         let d = null; try { d = raw ? JSON.parse(raw) : null; } catch {}
         if (!r.ok) throw new Error((d && (d.detail || d.error)) || raw || `${action} failed (${r.status})`);
-        await w.pollJob((d && d.job_id) || '', statusEl, 180000);
+        const job = await w.pollJob((d && d.job_id) || '', statusEl, 180000);
+        const run = job?.runs?.find(run => run.agent_id === st.currentAgentId);
+        if (run?.status !== 'success') {
+          throw new Error(run?.error || run?.stderr_tail || 'The package manager did not complete the action.');
+        }
 
         // Refresh installed package inventory first (HostPackage.version), then update metadata.
         try {
@@ -203,36 +314,160 @@
     updatePkgActionControls();
   }
 
-  async function loadPackages(ctx, agentId) {
+  function initAutoremove(ctx) {
+    const button = document.getElementById('packages-autoremove');
+    const dialog = document.getElementById('packages-autoremove-dialog');
+    if (!button || !dialog) return;
+    const host = document.getElementById('packages-autoremove-host');
+    const status = document.getElementById('packages-autoremove-status');
+    const plan = document.getElementById('packages-autoremove-plan');
+    const confirm = document.getElementById('packages-autoremove-confirm');
+    const close = document.getElementById('packages-autoremove-cancel');
+    const packageStatus = document.getElementById('pkg-actions-status');
+    let preview = null;
+    let request = 0;
+
+    async function post(agentId, action, payload) {
+      const response = await fetch(`/hosts/${encodeURIComponent(agentId)}/packages/autoremove/${action}`, {
+        method: 'POST',
+        ...(payload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {}),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+      return result;
+    }
+
+    function checkRun(result, agentId) {
+      const run = result.runs?.find(entry => entry.agent_id === agentId);
+      if (run?.status !== 'success') {
+        throw new Error(run?.error || run?.stderr_tail || 'The package manager could not complete the request.');
+      }
+    }
+
+    dialog.addEventListener('close', () => {
+      ++request;
+      preview = null;
+    });
+
+    button.addEventListener('click', async () => {
+      const agentId = getState(ctx).currentAgentId;
+      if (!agentId || !ctx.canManagePackages?.() || dialog.open) return;
+      const id = ++request;
+      preview = null;
+      host.textContent = document.querySelector('#packages-tab .host-context-name')?.textContent || agentId;
+      status.textContent = 'Checking which dependencies are no longer needed…';
+      plan.hidden = true;
+      plan.textContent = '';
+      confirm.hidden = true;
+      confirm.disabled = true;
+      close.textContent = 'No, cancel';
+      dialog.showModal();
+      try {
+        const queued = await post(agentId, 'preview');
+        const result = await w.pollJob(queued.job_id, null, 90000);
+        if (id !== request || !dialog.open) return;
+        checkRun(result, agentId);
+        const { count, manager, plan: summary } = result.result || {};
+        if (!Number.isInteger(count) || count < 0 || !['apt', 'dnf'].includes(manager)) {
+          throw new Error('No removal plan was returned.');
+        }
+        if (queued.hostname) host.textContent = queued.hostname;
+        if (count === 0) {
+          status.textContent = 'No unused dependencies to remove.';
+          close.textContent = 'Close';
+          return;
+        }
+        if (!summary) throw new Error('No removal plan was returned.');
+        const packages = count === 1 ? '1 package' : `${count} packages`;
+        status.textContent = `${manager.toUpperCase()} would remove ${packages}. Review the list before confirming.`;
+        plan.textContent = summary;
+        plan.hidden = false;
+        preview = { agentId, jobId: queued.job_id, packages };
+        confirm.textContent = `Yes, remove ${packages}`;
+        confirm.hidden = false;
+        confirm.disabled = false;
+      } catch (error) {
+        if (id === request && dialog.open) {
+          status.textContent = `Could not preview removal. ${error.message}`;
+          close.textContent = 'Close';
+        }
+      }
+    });
+
+    confirm.addEventListener('click', async () => {
+      if (!preview || confirm.disabled) return;
+      const { agentId, jobId, packages } = preview;
+      confirm.disabled = true;
+      close.disabled = true;
+      status.textContent = 'Confirming removal…';
+      try {
+        const queued = await post(agentId, 'apply', { preview_job_id: jobId, confirmed: true });
+        close.disabled = false;
+        dialog.close();
+        button.disabled = true;
+        if (isPackagesOpen(ctx, agentId)) packageStatus.textContent = 'Removing unused dependencies…';
+        const result = await w.pollJob(queued.job_id, null, 330000);
+        checkRun(result, agentId);
+        if (isPackagesOpen(ctx, agentId)) {
+          await refreshPackagesNow(ctx, agentId);
+          if (isPackagesOpen(ctx, agentId)) packageStatus.textContent = `Removed ${packages}.`;
+        }
+      } catch (error) {
+        if (dialog.open) {
+          status.textContent = `Could not confirm removal. ${error.message}`;
+          confirm.disabled = false;
+        } else if (isPackagesOpen(ctx, agentId)) {
+          packageStatus.textContent = `Removal could not be confirmed. ${error.message}`;
+        }
+      } finally {
+        close.disabled = false;
+        button.disabled = false;
+      }
+    });
+    dialog.addEventListener('cancel', event => {
+      if (close.disabled) event.preventDefault();
+    });
+  }
+
+  async function loadPackages(ctx, agentId, { refreshIfMissing = false } = {}) {
     const listEl = document.getElementById('packages-list');
     const metaEl = document.getElementById('packages-meta');
     const infoEl = document.getElementById('package-info');
     if (!listEl || !metaEl || !infoEl) return;
+    const autoremoveButton = document.getElementById('packages-autoremove');
+    if (autoremoveButton) autoremoveButton.hidden = !ctx.canManagePackages?.();
 
+    const request = ++packageListRequest;
     const st = getState(ctx);
-    listEl.innerHTML = '<div class="loading">Loading packages...</div>';
-    metaEl.textContent = '';
+    if (refreshIfMissing) {
+      const refreshBtn = document.getElementById('packages-refresh-inventory');
+      if (refreshBtn) refreshBtn.disabled = inventoryRefreshes.has(agentId);
+      const statusEl = document.getElementById('pkg-actions-status');
+      if (statusEl) statusEl.textContent = inventoryRefreshes.has(agentId) ? 'Refreshing package inventory…' : '';
+    }
+    if (!focusedPackage(listEl)) {
+      listEl.innerHTML = '<div class="loading">Loading packages...</div>';
+      metaEl.textContent = '';
+    }
 
     try {
       const q = (st.packagesSearchQuery || '').trim();
       const params = new URLSearchParams();
       if (q) params.set('search', q);
-      if (st.packagesUpdatesOnly) params.set('upgradable_only', 'true');
-      if (st.packagesCvesOnly) params.set('cves_only', 'true');
-      params.set('limit', st.packagesCvesOnly ? '2000' : '500');
+      if (st.packagesUpdateFilter === 'all') params.set('upgradable_only', 'true');
+      else if (st.packagesUpdateFilter) params.set('update_type', st.packagesUpdateFilter);
+      if (st.packagesCvesOnly) {
+        params.set('cves_only', 'true');
+        if (st.packagesCveSeverity) params.set('cve_severity', st.packagesCveSeverity);
+      }
+      params.set('limit', '2000');
       const resp = await fetch(`/hosts/${agentId}/packages?${params.toString()}`);
       if (!resp.ok) throw new Error(resp.statusText);
 
       const data = await resp.json();
+      if (request !== packageListRequest) return;
+      if (getState(ctx).currentAgentId === agentId) setState(ctx, { packageManager: data.package_manager || null });
       let pkgs = data.packages || [];
-      // Defensive client-side filter: in "Updates only", hide rows where installed==candidate.
-      if (st.packagesUpdatesOnly) {
-        pkgs = pkgs.filter((p) => {
-          const cand = (p && p.candidate_version != null) ? String(p.candidate_version).trim() : '';
-          const inst = (p && p.version != null) ? String(p.version).trim() : '';
-          return !!cand && cand !== inst;
-        });
-      }
       if (st.packagesCvesOnly) {
         pkgs = pkgs.filter((p) => Array.isArray(p && p.cves) && p.cves.length > 0);
       }
@@ -260,39 +495,67 @@
 
       metaEl.textContent = `Showing ${pkgs.length} of ${total}${collectedAt ? ` (inventory: ${new Date(collectedAt).toLocaleString()})` : ''}${updatesCheckedAt ? ` • updates checked: ${new Date(updatesCheckedAt).toLocaleString()}` : ''}.`;
 
-      const selected = (st.selectedPackages instanceof Set) ? st.selectedPackages : new Set();
+      const current = getState(ctx);
+      const activePackage = pkgs.some(p => p.name === current.currentPackageName) ? current.currentPackageName : null;
+      if (current.currentPackageName && !activePackage) {
+        setState(ctx, { currentPackageName: null });
+        hidePackageInfo();
+      }
+      const selected = (current.selectedPackages instanceof Set) ? current.selectedPackages : new Set();
+      const focused = focusedPackage(listEl);
       if (!pkgs.length) {
-        listEl.innerHTML = '<div class="empty-state">No packages match your search</div>';
+        const message = !data.collected_at ? 'No package inventory available yet'
+          : st.packagesCvesOnly ? 'No packages with CVEs match the current filters'
+            : 'No packages match your search';
+        listEl.innerHTML = `<div class="empty-state">${message}</div>`;
+        if (focused) document.getElementById('packages-search')?.focus();
+        // The agent already reports inventory periodically. Queue a collection only
+        // for hosts without a snapshot so it does not delay package detail jobs.
+        if (refreshIfMissing && !data.collected_at && isPackagesOpen(ctx, agentId)) {
+          void refreshPackagesNow(ctx, agentId);
+        }
         return;
       }
 
-      listEl.innerHTML = pkgs.map(p => {
+      const focusedIndex = focused ? pkgs.findIndex(p =>
+        p.name === focused.dataset.pkg && (p.arch || '') === focused.dataset.arch
+      ) : -1;
+      listEl.innerHTML = pkgs.map((p, index) => {
         const name = w.escapeHtml(p.name || '');
         const version = w.escapeHtml(p.version || '');
         const arch = w.escapeHtml(p.arch || '');
-        const isActive = st.currentPackageName === p.name;
+        const isActive = activePackage === p.name;
         const up = !!p.update_available;
         const cand = p.candidate_version ? w.escapeHtml(p.candidate_version) : '';
         const checked = selected.has(p.name);
         const cveCount = Array.isArray(p.cves) ? p.cves.length : 0;
+        const cveIds = st.packagesCvesOnly && cveCount
+          ? `<div class="package-cves">${p.cves.map((id) => `<code>${w.escapeHtml(id)}</code>`).join(' ')}</div>`
+          : '';
         return `
-          <div class="package-card ${isActive ? 'active' : ''} ${up ? 'upgradable' : ''}" data-pkg="${name}">
+          <div class="package-card ${isActive ? 'active' : ''} ${up ? 'upgradable' : ''}" data-pkg="${name}" data-arch="${arch}"
+               tabindex="${index === Math.max(0, focusedIndex) ? 0 : -1}" role="group" aria-label="${name}" aria-keyshortcuts="ArrowUp ArrowDown Enter">
             <div class="package-select-wrap">
-              <input class="package-checkbox" type="checkbox" data-pkg="${name}" ${checked ? 'checked' : ''} />
+              <input class="package-checkbox" type="checkbox" data-pkg="${name}" aria-label="Select ${name}" ${checked ? 'checked' : ''} />
               <div style="min-width:0;">
                 <div class="package-name">${name}${up ? `<span class="pkg-up-arrow">↑</span>` : ''}${cveCount ? `<button type="button" class="btn" style="margin-left:0.4rem;padding:0.08rem 0.35rem;font-size:0.72rem;line-height:1.2;vertical-align:middle;" title="${cveCount} linked CVE(s)">CVE ${cveCount}</button>` : ''}</div>
                 <div class="package-meta">${version}${cand ? ` → ${cand}` : ''}${arch ? ` • ${arch}` : ''}</div>
+                ${cveIds}
               </div>
             </div>
           </div>
         `;
       }).join('');
 
+      if (focusedIndex >= 0) listEl.querySelector('.package-card[tabindex="0"]').focus();
+      else if (focused) document.getElementById('packages-search')?.focus();
+
       document.querySelectorAll('.package-card[data-pkg]').forEach(card => {
         card.addEventListener('click', (e) => {
           e.preventDefault();
           const pkgName = card.getAttribute('data-pkg');
           if (!pkgName) return;
+          focusPackage(listEl, card);
           void selectPackage(ctx, pkgName);
         });
       });
@@ -313,25 +576,38 @@
 
       if (w.__updatePkgActionControls) w.__updatePkgActionControls(pkgs);
     } catch (e) {
+      if (request !== packageListRequest) return;
+      const focused = focusedPackage(listEl);
       listEl.innerHTML = `<div class="error">Error loading packages: ${w.escapeHtml(e.message || String(e))}</div>`;
+      if (focused) document.getElementById('packages-search')?.focus();
     }
   }
 
   async function refreshPackagesNow(ctx, agentId) {
+    if (inventoryRefreshes.has(agentId)) return;
+    inventoryRefreshes.add(agentId);
     const statusEl = document.getElementById('pkg-actions-status');
+    const refreshBtn = document.getElementById('packages-refresh-inventory');
+    if (refreshBtn) refreshBtn.disabled = true;
     try {
       if (statusEl) statusEl.textContent = 'Refreshing package inventory…';
       const resp = await fetch(`/hosts/${encodeURIComponent(agentId)}/packages/refresh?wait=false`, { method: 'POST' });
       if (!resp.ok) throw new Error(resp.statusText);
       const out = await resp.json();
-      await w.pollJob(out.job_id, statusEl, 120000);
-      const st = getState(ctx);
-      if (document.getElementById('packages-tab')?.classList.contains('active') && st.currentAgentId === agentId) {
-        if (statusEl) statusEl.textContent = 'Package inventory refreshed.';
+      const result = await w.pollJob(out.job_id, statusEl, 120000);
+      const run = result.runs?.find((entry) => entry.agent_id === agentId);
+      if (run?.status !== 'success') {
+        throw new Error(run?.error || run?.stderr_tail || 'Inventory update could not be confirmed.');
+      }
+      if (isPackagesOpen(ctx, agentId)) {
         await loadPackages(ctx, agentId);
+        if (statusEl && isPackagesOpen(ctx, agentId)) statusEl.textContent = 'Package inventory refreshed.';
       }
     } catch (e) {
-      if (statusEl) statusEl.textContent = `Package refresh failed: ${e.message || e}`;
+      if (statusEl && isPackagesOpen(ctx, agentId)) statusEl.textContent = `Package refresh failed: ${e.message || e}`;
+    } finally {
+      inventoryRefreshes.delete(agentId);
+      if (refreshBtn && isPackagesOpen(ctx, agentId)) refreshBtn.disabled = false;
     }
   }
 
@@ -345,14 +621,27 @@
     await loadPackageInfo(ctx, st.currentAgentId, pkgName);
   }
 
-  async function loadPackageInfo(ctx, agentId, pkgName) {
+  function hidePackageInfo() {
+    packageInfoRequest++;
     const infoEl = document.getElementById('package-info');
     if (!infoEl) return;
-    infoEl.innerHTML = `<div class="loading">Loading package info for <code>${w.escapeHtml(pkgName)}</code>…</div>`;
+    infoEl.hidden = true;
+    const contentEl = document.getElementById('package-info-content');
+    if (contentEl) contentEl.innerHTML = '';
+  }
+
+  async function loadPackageInfo(ctx, agentId, pkgName) {
+    const infoEl = document.getElementById('package-info');
+    const contentEl = document.getElementById('package-info-content');
+    if (!infoEl || !contentEl) return;
+    const request = ++packageInfoRequest;
+    infoEl.hidden = false;
+    contentEl.innerHTML = `<div class="loading">Loading package info for <code>${w.escapeHtml(pkgName)}</code>…</div>`;
     try {
       const resp = await fetch(`/hosts/${agentId}/packages/${encodeURIComponent(pkgName)}/info`);
       if (!resp.ok) throw new Error(resp.statusText);
       const data = await resp.json();
+      if (request !== packageInfoRequest) return;
       const name = w.escapeHtml(data.name || pkgName);
       const installed = data.installed_version ? `<code>${w.escapeHtml(data.installed_version)}</code>` : '<code>not installed</code>';
       const candidate = data.candidate_version ? `<code>${w.escapeHtml(data.candidate_version)}</code>` : '<code>n/a</code>';
@@ -363,17 +652,20 @@
       const cveHtml = cves.length
         ? `<div style="margin-top:0.45rem;"><b>Linked CVEs:</b> ${cves.map((c) => `<code>${w.escapeHtml(c)}</code>`).join(' ')}</div>`
         : '<div style="margin-top:0.45rem;color:var(--muted-2);">Linked CVEs: none</div>';
-      infoEl.innerHTML = `<h3>${name}</h3><p>${summary}</p><div>Installed: ${installed}</div><div><b>Candidate:</b> <b>${candidate}</b></div>${cveHtml}<pre>${desc}</pre>`;
+      contentEl.innerHTML = `<h3>${name}</h3><p>${summary}</p><div>Installed: ${installed}</div><div><b>Candidate:</b> <b>${candidate}</b></div>${cveHtml}<pre>${desc}</pre>`;
     } catch (e) {
-      infoEl.innerHTML = `<div class="error">${w.escapeHtml(e.message || String(e))}</div>`;
+      if (request !== packageInfoRequest) return;
+      contentEl.innerHTML = `<div class="error">${w.escapeHtml(e.message || String(e))}</div>`;
     }
   }
 
   w.phase3Packages = {
+    buildInteractivePackageCommand,
     initPackagesSearch,
     loadPackages,
     refreshPackagesNow,
     selectPackage,
+    hidePackageInfo,
     loadPackageInfo,
   };
 })(window);

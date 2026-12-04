@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from ..config import settings
@@ -25,20 +25,25 @@ def is_action_guarded(action: str) -> bool:
     return (action or "").strip().lower() in guarded
 
 
-def is_within_maintenance_window(now_utc: datetime | None = None) -> bool:
-    if not bool(getattr(settings, "maintenance_window_enabled", False)):
-        return True
-
+def _window_timezone():
     tz_name = (getattr(settings, "maintenance_window_timezone", "UTC") or "UTC").strip() or "UTC"
     try:
-        tz = ZoneInfo(tz_name)
+        return ZoneInfo(tz_name)
     except Exception:
-        tz = timezone.utc
+        return timezone.utc
 
-    now = (now_utc or datetime.now(timezone.utc)).astimezone(tz)
 
-    start_t = _parse_hhmm(str(getattr(settings, "maintenance_window_start_hhmm", "01:00") or "01:00"), time(1, 0))
-    end_t = _parse_hhmm(str(getattr(settings, "maintenance_window_end_hhmm", "05:00") or "05:00"), time(5, 0))
+def _window_start() -> time:
+    return _parse_hhmm(settings.maintenance_window_start_hhmm, time(1, 0))
+
+
+def is_within_maintenance_window(now_utc: datetime | None = None) -> bool:
+    if not settings.maintenance_window_enabled:
+        return True
+
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(_window_timezone())
+    start_t = _window_start()
+    end_t = _parse_hhmm(settings.maintenance_window_end_hhmm, time(5, 0))
 
     cur = now.time()
     if start_t <= end_t:
@@ -46,6 +51,18 @@ def is_within_maintenance_window(now_utc: datetime | None = None) -> bool:
 
     # overnight windows (e.g. 23:00-03:00)
     return cur >= start_t or cur <= end_t
+
+
+def next_maintenance_window_start(now: datetime) -> datetime | None:
+    if not settings.maintenance_window_enabled or is_within_maintenance_window(now):
+        return None
+
+    local_now = now.astimezone(_window_timezone())
+    start = _window_start()
+    day = local_now.date()
+    if local_now.time() >= start:
+        day += timedelta(days=1)
+    return datetime.combine(day, start, tzinfo=local_now.tzinfo)
 
 
 def assert_action_allowed_now(action: str) -> None:

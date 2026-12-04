@@ -1,3 +1,4 @@
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
 
@@ -15,6 +16,11 @@ class Settings(BaseSettings):
 
     # Admin endpoints
     admin_enable_migrations_endpoint: bool = False
+
+    # Optional anonymous usage reporting. Disabled unless explicitly enabled.
+    fleet_telemetry_enabled: bool = False
+    fleet_telemetry_url: str = ""
+    fleet_telemetry_token: SecretStr | None = None
 
     # Agent long-poll and online heuristics
     agent_poll_timeout_seconds: int = 25
@@ -52,7 +58,7 @@ class Settings(BaseSettings):
 
     # Ansible SSH defaults (used by in-app Ansible runner)
     ansible_ssh_user: str = "ubuntu"
-    ansible_private_key_file: str | None = None  # e.g. /root/.ssh/id_ed25519
+    ansible_private_key_file: str | None = None  # e.g. /home/fleet/.ssh/id_ed25519 in Docker
 
     # UI auth
     ui_cookie_secure: bool = False  # set True behind HTTPS
@@ -119,6 +125,7 @@ class Settings(BaseSettings):
     cve_sync_initial_delay_seconds: int = 0
     cve_sync_interval_seconds: int = 43200
     cve_reporting_enabled: bool = True
+    cve_report_recipient: str = ""
 
     # Teams notifications
     teams_webhook_url: str | None = None

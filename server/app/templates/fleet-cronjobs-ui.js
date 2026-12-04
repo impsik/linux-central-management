@@ -42,6 +42,8 @@
       const r = await fetch('/cronjobs', { credentials: 'include' });
       if (!r.ok) throw new Error(`cronjobs failed (${r.status})`);
       const d = await r.json();
+      const cveOption = document.getElementById('cron-cve-option');
+      if (cveOption) cveOption.disabled = cveOption.hidden = !d?.can_schedule_cve_patch;
       const items = d?.items || [];
       if (!items.length) {
         ctx.setTableState(tbody, 8, 'empty', 'No cronjobs yet');
@@ -59,7 +61,7 @@
           <td>${ctx.escapeHtml(it.name || '')}</td>
           <td>${owner ? `<code>${ctx.escapeHtml(owner)}</code>` : '<span class="status-muted">—</span>'}</td>
           <td class="status-muted">${ctx.escapeHtml(ctx.formatShortTime(it.created_at))}</td>
-          <td><code>${ctx.escapeHtml(it.action || '')}</code></td>
+          <td>${it.cve ? `Patch <code>${ctx.escapeHtml(it.cve)}</code>` : `<code>${ctx.escapeHtml(it.action || '')}</code>`}</td>
           <td>${ctx.escapeHtml(String(targets))}</td>
           <td>${ctx.escapeHtml(status)}</td>
           <td style="text-align:right;">
@@ -70,7 +72,7 @@
               }
               return '';
             })()}
-            ${status === 'scheduled' ? ` <button class="btn" data-cancel-id="${ctx.escapeHtml(it.id)}">Cancel</button>` : ''}
+            ${(it.can_cancel ?? status === 'scheduled') ? ` <button class="btn" data-cancel-id="${ctx.escapeHtml(it.id)}">Cancel</button>` : ''}
             <button class="btn" data-history-id="${ctx.escapeHtml(it.id)}">History</button>
           </td>
         `;
@@ -109,7 +111,17 @@
             const audit = (await auditResponse.json())?.items || [];
             const detail = document.createElement('tr');
             detail.dataset.cronHistoryFor = id;
-            const runLines = runs.length ? runs.map(run => `<div><b>${ctx.escapeHtml(run.status || '–')}</b> · ${ctx.escapeHtml(ctx.formatShortTime(run.started_at || run.finished_at))}${run.error ? ` · ${ctx.escapeHtml(run.error)}` : ''}</div>`).join('') : '<div class="status-muted">No runs yet</div>';
+            const resultLabels = {
+              applied: 'patched', applied_with_warnings: 'patched with warnings', awaiting_fix: 'waiting for fix',
+              no_change: 'no applicable upgrade', queued: 'queued', running: 'running',
+              failed: 'failed', reboot_required: 'manual reboot required',
+            };
+            const runLines = runs.length ? runs.map(run => {
+              const summary = Object.entries(resultLabels).filter(([key]) => run.targets?.[key])
+                .map(([key, label]) => `${run.targets[key]} ${label}`).join(' · ');
+              const status = summary || run.status || '–';
+              return `<div><b>${ctx.escapeHtml(status)}</b> · ${ctx.escapeHtml(ctx.formatShortTime(run.started_at || run.finished_at))}${run.error ? ` · ${ctx.escapeHtml(run.error)}` : ''}</div>`;
+            }).join('') : '<div class="status-muted">No runs yet</div>';
             const auditLines = audit.length ? audit.map(event => `<div><b>${ctx.escapeHtml(event.action || '–')}</b> · ${ctx.escapeHtml(event.actor_username || 'system')} · ${ctx.escapeHtml(ctx.formatShortTime(event.created_at))}${event.ip_address ? ` · ${ctx.escapeHtml(event.ip_address)}` : ''}</div>`).join('') : '<div class="status-muted">No lifecycle audit events (older cronjob)</div>';
             detail.innerHTML = `<td colspan="8"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem;padding:0.5rem;"><div><b>Runs</b>${runLines}</div><div><b>Audit</b>${auditLines}</div></div></td>`;
             parent.after(detail);
@@ -154,18 +166,23 @@
       if (runAtWrap) runAtWrap.style.display = kind === 'once' ? 'block' : 'none';
     }
 
-    function syncNameToAction() {
-      if (!actionEl || !nameEl) return;
-      const nextAction = String(actionEl.value || '').trim();
-      const currentName = String(nameEl.value || '').trim();
-      if (!currentName || ['dist-upgrade', 'inventory-now', 'security-campaign'].includes(currentName)) {
-        nameEl.value = nextAction;
+    function applyAction() {
+      const nextAction = actionEl?.value || '';
+      const automatic = nextAction === 'cve-auto-patch';
+      const cveFields = document.getElementById('cron-cve-fields');
+      const cveHelp = document.getElementById('cron-cve-help');
+      if (cveFields) cveFields.hidden = !automatic;
+      if (cveHelp) cveHelp.hidden = !automatic;
+      const currentName = nameEl?.value.trim() || '';
+      if (nameEl && (!currentName || ['dist-upgrade', 'inventory-now', 'security-campaign'].includes(currentName))) {
+        nameEl.value = automatic ? '' : nextAction;
       }
     }
 
     kindEl?.addEventListener('change', apply);
-    actionEl?.addEventListener('change', syncNameToAction);
+    actionEl?.addEventListener('change', applyAction);
     apply();
+
   }
 
   function setupCronHostPickerControlsLocal(ctx) {
@@ -189,8 +206,8 @@
     document.getElementById('cron-hosts-select-all')?.addEventListener('click', (e) => {
       e.preventDefault();
       const selectedAgentIds = ctx.getCronSelectedAgentIds();
-      (ctx.getAllHosts() || []).forEach((host) => {
-        if (host.agent_id) selectedAgentIds.add(host.agent_id);
+      document.querySelectorAll('#cron-hosts-list input[type="checkbox"]').forEach((checkbox) => {
+        if (checkbox.value) selectedAgentIds.add(checkbox.value);
       });
       render();
     });
@@ -252,6 +269,7 @@
 
       const cb = document.createElement('input');
       cb.type = 'checkbox';
+      cb.value = aid;
       cb.checked = selectedAgentIds.has(aid);
       cb.addEventListener('change', () => {
         if (cb.checked) selectedAgentIds.add(aid);
@@ -270,21 +288,9 @@
     if (countEl) countEl.textContent = String(selectedAgentIds.size);
   }
 
-  function getVisibleOrAllHostIds(ctx) {
-    const visibleIds = Array.from(ctx.getLastRenderedAgentIds() || []);
-    return visibleIds.length ? visibleIds : (ctx.getAllHosts() || []).map(h => h.agent_id).filter(Boolean);
-  }
-
-  async function runImmediateForVisible(ctx, action) {
-    const statusEl = document.getElementById('cron-from-filter-status');
-    const ids = getVisibleOrAllHostIds(ctx);
-    if (!ids.length) {
-      if (statusEl) statusEl.textContent = 'No hosts available. Load hosts first.';
-      return;
-    }
-
+  async function runHostMaintenance(ctx, action, ids, statusEl) {
     try {
-      if (statusEl) statusEl.textContent = `Running ${action} for ${ids.length} hosts…`;
+      statusEl.textContent = 'Submitting maintenance job…';
       let r = null;
       if (action === 'inventory-now') {
         r = await fetch('/jobs/inventory-now', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agent_ids: ids }) });
@@ -319,8 +325,10 @@
         return;
       }
 
-      if (statusEl) statusEl.textContent = `Triggered ${action} for ${ids.length} hosts.`;
-      ctx.showToast(`Triggered ${action} for ${ids.length} hosts`, 'success');
+      const count = Array.isArray(data?.targets) ? data.targets.length : ids.length;
+      const message = `Maintenance queued for ${count} ${count === 1 ? 'host' : 'hosts'}.`;
+      statusEl.textContent = message;
+      ctx.showToast(message, 'success');
     } catch (err) {
       const msg = (err && err.message) ? err.message : String(err);
       if (statusEl) statusEl.textContent = msg;
@@ -355,77 +363,89 @@
       });
     });
 
-    const fromFilterBtn = document.getElementById('cron-from-filter-open');
-    const fromFilterRunNowBtn = document.getElementById('cron-from-filter-run-now');
-    const runbookInventoryBtn = document.getElementById('runbook-inventory-now');
-    const runbookSecurityBtn = document.getElementById('runbook-security-now');
-    const runbookDistBtn = document.getElementById('runbook-dist-now');
+    initHostMaintenance(ctx);
+  }
 
-    fromFilterBtn?.addEventListener('click', (e) => {
-      e.preventDefault();
-      const statusEl = document.getElementById('cron-from-filter-status');
-      const action = document.getElementById('cron-from-filter-action')?.value || 'security-campaign';
-      const schedule = document.getElementById('cron-from-filter-schedule')?.value || 'weekly-sun-0200';
+  function initHostMaintenance(ctx) {
+    const form = document.getElementById('hosts-maintenance-form');
+    if (!form) return;
+    const actionEl = document.getElementById('cron-from-filter-action');
+    const timingEl = document.getElementById('hosts-maintenance-timing');
+    const preset = document.getElementById('cron-from-filter-schedule');
+    const review = document.getElementById('hosts-maintenance-review');
+    const statusEl = document.getElementById('cron-from-filter-status');
 
-      const ids = getVisibleOrAllHostIds(ctx);
-      if (!ids.length) {
-        if (statusEl) statusEl.textContent = 'No hosts available. Load hosts first.';
-        return;
-      }
-
-      document.getElementById('nav-cronjobs')?.click();
-
-      ctx.setCronSelectedAgentIds(new Set(ids));
-      setCronHostsPanelVisible(true);
-      renderCronHostsList(ctx);
-
-      const actionEl = document.getElementById('cron-action');
-      if (actionEl) actionEl.value = action;
-
-      const nameEl = document.getElementById('cron-name');
-      const env = (document.getElementById('label-env')?.value || '').trim();
-      const role = (document.getElementById('label-role')?.value || '').trim();
-      const search = (document.getElementById('host-search')?.value || '').trim();
-      const scopeBits = [env ? `env:${env}` : '', role ? `role:${role}` : '', search ? `q:${search}` : ''].filter(Boolean).join(' ');
-      if (nameEl) nameEl.value = `${action} (${scopeBits || 'visible hosts'})`;
-
-      const kindEl = document.getElementById('cron-schedule-kind');
-      const runAtEl = document.getElementById('cron-run-at');
-      const timeEl = document.getElementById('cron-time');
-      const weekdayEl = document.getElementById('cron-weekday');
-
-      if (schedule === 'once-30m') {
-        if (kindEl) kindEl.value = 'once';
-        const dt = new Date(Date.now() + 30 * 60 * 1000);
-        const yyyy = dt.getFullYear();
-        const mm = String(dt.getMonth() + 1).padStart(2, '0');
-        const dd = String(dt.getDate()).padStart(2, '0');
-        const hh = String(dt.getHours()).padStart(2, '0');
-        const mi = String(dt.getMinutes()).padStart(2, '0');
-        if (runAtEl) runAtEl.value = `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
-      } else if (schedule === 'daily-0600') {
-        if (kindEl) kindEl.value = 'daily';
-        if (timeEl) timeEl.value = '06:00';
-      } else {
-        if (kindEl) kindEl.value = 'weekly';
-        if (weekdayEl) weekdayEl.value = '0'; // Sunday
-        if (timeEl) timeEl.value = '02:00';
-      }
-
-      kindEl?.dispatchEvent(new Event('change'));
-      if (statusEl) statusEl.textContent = `Prefilled cron with ${ids.length} hosts.`;
+    timingEl.addEventListener('change', () => {
+      document.getElementById('hosts-maintenance-schedule').hidden = timingEl.value !== 'schedule';
     });
 
-    fromFilterRunNowBtn?.addEventListener('click', async (e) => {
+    form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const action = document.getElementById('cron-from-filter-action')?.value || 'security-campaign';
-      await runImmediateForVisible(ctx, action);
+      if (review.disabled || form.hasAttribute('aria-busy')) return;
+      const ids = ctx.getSelectedInventoryIds();
+      if (!ids.length) return;
+      const action = actionEl.value;
+      const label = actionEl.selectedOptions[0].textContent;
+      const scheduled = timingEl.value === 'schedule';
+      const schedule = preset.value;
+      form.setAttribute('aria-busy', 'true');
+      statusEl.textContent = '';
+      try {
+        if (!await ctx.reviewHostTargets(ids, scheduled ? 'Schedule · ' + label : label)) return;
+        if (scheduled) prefillHostMaintenance(ctx, action, schedule, ids);
+        else await runHostMaintenance(ctx, action, ids, statusEl);
+      } finally {
+        form.removeAttribute('aria-busy');
+      }
     });
+  }
 
-    runbookInventoryBtn?.addEventListener('click', async (e) => { e.preventDefault(); await runImmediateForVisible(ctx, 'inventory-now'); });
-    runbookSecurityBtn?.addEventListener('click', async (e) => { e.preventDefault(); await runImmediateForVisible(ctx, 'security-campaign'); });
-    runbookDistBtn?.addEventListener('click', async (e) => { e.preventDefault(); await runImmediateForVisible(ctx, 'dist-upgrade'); });
+  function prefillHostMaintenance(ctx, action, schedule, ids) {
+    document.getElementById('nav-cronjobs')?.click();
 
+    ctx.setCronSelectedAgentIds(new Set(ids));
+    const searchEl = document.getElementById('cron-hosts-search');
+    if (searchEl) searchEl.value = '';
+    setCronHostsPanelVisible(true);
+    renderCronHostsList(ctx);
+
+    const actionEl = document.getElementById('cron-action');
+    if (actionEl) {
+      actionEl.value = action;
+      actionEl.dispatchEvent(new Event('change'));
+    }
+
+    const nameEl = document.getElementById('cron-name');
+    const env = (document.getElementById('label-env')?.value || '').trim();
+    const role = (document.getElementById('label-role')?.value || '').trim();
+    const search = (document.getElementById('host-search')?.value || '').trim();
+    const scopeBits = [env ? `env:${env}` : '', role ? `role:${role}` : '', search ? `q:${search}` : ''].filter(Boolean).join(' ');
+    if (nameEl) nameEl.value = `${action} (${scopeBits || 'selected hosts'})`;
+
+    const kindEl = document.getElementById('cron-schedule-kind');
+    const runAtEl = document.getElementById('cron-run-at');
+    const timeEl = document.getElementById('cron-time');
+    const weekdayEl = document.getElementById('cron-weekday');
+
+    if (schedule === 'once-30m') {
+      if (kindEl) kindEl.value = 'once';
+      const dt = new Date(Date.now() + 30 * 60 * 1000);
+      const yyyy = dt.getFullYear();
+      const mm = String(dt.getMonth() + 1).padStart(2, '0');
+      const dd = String(dt.getDate()).padStart(2, '0');
+      const hh = String(dt.getHours()).padStart(2, '0');
+      const mi = String(dt.getMinutes()).padStart(2, '0');
+      if (runAtEl) runAtEl.value = `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
+    } else if (schedule === 'daily-0600') {
+      if (kindEl) kindEl.value = 'daily';
+      if (timeEl) timeEl.value = '06:00';
+    } else {
+      if (kindEl) kindEl.value = 'weekly';
+      if (weekdayEl) weekdayEl.value = '0'; // Sunday
+      if (timeEl) timeEl.value = '02:00';
+    }
+
+    kindEl?.dispatchEvent(new Event('change'));
   }
 
   window.fleetCronjobsUi = {

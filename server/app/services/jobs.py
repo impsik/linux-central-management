@@ -5,13 +5,25 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..dispatcher import dispatcher
 from ..models import Job, JobRun
 from .db_utils import transaction
+
+
+CVE_AUTO_PATCH = "cve-auto-patch"
+
+
+def fail_queued_cve_patches(db: Session, jobs, reason: str, now: datetime, *, agent_id: str | None = None) -> None:
+    stmt = update(JobRun).where(
+        JobRun.job_id.in_(jobs.where(Job.job_type == CVE_AUTO_PATCH)), JobRun.status == "queued",
+    ).values(status="failed", finished_at=now, error=reason)
+    if agent_id:
+        stmt = stmt.where(JobRun.agent_id == agent_id)
+    db.execute(stmt.execution_options(synchronize_session=False))
 
 
 @dataclass(frozen=True)
@@ -79,17 +91,27 @@ def build_agent_job_payload(job: Job, agent_id: str) -> dict:
     packages = payload.get("packages") or []
     packages_by_agent = payload.get("packages_by_agent") if isinstance(payload.get("packages_by_agent"), dict) else {}
     per_agent_packages = packages_by_agent.get(agent_id) if isinstance(packages_by_agent, dict) else None
-    if job_type in {"pkg-upgrade", "pkg-install", "pkg-reinstall", "pkg-remove", "query-pkg-version"}:
+    if job_type in {"pkg-upgrade", "cve-upgrade", "pkg-install", "pkg-reinstall", "pkg-remove", "query-pkg-version"}:
         out["packages"] = per_agent_packages or packages or []
 
     if job_type == "query-pkg-updates":
         out["refresh"] = bool(payload.get("refresh", False))
 
+    if job_type == "agent-update":
+        out["release"] = payload.get("release")
+
+    if job_type == "pkg-autoremove":
+        out["plan_fingerprint"] = payload.get("plan_fingerprint") or ""
+        out["confirm_before_unix"] = payload.get("confirm_before_unix") or 0
+
     if job_type == "query-pkg-info":
         out["package_name"] = payload.get("package_name") or payload.get("name") or ""
 
-    if job_type == "cve-check":
+    if job_type in {"cve-check", "cve-upgrade", CVE_AUTO_PATCH}:
         out["cve"] = payload.get("cve") or payload.get("package_name") or ""
+
+    if job_type == CVE_AUTO_PATCH:
+        out["run_before_unix"] = payload.get("run_before_unix", 0)
 
     if job_type in {"service-control", "query-service-details"}:
         out["service_name"] = payload.get("service_name") or payload.get("service") or ""
@@ -139,7 +161,8 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
     db.flush()
 
     stmt = (
-        select(JobRun)
+        select(JobRun, Job.job_type)
+        .join(Job, Job.id == JobRun.job_id)
         .where(
             JobRun.agent_id == agent_id,
             JobRun.status == "running",
@@ -151,11 +174,11 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
         # Recovery and claiming share one transaction. Overlapping agent polls
         # must not both retry the same abandoned run or rotate its nonce twice.
         stmt = stmt.with_for_update(of=JobRun, skip_locked=True)
-    candidates = db.execute(stmt).scalars().all()
+    candidates = db.execute(stmt).all()
 
     requeued = 0
     failed = 0
-    for run in candidates:
+    for run, job_type in candidates:
         started_at = run.started_at
         if started_at is None:
             continue
@@ -165,7 +188,20 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
             continue
 
         retry_count = int(getattr(run, "retry_count", 0) or 0)
-        if retry_count < max_retries:
+        if job_type == "pkg-autoremove":
+            run.status = "failed"
+            run.finished_at = now
+            run.error = "The cleanup result could not be confirmed. Run a new preview before trying again."
+            failed += 1
+        elif job_type == CVE_AUTO_PATCH:
+            # Results may arrive after a long-running transaction. Never replay that run.
+            if started_at >= now - timedelta(minutes=45):
+                continue
+            run.status = "failed"
+            run.finished_at = now
+            run.error = "The scheduled CVE patch result could not be confirmed"
+            failed += 1
+        elif retry_count < max_retries:
             run.retry_count = retry_count + 1
             # A late event from the abandoned attempt must not finish its retry.
             run.job_nonce = secrets.token_urlsafe(32)
@@ -219,6 +255,10 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
     with transaction(db):
         recover_stale_job_runs_for_agent(db, agent_id, now=now)
         db.flush()
+        fail_queued_cve_patches(
+            db, select(Job.id).where(Job.payload["run_before_unix"].as_integer() <= int(now.timestamp())),
+            "Scheduled maintenance window expired before the host picked up the job", now, agent_id=agent_id,
+        )
 
         stmt = (
             select(JobRun, Job)

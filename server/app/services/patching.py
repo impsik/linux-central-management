@@ -22,6 +22,7 @@ from ..models import (
     PatchCampaignHost,
 )
 from ..services.jobs import create_job_with_runs, push_job_to_agents
+from ..services.package_manager import package_manager_for_os
 from ..services.targets import resolve_agent_ids
 
 
@@ -497,53 +498,28 @@ async def _dispatch_host_upgrade(db: Session, c: PatchCampaign, h: PatchCampaign
 
     rows = db.execute(q.order_by(HostPackageUpdate.name.asc())).all()
 
+    manager = package_manager_for_os(host.os_id)
+    include_kernel = bool(c.include_kernel)
     packages: list[str] = []
     for name, cand_ver in rows:
         n = str(name or "").strip()
         v = str(cand_ver or "").strip()
         if not n:
             continue
-
-        # If include_kernel=true, we allow kernel/meta packages but pin versions when known.
-        if bool(getattr(c, "include_kernel", False)):
-            if n.startswith("linux-") and v:
-                packages.append(f"{n}={v}")
-            else:
-                packages.append(n)
+        if manager == "rpm":
+            base = n.split(".", 1)[0]
+            kernel = base == "kernel" or base.startswith("kernel-")
         else:
-            packages.append(n)
-
-    # MVP safety: kernel/meta package upgrades frequently require repo consistency and reboots.
-    # For security-only campaigns, exclude kernel/meta packages by default.
-    if (c.kind or "") == "security-updates" and not bool(getattr(c, "include_kernel", False)):
-        excludes_prefix = (
-            "linux-headers-",
-            "linux-image-",
-            "linux-modules-",
-        )
-        excludes_exact = {
-            "linux-headers-generic",
-            "linux-image-generic",
-            "linux-generic",
-            "linux-virtual",
-            "linux-headers-virtual",
-            "linux-image-virtual",
-        }
-
-        filtered: list[str] = []
-        for name in packages:
-            n = name.strip()
-            if not n:
-                continue
-            if n in excludes_exact:
-                continue
-            if any(n.startswith(pfx) for pfx in excludes_prefix):
-                continue
-            if n.endswith("-generic") and n.startswith("linux-"):
-                continue
-            filtered.append(n)
-
-        packages = filtered
+            kernel = (
+                n in {"linux-generic", "linux-virtual"}
+                or n.startswith(("linux-headers-", "linux-image-", "linux-modules-"))
+                or (n.startswith("linux-") and n.endswith("-generic"))
+            )
+        if c.kind == "security-updates" and not include_kernel and kernel:
+            continue
+        if manager == "dpkg" and include_kernel and n.startswith("linux-") and v:
+            n = f"{n}={v}"
+        packages.append(n)
 
     if not packages:
         h.status = "skipped"
@@ -551,8 +527,8 @@ async def _dispatch_host_upgrade(db: Session, c: PatchCampaign, h: PatchCampaign
         return
 
     job_type = "pkg-upgrade"
-    if bool(getattr(c, "include_kernel", False)):
-        # Use apt-get install (optionally pinned versions) to handle kernel/meta upgrades.
+    if manager == "dpkg" and include_kernel:
+        # APT can install new kernel dependencies when upgrading meta-packages.
         job_type = "pkg-install"
 
     job = create_job_with_runs(
@@ -655,13 +631,18 @@ async def _reconcile_host(db: Session, c: PatchCampaign, h: PatchCampaignHost) -
     if not check_run or check_run.status in ("queued", "running"):
         return
 
-    reboot_required = False
+    reboot_required = None
     if check_run.status == "success" and (check_run.stdout or "").strip():
         with suppress(Exception):
             data = json.loads(check_run.stdout or "{}")
-            reboot_required = bool(data.get("reboot_required"))
+            reboot_required = data.get("reboot_required")
 
     h.reboot_required = reboot_required
+    if reboot_required is None:
+        h.status = "failed"
+        h.error = check_run.error or "Update finished, but the restart requirement could not be verified"
+        h.finished_at = now
+        return
 
     if not reboot_required:
         h.status = "success"

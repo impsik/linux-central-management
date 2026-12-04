@@ -1,16 +1,19 @@
 # CONFIG is prepended by the authenticated Master's enrollment command generator.
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 from pathlib import Path
 import platform
+import secrets
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,6 +21,25 @@ import urllib.request
 
 def run(*args):
     subprocess.run(args, check=True)
+
+
+def prerequisite_package_manager():
+    apt = shutil.which('apt-get')
+    rpm = next((name for name in ('dnf', 'dnf5', 'yum') if shutil.which(name)), None)
+    try:
+        lines = Path('/etc/os-release').read_text(encoding='utf-8').splitlines()
+    except OSError:
+        lines = []
+    release = dict(line.split('=', 1) for line in lines if line.startswith(('ID=', 'ID_LIKE=')))
+    families = ' '.join(release.get(key, '').strip("'\"").lower() for key in ('ID', 'ID_LIKE'))
+    for family in families.split():
+        if family in ('debian', 'ubuntu', 'linuxmint', 'pop', 'raspbian', 'kali', 'devuan'):
+            return 'apt-get' if apt else None
+        if family in ('rhel', 'redhat', 'fedora', 'centos', 'rocky', 'almalinux', 'ol', 'oracle', 'amzn', 'scientific', 'suse', 'opensuse'):
+            return rpm
+    if apt and rpm:
+        return None
+    return 'apt-get' if apt else rpm
 
 
 def save(path, content, mode=0o600):
@@ -53,28 +75,17 @@ def main():
     master_ip = CONFIG.get('master_ip')
     if master_ip:
         master_ip = str(ipaddress.IPv4Address(master_ip))
-        try:
-            resolved = socket.gethostbyname(master_hostname)
-        except OSError:
-            resolved = ''
-        if resolved != master_ip:
-            # The signed bootstrap explicitly supplies this Master address.
-            hosts = Path('/etc/hosts')
-            lines = [line for line in hosts.read_text().splitlines()
-                     if not line.endswith('# fleet-enrollment-master')]
-            with hosts.open('w') as output:
-                output.write('\n'.join(lines) + f'\n{master_ip} {master_hostname} # fleet-enrollment-master\n')
+        # The authenticated bootstrap supplies this Master address. Persist the
+        # fallback even when DNS or an existing hosts entry currently works.
+        ensure_master_hosts(master_hostname, master_ip)
     print('Checking prerequisites...', flush=True)
     if not shutil.which('openssl'):
-        if shutil.which('apt-get'):
-            run('apt-get', 'update')
-            run('apt-get', 'install', '-y', 'openssl', 'ca-certificates')
-        elif shutil.which('dnf'):
-            run('dnf', 'install', '-y', 'openssl', 'ca-certificates')
-        elif shutil.which('yum'):
-            run('yum', 'install', '-y', 'openssl', 'ca-certificates')
-        else:
+        manager = prerequisite_package_manager()
+        if not manager:
             sys.exit('Install openssl and ca-certificates, then retry.')
+        if manager == 'apt-get':
+            run(manager, 'update')
+        run(manager, 'install', '-y', 'openssl', 'ca-certificates')
     context = ssl.create_default_context(cadata=CONFIG['ca'])
 
     def request(path, payload=None):
@@ -88,34 +99,49 @@ def main():
             def redirect_request(self, *args, **kwargs):
                 return None
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), NoRedirect())
-        with opener.open(req, timeout=60) as response:
-            return response.read()
+        for attempt in range(3):
+            try:
+                with opener.open(req, timeout=30) as response:
+                    return response.read()
+            except urllib.error.HTTPError as error:
+                if error.code < 500 or attempt == 2:
+                    raise
+            except (urllib.error.URLError, OSError, http.client.HTTPException):
+                if attempt == 2:
+                    raise
+            time.sleep(2 ** attempt)
 
     request('/health')
     print('Downloading and verifying the agent...', flush=True)
     binary = request('/agent/enroll/binary/' + arch)
     if hashlib.sha256(binary).hexdigest() != CONFIG['hashes'][arch]:
         sys.exit('Agent checksum mismatch. Generate a new command if the Master was updated.')
-    if state_path.exists():
-        state = json.loads(state_path.read_text())
-        if state['url'] != CONFIG['url']:
-            sys.exit('An unfinished enrollment belongs to a different Master.')
-        credentials = state['credentials']
-    else:
+    state = json.loads(state_path.read_text()) if state_path.exists() else {'url': CONFIG['url']}
+    if state['url'] != CONFIG['url']:
+        sys.exit('An unfinished enrollment belongs to a different Master.')
+    credentials = state.get('credentials')
+    if not credentials:
         print('Registering with the Master...', flush=True)
+        key_path = Path('/etc/fleet-agent/terminal.key')
         with tempfile.TemporaryDirectory() as temp:
-            key = temp + '/key.pem'
             csr = temp + '/request.pem'
-            run('openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', key,
-                '-out', csr, '-subj', '/CN=fleet-node')
+            if 'agent_credential' not in state:
+                key = temp + '/key.pem'
+                run('openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', key)
+                save(key_path, Path(key).read_bytes())
+                state['agent_credential'] = secrets.token_urlsafe(32)
+                save(state_path, json.dumps(state))
+            run('openssl', 'req', '-new', '-key', str(key_path), '-out', csr, '-subj', '/CN=fleet-node')
             credentials = json.loads(request('/agent/enroll/redeem', {
                 'hostname': socket.gethostname(), 'os_id': release.get('ID', ''),
                 'os_version': release.get('VERSION_ID', ''), 'csr': Path(csr).read_text(),
+                'agent_credential': state['agent_credential'],
             }))
-            save('/etc/fleet-agent/terminal.key', Path(key).read_bytes())
             save(state_path, json.dumps({'url': CONFIG['url'], 'credentials': credentials}))
     save('/opt/fleet-agent/fleet-agent', binary, 0o755)
     save('/etc/fleet-agent/master-ca.crt', CONFIG['ca'], 0o644)
+    if CONFIG.get('update_key'):
+        save('/etc/fleet-agent/update-signing.pub', CONFIG['update_key'], 0o644)
     save('/var/lib/fleet-agent/agent-token', credentials['agent_token'])
     env = {
         'FLEET_SERVER_URL': CONFIG['url'], 'FLEET_AGENT_ID': credentials['agent_id'],

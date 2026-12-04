@@ -1,0 +1,21 @@
+[Unit]
+Description=Linux Guardian usage count receiver
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/linux-guardian-telemetry/receiver.py --database /var/lib/linux-guardian-telemetry/usage.sqlite3 serve --token-file %d/receiver-token
+LoadCredential=receiver-token:/etc/linux-guardian-telemetry/receiver-token
+DynamicUser=yes
+StateDirectory=linux-guardian-telemetry
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

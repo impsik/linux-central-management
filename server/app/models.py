@@ -1,12 +1,11 @@
 import uuid
-from sqlalchemy import Column, String, DateTime, Integer, ForeignKey, JSON, Text, UniqueConstraint, Boolean, Index
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, String, DateTime, Integer, ForeignKey, JSON, Text, UniqueConstraint, Boolean, Index, Uuid, false
 from sqlalchemy.sql import func
 from .db import Base
 
 class Host(Base):
     __tablename__ = "hosts"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     agent_id = Column(String, unique=True, nullable=False)
     hostname = Column(String, nullable=False)
     fqdn = Column(String)
@@ -14,26 +13,87 @@ class Host(Base):
     os_id = Column(String)
     os_version = Column(String)
     kernel = Column(String)
+    virtual_machine = Column(Boolean)
     agent_version = Column(String)
+    agent_update_key = Column(String(64))
     agent_token_hash = Column(String, nullable=True, index=True)
     labels = Column(JSON, nullable=False, default=dict)
     last_seen = Column(DateTime(timezone=True))
     reboot_required = Column(Boolean, nullable=False, default=False)
+    reboot_required_since = Column(DateTime(timezone=True))
+    reboot_checked_at = Column(DateTime(timezone=True))
+    reboot_status_known = Column(Boolean, nullable=False, default=False)
+    package_updates_checked_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
+class PortalTelemetry(Base):
+    __tablename__ = "portal_telemetry"
+    id = Column(Integer, primary_key=True)
+    portal_id = Column(Uuid(as_uuid=True), nullable=False, default=uuid.uuid4)
+
+
 class HostPackage(Base):
     __tablename__ = "host_packages"
-    host_id = Column(UUID(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
+    host_id = Column(Uuid(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
     name = Column(String, primary_key=True)
     arch = Column(String, primary_key=True)
     version = Column(String, nullable=False)
     manager = Column(String, nullable=False)
     collected_at = Column(DateTime(timezone=True), nullable=False)
 
+class HostPackageEvent(Base):
+    __tablename__ = "host_package_events"
+
+    id = Column(String(64), primary_key=True)
+    agent_id = Column(String, nullable=False)
+    occurred_at = Column(DateTime(timezone=True), nullable=False)
+    manager = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    transaction_id = Column(String)
+    transaction_key = Column(String)
+    initiator = Column(String)
+    is_dependency = Column(Boolean, nullable=False, default=False, server_default=false())
+    action = Column(String, nullable=False)
+    package = Column(String, nullable=False)
+    arch = Column(String, nullable=False)
+    before_version = Column(String)
+    after_version = Column(String)
+    host_snapshot = Column(JSON, nullable=False)
+
+    __table_args__ = (
+        Index("ix_host_package_events_time", "occurred_at", "id"),
+        Index("ix_host_package_events_package_time", "package", "occurred_at"),
+        Index("ix_host_package_events_agent_time", "agent_id", "occurred_at"),
+        Index("ix_host_package_events_transaction", "agent_id", "transaction_key", "is_dependency"),
+    )
+
+
+class CVEPackageHistory(Base):
+    __tablename__ = "cve_package_history"
+
+    id = Column(String(64), primary_key=True)
+    agent_id = Column(String, nullable=False)
+    cve = Column(String, nullable=False)
+    installed_at = Column(DateTime(timezone=True), nullable=False)
+    source = Column(String, nullable=False)
+    manager = Column(String, nullable=False)
+    package = Column(String, nullable=False)
+    before_version = Column(String, nullable=False)
+    after_version = Column(String, nullable=False)
+    fixed_version = Column(String, nullable=False)
+    host_snapshot = Column(JSON, nullable=False)
+
+    __table_args__ = (
+        Index("ix_cve_package_history_cve_installed", "cve", "installed_at"),
+        Index("ix_cve_package_history_agent", "agent_id"),
+        Index("ix_cve_package_history_installed", "installed_at"),
+    )
+
+
 class HostPackageUpdate(Base):
     __tablename__ = "host_package_updates"
-    host_id = Column(UUID(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
+    host_id = Column(Uuid(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
     name = Column(String, primary_key=True)
     installed_version = Column(String)
     candidate_version = Column(String)
@@ -49,7 +109,7 @@ class HostPackageUpdate(Base):
 
 class HostCVEStatus(Base):
     __tablename__ = "host_cve_status"
-    host_id = Column(UUID(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
+    host_id = Column(Uuid(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
     cve = Column(String, primary_key=True)
 
     affected = Column(Boolean, nullable=False, default=False, index=True)
@@ -68,7 +128,7 @@ class HostCVEStatus(Base):
 
 class HostUser(Base):
     __tablename__ = "host_users"
-    host_id = Column(UUID(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
+    host_id = Column(Uuid(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
     username = Column(String, primary_key=True)
     uid = Column(Integer)
     gid = Column(Integer)
@@ -86,7 +146,7 @@ class HostUser(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_key = Column(String, unique=True, nullable=False, index=True)
     created_by = Column(String, index=True)
     job_type = Column(String, nullable=False, index=True)
@@ -96,8 +156,8 @@ class Job(Base):
 
 class JobRun(Base):
     __tablename__ = "job_runs"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    job_id = Column(UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    job_id = Column(Uuid(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
     agent_id = Column(String, nullable=False, index=True)
     job_nonce = Column(String, nullable=True, index=True)
     status = Column(String, nullable=False, index=True)
@@ -108,6 +168,7 @@ class JobRun(Base):
     stdout = Column(Text)
     stderr = Column(Text)
     error = Column(Text)
+    result = Column(JSON, nullable=True)
     __table_args__ = (
         UniqueConstraint("job_id","agent_id", name="uq_job_agent"),
         Index("ix_job_runs_status_finished_id", "status", "finished_at", "id"),
@@ -115,7 +176,7 @@ class JobRun(Base):
 
 class HostLoadMetric(Base):
     __tablename__ = "host_load_metrics"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     agent_id = Column(String, nullable=False, index=True)
     load_1min = Column(String, nullable=False)  # Store as string to preserve precision
     load_5min = Column(String, nullable=False)
@@ -126,7 +187,7 @@ class HostLoadMetric(Base):
 class HostMetricsSnapshot(Base):
     __tablename__ = "host_metrics_snapshots"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     agent_id = Column(String, nullable=False, index=True)
 
     disk_percent_used = Column(String)  # keep as string for precision/backwards compat
@@ -143,7 +204,7 @@ class HostMetricsSnapshot(Base):
 
 class AppUser(Base):
     __tablename__ = "app_users"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     username = Column(String, unique=True, nullable=False, index=True)
     password_hash = Column(String, nullable=False)
     auth_provider = Column(String, nullable=False, default="local", index=True)  # local|ad|oidc
@@ -151,6 +212,8 @@ class AppUser(Base):
     oidc_subject = Column(String, nullable=True, index=True)
     role = Column(String, nullable=False, default="operator", index=True)  # admin|operator|readonly
     is_active = Column(Boolean, nullable=False, default=True)
+
+    console_ssh_keys = Column(JSON, nullable=False, default=dict, server_default="{}")
 
     # MFA (TOTP)
     mfa_enabled = Column(Boolean, nullable=False, default=False)
@@ -170,8 +233,8 @@ class AppUser(Base):
 class AppUserScope(Base):
     __tablename__ = "app_user_scopes"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
 
     # MVP: label selector scope, e.g. {"env": ["prod", "stage"], "team": ["core"]}
     scope_type = Column(String, nullable=False, default="label_selector", index=True)
@@ -187,8 +250,8 @@ class AppUserScope(Base):
 
 class AppSession(Base):
     __tablename__ = "app_sessions"
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
     token_sha256 = Column(String, unique=True, nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
@@ -200,8 +263,8 @@ class AppSession(Base):
 class AppSavedView(Base):
     __tablename__ = "app_saved_views"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
 
     # Scope kept explicit for future extension (host filters, reports, dashboards, etc.)
     scope = Column(String, nullable=False, index=True, default="hosts")
@@ -241,7 +304,7 @@ class AppAuthSettings(Base):
 class AnsibleRun(Base):
     __tablename__ = "ansible_runs"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     run_key = Column(String, unique=True, nullable=False, index=True)
 
     playbook = Column(String, nullable=False, index=True)
@@ -267,7 +330,7 @@ class AnsibleRun(Base):
 class PatchCampaign(Base):
     __tablename__ = "patch_campaigns"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     campaign_key = Column(String, unique=True, nullable=False, index=True)
 
     created_by = Column(String, nullable=True, index=True)
@@ -296,8 +359,8 @@ class PatchCampaign(Base):
 class PatchCampaignHost(Base):
     __tablename__ = "patch_campaign_hosts"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    campaign_id = Column(UUID(as_uuid=True), ForeignKey("patch_campaigns.id", ondelete="CASCADE"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    campaign_id = Column(Uuid(as_uuid=True), ForeignKey("patch_campaigns.id", ondelete="CASCADE"), nullable=False, index=True)
 
     agent_id = Column(String, nullable=False, index=True)
     ring = Column(Integer, nullable=False, default=0, index=True)
@@ -324,7 +387,7 @@ class PatchCampaignHost(Base):
 class AuditLog(Base):
     __tablename__ = "audit_log"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     actor = Column(String, nullable=True, index=True)
     action = Column(String, nullable=False, index=True)
     entity_type = Column(String, nullable=False, index=True)
@@ -335,8 +398,8 @@ class AuditLog(Base):
 class CronJob(Base):
     __tablename__ = "cron_jobs"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
 
     name = Column(String, nullable=False, default="")
 
@@ -344,7 +407,7 @@ class CronJob(Base):
     run_at = Column(DateTime(timezone=True), nullable=False, index=True)
 
     # what to do
-    action = Column(String, nullable=False, index=True)  # dist-upgrade|inventory-now|security-campaign
+    action = Column(String, nullable=False, index=True)  # dist-upgrade|inventory-now|security-campaign|cve-auto-patch
     payload = Column(JSON, nullable=False, default=dict)
 
     # who to target
@@ -361,8 +424,8 @@ class CronJob(Base):
 class CronJobRun(Base):
     __tablename__ = "cron_job_runs"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    cron_job_id = Column(UUID(as_uuid=True), ForeignKey("cron_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    cron_job_id = Column(Uuid(as_uuid=True), ForeignKey("cron_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
 
     job_key = Column(String, nullable=True, index=True)  # references jobs.job_key
     status = Column(String, nullable=False, default="queued", index=True)  # queued|running|success|failed
@@ -376,8 +439,8 @@ class CronJobRun(Base):
 class UserSSHKey(Base):
     __tablename__ = "user_ssh_keys"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    user_id = Column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
 
     name = Column(String, nullable=False, default="")
     public_key = Column(Text, nullable=False)
@@ -392,9 +455,9 @@ class UserSSHKey(Base):
 class HighRiskActionRequest(Base):
     __tablename__ = "high_risk_action_requests"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
-    user_id = Column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
     action = Column(String, nullable=False, index=True)  # dist-upgrade|security-campaign
     payload = Column(JSON, nullable=False, default=dict)
 
@@ -412,10 +475,10 @@ class HighRiskActionRequest(Base):
 class SSHKeyDeploymentRequest(Base):
     __tablename__ = "ssh_key_deployment_requests"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
-    user_id = Column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
-    key_id = Column(UUID(as_uuid=True), ForeignKey("user_ssh_keys.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="CASCADE"), nullable=False, index=True)
+    key_id = Column(Uuid(as_uuid=True), ForeignKey("user_ssh_keys.id", ondelete="CASCADE"), nullable=False, index=True)
 
     agent_ids = Column(JSON, nullable=False, default=list)
     sudo_profile = Column(String, nullable=False, default="B")  # B (sudo) | N (no sudo)
@@ -445,10 +508,10 @@ class NotificationDedupeState(Base):
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     action = Column(String, nullable=False, index=True)
 
-    actor_user_id = Column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_user_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True, index=True)
     actor_username = Column(String, nullable=True, index=True)
     actor_role = Column(String, nullable=True, index=True)
 
@@ -472,7 +535,7 @@ class AuditEvent(Base):
 class OIDCAuthEvent(Base):
     __tablename__ = "oidc_auth_events"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
     provider = Column(String, nullable=True, index=True)
     stage = Column(String, nullable=False, index=True)  # callback_start|token_exchange|id_token_validate|userinfo|domain_check|login_success
@@ -513,7 +576,8 @@ class CVEDefinition(Base):
 class CVEPackage(Base):
     __tablename__ = "cve_packages"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Use character affinity for SQLite so scientific-looking UUIDs stay text.
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     cve_id = Column(String, ForeignKey("cve_definitions.cve_id", ondelete="CASCADE"), nullable=False, index=True)
     
     package_name = Column(String, nullable=False, index=True)
@@ -534,7 +598,7 @@ class CVEPackage(Base):
 class BackupVerificationRun(Base):
     __tablename__ = "backup_verification_runs"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
     status = Column(String, nullable=False, index=True)  # verified|failed
     backup_path = Column(String, nullable=False)
@@ -562,7 +626,7 @@ class BackupVerificationRun(Base):
 class BackupVerificationPolicy(Base):
     __tablename__ = "backup_verification_policy"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     enabled = Column(Boolean, nullable=False, default=True)
 
     backup_path = Column(String, nullable=False)
@@ -590,7 +654,7 @@ class BackupVerificationPolicy(Base):
 
 class HostEnrollment(Base):
     __tablename__ = 'host_enrollments'
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     token_hash = Column(String(64), unique=True, nullable=False)
     agent_id = Column(String, unique=True, nullable=False)
     created_by = Column(String, nullable=False)

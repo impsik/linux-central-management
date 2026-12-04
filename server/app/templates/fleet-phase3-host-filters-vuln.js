@@ -16,12 +16,21 @@
     const applyBtn = document.getElementById('vuln-apply');
     const clearBtn = document.getElementById('vuln-clear');
     const statusEl = document.getElementById('vuln-status');
-    const selectVisibleEl = document.getElementById('select-visible-hosts');
+    const liveBtn = document.getElementById('vuln-check-live');
     const upgradeBtn = document.getElementById('upgrade-selected');
     const upgradeStatusEl = document.getElementById('upgrade-status');
+    const upgradeProgressEl = document.getElementById('upgrade-progress');
     const cvePackagesPanel = document.getElementById('cve-packages-panel');
     const cvePackagesList = document.getElementById('cve-packages-list');
     const cvePlanSummaryEl = document.getElementById('cve-plan-summary');
+
+    const getLiveTargets = api.getLiveTargets || (() => (st().allHosts || []).map((host) => host.agent_id));
+    const canCheckLive = () => api.getCurrentPermissions ? !!api.getCurrentPermissions()?.can_manage_packages : true;
+    const reviewHostTargets = api.reviewHostTargets || (async () => true);
+    const validCve = /^CVE-\d{4}-\d{4,}$/;
+    let lookupRequest = 0;
+    let lookupInProgress = false;
+    let upgradeInProgress = false;
 
     function st() { return getState() || {}; }
     function setPatch(patch) { setState(patch || {}); }
@@ -33,7 +42,7 @@
       const annIdx = s.indexOf(' (');
       if (annIdx > 0) s = s.slice(0, annIdx).trim();
       if (/\s/.test(s)) return '';
-      if (!/^[a-z0-9][a-z0-9+.:~-]*$/i.test(s)) return '';
+      if (!/^[a-z0-9][a-z0-9+._:~-]*$/i.test(s)) return '';
       return s;
     }
 
@@ -49,7 +58,7 @@
       }
 
       cvePackagesPanel.style.display = 'block';
-      const selected = (state.selectedCvePackages && state.selectedCvePackages.size)
+      const selected = state.selectedCvePackages instanceof Set
         ? new Set(state.selectedCvePackages)
         : new Set(state.lastCveUnionPackages);
       setPatch({ selectedCvePackages: selected });
@@ -74,6 +83,27 @@
       });
     }
 
+    function getCveUpgradePlan(state, cve) {
+      const packagesByAgent = Object.create(null);
+      const checksNeeded = [];
+      const check = state.lastCveCheck;
+      if (!cve || check?.cve !== cve) return { packagesByAgent, checksNeeded };
+
+      const selected = state.selectedAgentIds;
+      const savedAffected = new Set(check.savedAffectedAgentIds || []);
+      for (const aid of getLiveTargets()) {
+        if (selected?.size && !selected.has(aid)) continue;
+        const result = Object.hasOwn(check.resultsByAgentId, aid) ? check.resultsByAgentId[aid] : null;
+        if (result?.affected) {
+          const packages = result.packages.filter((pkg) => state.selectedCvePackages?.has(pkg));
+          if (packages.length) packagesByAgent[aid] = packages;
+        } else if (savedAffected.has(aid)) {
+          checksNeeded.push(aid);
+        }
+      }
+      return { packagesByAgent, checksNeeded };
+    }
+
     function updateUpgradeControls() {
       const state = st();
       const pkgName = (pkgEl?.value || '').trim();
@@ -83,104 +113,131 @@
       const selectedIds = state.selectedAgentIds || new Set();
       const visibleSelected = lastRendered.filter(function (aid) { return selectedIds.has(aid); }).length;
 
-      const isCveMode = !!cve && state.lastCveCheck && state.lastCveCheck.cve === cve && Array.isArray(state.lastCveUnionPackages) && state.lastCveUnionPackages.length > 0;
-      renderCvePackagesPanel(isCveMode ? cve : '');
-
-      let effectiveTotalPkgs = 0;
-      let effectiveHostsWithPkgs = 0;
-      if (isCveMode && state.selectedCvePackages && state.selectedCvePackages.size > 0) {
-        Array.from(selectedIds).forEach(function (aid) {
-          const r = state.lastCveCheck?.resultsByAgentId?.[aid];
-          const pk = Array.isArray(r?.packages) ? r.packages : [];
-          const eff = pk.filter(function (p) { return state.selectedCvePackages.has(p); });
-          if (eff.length > 0) {
-            effectiveHostsWithPkgs += 1;
-            effectiveTotalPkgs += eff.length;
-          }
-        });
+      renderCvePackagesPanel(cve);
+      const { packagesByAgent, checksNeeded } = getCveUpgradePlan(state, cve);
+      const entries = Object.entries(packagesByAgent);
+      const needsCheck = cve && !entries.length && checksNeeded.length > 0;
+      const canRun = cve ? entries.length > 0 || needsCheck : totalSelected > 0 && !!normalizePackageToken(pkgName);
+      const busy = lookupInProgress || upgradeInProgress;
+      if (upgradeBtn) {
+        upgradeBtn.textContent = cve ? (needsCheck ? 'Check for a fix' : 'Review CVE fix…') : 'Review package upgrade…';
+        upgradeBtn.disabled = !canCheckLive() || !canRun || busy;
       }
-
-      const canRun = isCveMode
-        ? (totalSelected > 0 && state.selectedCvePackages && state.selectedCvePackages.size > 0 && effectiveTotalPkgs > 0)
-        : (totalSelected > 0 && !!pkgName);
-      if (upgradeBtn) upgradeBtn.disabled = !canRun;
+      if (applyBtn) applyBtn.disabled = busy;
+      if (liveBtn) liveBtn.disabled = !canCheckLive() || !validCve.test(cve) || busy;
+      if (clearBtn) clearBtn.disabled = upgradeInProgress || !(cve || pkgName || verEl?.value || state.vulnFilterLabel);
+      for (const field of [pkgEl, cveEl, verEl]) {
+        if (field) field.disabled = upgradeInProgress;
+      }
 
       if (cvePlanSummaryEl) {
-        if (isCveMode) {
-          const selectedPkgs = Array.from(state.selectedCvePackages || []).sort();
-          const selectedHosts = Array.from(selectedIds || []);
-          const rows = selectedHosts.map(function (aid) {
-            const r = state.lastCveCheck?.resultsByAgentId?.[aid];
-            const pk = Array.isArray(r?.packages) ? r.packages : [];
-            const eff = pk.filter(function (p) { return state.selectedCvePackages.has(p); });
-            return '<div style="display:flex;justify-content:space-between;gap:8px;"><span><code>' + escapeHtml(aid) + '</code></span><span>' + eff.length + ' pkg(s)</span></div>';
-          }).join('');
-          let html = '<div><b>Plan:</b> ' + selectedHosts.length + ' host(s), ' + selectedPkgs.length + ' package(s) selected.</div>' +
-            '<div><b>Effective upgrades:</b> ' + effectiveHostsWithPkgs + '/' + selectedHosts.length + ' host(s), ' + effectiveTotalPkgs + ' package upgrade(s) total.</div>';
-          if (selectedHosts.length > 0) html += '<details style="margin-top:4px"><summary>Per-host package counts</summary><div style="margin-top:4px">' + rows + '</div></details>';
-          if (effectiveTotalPkgs === 0) html += '<div style="margin-top:4px;color:var(--warning)">No selected packages apply to the selected host(s).</div>';
-          cvePlanSummaryEl.innerHTML = html;
-        } else cvePlanSummaryEl.innerHTML = '';
+        const rows = entries.map(([aid, packages]) =>
+          '<div><code>' + escapeHtml(aid) + '</code> · ' + packages.length + ' package(s)</div>'
+        ).join('');
+        cvePlanSummaryEl.innerHTML = rows ? '<details><summary>Per-host package counts</summary>' + rows + '</details>' : '';
       }
 
-      if (upgradeStatusEl) {
-        if (isCveMode) {
-          upgradeStatusEl.textContent = 'Selected: ' + visibleSelected + ' visible / ' + totalSelected + ' total host(s). CVE: ' + cve + '. Packages selected: ' + ((state.selectedCvePackages && state.selectedCvePackages.size) ? state.selectedCvePackages.size : 0) + '.';
-        } else if (pkgName) {
-          upgradeStatusEl.textContent = 'Selected: ' + visibleSelected + ' visible / ' + totalSelected + ' total host(s). Package: ' + pkgName;
-        } else if (cve) {
-          upgradeStatusEl.textContent = 'Selected: ' + visibleSelected + ' visible / ' + totalSelected + ' total host(s). CVE: ' + cve + '. (Run CVE check to see affected packages.)';
-        } else {
-          upgradeStatusEl.textContent = 'Selected: ' + visibleSelected + ' visible / ' + totalSelected + ' total host(s). Enter a CVE or package name.';
-        }
+      if (!upgradeStatusEl) return;
+      if (!canCheckLive()) {
+        upgradeStatusEl.textContent = 'Operator or admin access is required to apply package updates.';
+      } else if (!cve) {
+        const selection = 'Selected: ' + visibleSelected + ' visible / ' + totalSelected + ' total host(s).';
+        upgradeStatusEl.textContent = selection + (pkgName ? ' Package: ' + pkgName : ' Enter a CVE or package name.');
+      } else if (entries.length) {
+        const count = entries.length;
+        const packages = state.selectedCvePackages?.size || 0;
+        const scope = totalSelected ? 'selected online' : 'matching online';
+        upgradeStatusEl.textContent = `CVE: ${cve}. Ready to review ${count} ${scope} host(s). Packages selected: ${packages}.`;
+      } else if (needsCheck) {
+        upgradeStatusEl.textContent = `Check ${checksNeeded.length} affected online host(s) for an available fix.`;
+      } else if (state.lastCveCheck?.cve !== cve) {
+        upgradeStatusEl.textContent = 'Search for this CVE to find affected hosts.';
+      } else if (state.lastCveUnionPackages?.length && !state.selectedCvePackages?.size) {
+        upgradeStatusEl.textContent = 'Select at least one package to review the fix.';
+      } else {
+        upgradeStatusEl.textContent = totalSelected
+          ? 'No fixes ready for the selected hosts. Select a matching online host or clear the selection.'
+          : 'No matching online hosts have a fix ready to review.';
       }
     }
 
-    async function applyVulnFilter() {
+    async function applyVulnFilter(live = false, agentIds = null) {
       const cve = (cveEl?.value || '').trim().toUpperCase();
       const name = (pkgEl?.value || '').trim();
       const version = (verEl?.value || '').trim();
       if (!cve && !name) {
         if (statusEl) statusEl.textContent = 'Enter a CVE or a package name.';
-        setVulnOpen(true);
+        return;
+      }
+      if (cve && !validCve.test(cve)) {
+        if (statusEl) statusEl.textContent = 'Enter a CVE identifier like CVE-2021-45105.';
         return;
       }
 
-      if (statusEl) statusEl.textContent = cve ? 'Running CVE check…' : 'Searching…';
-      if (applyBtn) applyBtn.disabled = true;
-      if (clearBtn) clearBtn.disabled = true;
+      const request = ++lookupRequest;
+      lookupInProgress = true;
+      if (!upgradeInProgress && upgradeProgressEl) upgradeProgressEl.textContent = '';
+      if (statusEl) statusEl.textContent = live ? 'Running live CVE check…' : 'Searching…';
+      updateUpgradeControls();
 
       try {
-        if (cve) {
-          if (!/^CVE-\d{4}-\d{4,}$/i.test(cve)) throw new Error('Invalid CVE format. Example: CVE-2021-45105');
-          const targets = (st().allHosts || []).map(function (h) { return h.agent_id; }).filter(Boolean);
-          if (!targets.length) throw new Error('No hosts loaded');
-
+        let rows = [];
+        if (!cve || !live || agentIds) {
+          const params = cve ? new URLSearchParams({ cve, affected: 'false' }) : new URLSearchParams({ name });
+          if (!cve && version) params.set('version', version);
+          const resp = await fetch((cve ? '/search/cve?' : '/search/packages?') + params);
+          if (!resp.ok) throw new Error(resp.statusText);
+          rows = await resp.json();
+          if (request !== lookupRequest) return;
+        }
+        const recordedIds = new Set(rows.map((row) => row.agent_id));
+        const targets = cve && canCheckLive()
+          ? (agentIds || getLiveTargets()).filter((id) => live || !recordedIds.has(id))
+          : [];
+        if (cve && (live || targets.length)) {
+          if (!canCheckLive()) throw new Error('This account can only view saved CVE results.');
+          if (!targets.length) throw new Error('No online hosts match the current filters.');
           const resp0 = await fetch('/jobs/cve-check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent_ids: targets, cve: cve }) });
+          if (request !== lookupRequest) return;
           if (!resp0.ok) {
             let msg = resp0.statusText;
             try { const err = await resp0.json(); msg = err.detail || err.message || msg; } catch (_) { }
             throw new Error(msg);
           }
-          const out = await resp0.json();
-          const jobId = out.job_id;
-          if (statusEl) statusEl.textContent = 'CVE check started (job_id: ' + jobId + '). Waiting…';
-
-          const data = await pollJob(jobId, statusEl, 180000);
-          const affectedIds = [];
-          const resultsByAgentId = {};
+          const { job_id: jobId } = await resp0.json();
+          if (request !== lookupRequest) return;
+          if (statusEl) statusEl.textContent = `Checking ${cve} on ${targets.length} online hosts…`;
+          const data = await pollJob(jobId, null, 180000);
+          if (request !== lookupRequest) return;
+          const checkedIds = new Set(targets);
+          const resultsByAgentId = Object.create(null);
+          const previous = st().lastCveCheck;
+          if (agentIds && previous?.cve === cve) {
+            for (const [aid, result] of Object.entries(previous.resultsByAgentId)) {
+              if (!checkedIds.has(aid)) resultsByAgentId[aid] = result;
+            }
+          }
+          let newlyAffected = 0;
+          let awaitingFix = 0;
+          let noUpdate = 0;
+          let installedAdvisory = 0;
           for (const r of (data?.runs || [])) {
-            if (r.status !== 'success' || !r.stdout) continue;
+            if (!checkedIds.has(r.agent_id) || r.status !== 'success' || !r.stdout) continue;
             try {
               const j = JSON.parse(r.stdout);
-              const affected = !!(j && j.affected === true);
               const pkgs = Array.isArray(j?.packages)
                 ? j.packages.map(normalizePackageToken).filter(Boolean)
                 : [];
-              resultsByAgentId[r.agent_id] = { affected: affected, packages: Array.from(new Set(pkgs)) };
-              if (affected) affectedIds.push(r.agent_id);
+              const affected = j?.affected === true && pkgs.length > 0;
+              const isWaiting = j?.status === 'awaiting_fix';
+              if (isWaiting) awaitingFix += 1;
+              if (j?.status === 'no_update') noUpdate += 1;
+              if (j?.status === 'fix_installed') installedAdvisory += 1;
+              resultsByAgentId[r.agent_id] = { affected, isWaiting, packages: Array.from(new Set(pkgs)) };
+              if (affected) newlyAffected += 1;
             } catch (_) { }
           }
+          const affectedIds = Object.keys(resultsByAgentId).filter((aid) => resultsByAgentId[aid].affected);
           const union = new Set();
           affectedIds.forEach(function (aid) {
             const pk = Array.isArray(resultsByAgentId?.[aid]?.packages) ? resultsByAgentId[aid].packages : [];
@@ -188,59 +245,65 @@
           });
 
           const unionPkgs = Array.from(union).sort();
-          const affectedSet = new Set(affectedIds);
+          const savedAffectedAgentIds = rows.filter((row) => row.affected && !Object.hasOwn(resultsByAgentId, row.agent_id))
+            .map((row) => row.agent_id);
+          const waitingIds = Object.keys(resultsByAgentId).filter((aid) => resultsByAgentId[aid].isWaiting);
+          const affectedSet = new Set([...affectedIds, ...waitingIds, ...savedAffectedAgentIds]);
           syncSelectionState('vulnFilteredAgentIds', affectedSet);
           setPatch({
             vulnFilteredAgentIds: affectedSet,
-            lastCveCheck: { cve: cve, resultsByAgentId: resultsByAgentId },
+            vulnFilterLabel: `CVE: ${cve} (live)`,
+            lastCveCheck: { cve, resultsByAgentId, savedAffectedAgentIds },
             lastCveAffectedAgentIds: affectedIds,
             lastCveUnionPackages: unionPkgs,
             selectedCvePackages: new Set(unionPkgs),
           });
-          if (statusEl) statusEl.textContent = 'CVE ' + cve + ': ' + affectedIds.length + '/' + targets.length + ' host(s) affected (online). Affected packages: ' + unionPkgs.length + '. ' + (affectedIds.length ? ('Showing ' + affectedIds.length + ' affected host(s) in the list.') : 'Showing no hosts (none affected).');
+          const unresolved = Math.max(0, targets.length - newlyAffected - awaitingFix - noUpdate - installedAdvisory);
+          const waiting = awaitingFix ? ` · Awaiting an available fix on ${awaitingFix}` : '';
+          const saved = savedAffectedAgentIds.length ? ` · Saved affected results: ${savedAffectedAgentIds.length}` : '';
+          if (statusEl) statusEl.textContent = cve + ' · Fix available on ' + newlyAffected + '/' + targets.length + ' hosts · Installed advisory on ' + installedAdvisory + ' · No installed match on ' + noUpdate + ' · No confirmed result on ' + unresolved + waiting + saved + '.';
         } else {
-          const params = new URLSearchParams({ name: name });
-          if (version) params.set('version', version);
-          const resp = await fetch('/search/packages?' + params.toString());
-          if (!resp.ok) throw new Error(resp.statusText);
-          const rows = await resp.json();
-          const vulnSet = new Set((rows || []).map(function (r) { return r.agent_id; }));
-          syncSelectionState('vulnFilteredAgentIds', vulnSet);
-          setPatch({ vulnFilteredAgentIds: vulnSet, lastCveCheck: null });
-          if (statusEl) statusEl.textContent = 'Package ' + name + ': ' + vulnSet.size + ' host(s) matched.';
+          const matches = cve && !rows.length ? null : new Set(rows.filter((row) => !cve || row.affected).map((row) => row.agent_id));
+          const label = cve ? (matches ? `CVE: ${cve} (last recorded)` : '') : `Package: ${name}${version ? ' ' + version : ''}`;
+          syncSelectionState('vulnFilteredAgentIds', matches);
+          setPatch({ vulnFilteredAgentIds: matches, vulnFilterLabel: label,
+            lastCveCheck: cve ? { cve, resultsByAgentId: {}, savedAffectedAgentIds: [...(matches || [])] } : null,
+            lastCveAffectedAgentIds: [], lastCveUnionPackages: [], selectedCvePackages: new Set() });
+          if (statusEl && cve) {
+            const stamps = rows.map((row) => Date.parse(row.checked_at)).filter(Number.isFinite);
+            const latest = stamps.length ? ' · Latest result ' + new Date(Math.max(...stamps)).toLocaleString() : '';
+            statusEl.textContent = rows.length
+              ? `${cve} · Reported affected: ${matches.size} · Recorded results: ${rows.length}${latest}.`
+              : `${cve} · No recorded results. ${canCheckLive() ? 'No online hosts match the current filters.' : 'A live check requires operator or admin access.'}`;
+          } else if (statusEl) statusEl.textContent = `Package ${name}: ${matches.size} matching hosts in inventory.`;
         }
 
-        if (clearBtn) clearBtn.disabled = false;
-        const emptySel = new Set();
-        syncSelectionState('selectedAgentIds', emptySel);
-        setPatch({ selectedAgentIds: emptySel, lastPkgVerification: null });
-        if (selectVisibleEl) selectVisibleEl.checked = false;
+        setPatch({ lastPkgVerification: null });
         applyHostFilters();
         setVulnOpen(true);
-        updateUpgradeControls();
+        return true;
       } catch (e) {
-        syncSelectionState('vulnFilteredAgentIds', null);
-        setPatch({ vulnFilteredAgentIds: null });
-        if (statusEl) statusEl.textContent = 'Error searching: ' + (e.message || e);
-        applyHostFilters();
-        setVulnOpen(true);
+        if (request === lookupRequest && statusEl) statusEl.textContent = 'Search failed: ' + (e.message || e);
       } finally {
-        if (applyBtn) applyBtn.disabled = false;
+        if (request === lookupRequest) {
+          lookupInProgress = false;
+          updateUpgradeControls();
+        }
       }
     }
 
-    function clearVulnFilter() {
+    function clearVulnFilter(render = true) {
+      ++lookupRequest;
+      lookupInProgress = false;
       syncSelectionState('vulnFilteredAgentIds', null);
+      setPatch({ vulnFilteredAgentIds: null, vulnFilterLabel: '', lastPkgVerification: null,
+        lastCveCheck: null, lastCveAffectedAgentIds: [], lastCveUnionPackages: [], selectedCvePackages: new Set() });
       if (statusEl) statusEl.textContent = '';
-      if (clearBtn) clearBtn.disabled = true;
+      if (upgradeProgressEl) upgradeProgressEl.textContent = '';
       if (cveEl) cveEl.value = '';
       if (pkgEl) pkgEl.value = '';
       if (verEl) verEl.value = '';
-      const emptySel = new Set();
-      syncSelectionState('selectedAgentIds', emptySel);
-      setPatch({ vulnFilteredAgentIds: null, selectedAgentIds: emptySel, lastPkgVerification: null, lastCveCheck: null, lastCveAffectedAgentIds: [], lastCveUnionPackages: [], selectedCvePackages: new Set() });
-      if (selectVisibleEl) selectVisibleEl.checked = false;
-      applyHostFilters();
+      if (render) applyHostFilters();
       updateUpgradeControls();
     }
 
@@ -293,7 +356,7 @@
               statusNode.innerHTML = 'Upgrade finished for ' + escapeHtml(String(pkgName)) + '. success: ' + (c.success || 0) + ', failed: ' + (c.failed || 0) + '. (job_id: <code>' + escapeHtml(jobId) + '</code>) <a href="' + logsUrl + '" target="_blank" rel="noopener noreferrer">logs.zip</a>' +
                 '<details style="margin-top:6px"><summary>Per-host logs</summary><div style="overflow:auto; max-height:220px; border:1px solid var(--border); padding:6px; margin-top:6px"><table style="width:100%; border-collapse:collapse"><thead><tr><th align="left">Host</th><th align="left">Status</th><th align="left">stdout</th><th align="left">stderr</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div></details>';
             }
-            return;
+            return summary;
           }
           if (Date.now() - startedAt > 15000) intervalMs = 2000;
         } catch (e) {
@@ -410,36 +473,6 @@
       }
     }
 
-    async function refreshHostInventoryCache(targets, statusNode) {
-      const ids = Array.isArray(targets) ? targets.filter(Boolean) : [];
-      if (!ids.length) return;
-      const doWait = ids.length <= 20;
-
-      if (statusNode) {
-        statusNode.textContent = doWait
-          ? 'Refreshing package inventory after upgrade…'
-          : 'Queueing package inventory refresh after upgrade…';
-      }
-
-      const resp = await fetch('/jobs/inventory-now', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agent_ids: ids })
-      });
-      if (!resp.ok) {
-        let msg = resp.statusText;
-        try { const err = await resp.json(); msg = err.detail || err.message || msg; } catch (_) { }
-        throw new Error(msg);
-      }
-      const out = await resp.json();
-      const jobId = out.job_id;
-      if (!doWait) {
-        if (statusNode) statusNode.textContent = 'Package inventory refresh queued in background.';
-        return;
-      }
-      await pollJob(jobId, statusNode, 180000);
-    }
-
     async function confirmBlastRadius(agentIds, actionLabel, threshold = 5) {
       const resp = await fetch('/jobs/preflight', {
         method: 'POST',
@@ -463,56 +496,33 @@
     }
 
     async function upgradeSelected() {
+      if (!canCheckLive() || upgradeInProgress || lookupInProgress) return;
       const pkgName = normalizePackageToken(pkgEl?.value || '');
       const vulnVersion = (verEl?.value || '').trim();
       const cve = (cveEl?.value || '').trim().toUpperCase();
       const state = st();
-      const agentIds = Array.from(state.selectedAgentIds || new Set());
-      if (agentIds.length === 0) {
-        if (upgradeStatusEl) upgradeStatusEl.textContent = 'Select at least one host.';
-        setVulnOpen(true);
+      const { packagesByAgent, checksNeeded } = getCveUpgradePlan(state, cve);
+      const plannedIds = cve ? Object.keys(packagesByAgent) : Array.from(state.selectedAgentIds || []);
+      if (cve && !plannedIds.length && checksNeeded.length) {
+        await applyVulnFilter(true, checksNeeded);
         return;
       }
-
-      const isCveMode = !!cve && state.lastCveCheck && state.lastCveCheck.cve === cve && state.selectedCvePackages && state.selectedCvePackages.size > 0;
-      let packagesByAgent = null;
-      if (isCveMode) {
-        packagesByAgent = {};
-        for (const aid of agentIds) {
-          const r = state.lastCveCheck?.resultsByAgentId?.[aid];
-          const pk = Array.isArray(r?.packages) ? r.packages : [];
-          const filtered = pk.filter(function (p) { return state.selectedCvePackages.has(p); });
-          if (filtered.length) packagesByAgent[aid] = filtered;
-        }
-        if (Object.keys(packagesByAgent).length === 0) {
-          if (upgradeStatusEl) upgradeStatusEl.textContent = 'No selected packages apply to the selected hosts.';
-          return;
-        }
-      }
-
-      if (!isCveMode && !pkgName) {
-        if (upgradeStatusEl) upgradeStatusEl.textContent = 'Enter a package name (or run a CVE check to populate affected packages).';
-        setVulnOpen(true);
-        return;
-      }
-
-      if (upgradeStatusEl) {
-        upgradeStatusEl.textContent = isCveMode
-          ? 'Starting CVE upgrade on ' + agentIds.length + ' host(s)…'
-          : 'Starting upgrade of ' + pkgName + ' on ' + agentIds.length + ' host(s)…';
-      }
-      if (upgradeBtn) upgradeBtn.disabled = true;
+      if (!plannedIds.length || (!cve && !pkgName)) return;
+      if (upgradeProgressEl) upgradeProgressEl.textContent = '';
+      upgradeInProgress = true;
+      updateUpgradeControls();
 
       try {
-        const check = await confirmBlastRadius(agentIds, 'pkg-upgrade preflight');
+        if (!await reviewHostTargets(plannedIds, cve ? 'Review fix for ' + cve : 'Upgrade ' + pkgName)) return;
+        const check = await confirmBlastRadius(plannedIds, cve ? cve + ' preflight' : 'pkg-upgrade preflight');
         if (!check.ok) {
-          if (upgradeStatusEl) upgradeStatusEl.textContent = 'Cancelled.';
+          if (upgradeProgressEl) upgradeProgressEl.textContent = 'Cancelled.';
           return;
         }
 
-        const body = isCveMode
-          ? { agent_ids: agentIds, packages_by_agent: packagesByAgent }
-          : { agent_ids: agentIds, packages: [pkgName] };
+        const body = cve
+          ? { agent_ids: plannedIds, packages_by_agent: packagesByAgent, cve: cve }
+          : { agent_ids: plannedIds, packages: [pkgName] };
 
         const resp = await fetch('/jobs/pkg-upgrade', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
@@ -524,46 +534,53 @@
         }
         const out = await resp.json();
         const jobId = out.job_id;
-        const targets = out.targets || agentIds;
+        const targets = out.targets || plannedIds;
 
-        if (upgradeStatusEl) {
+        if (upgradeProgressEl) {
           const logsUrl = '/jobs/' + encodeURIComponent(jobId) + '/logs.zip';
-          upgradeStatusEl.innerHTML = 'Upgrade job started (job_id: <code>' + escapeHtml(jobId) + '</code>). <a href="' + logsUrl + '" target="_blank" rel="noopener noreferrer">Download logs.zip</a>. Waiting…';
+          upgradeProgressEl.innerHTML = 'Upgrade job started (job_id: <code>' + escapeHtml(jobId) + '</code>). <a href="' + logsUrl + '" target="_blank" rel="noopener noreferrer">Download logs.zip</a>. Waiting…';
         }
 
-        await pollUpgradeJob(jobId, targets, isCveMode ? 'cve' : pkgName, upgradeStatusEl);
+        const result = await pollUpgradeJob(jobId, targets, cve || pkgName, upgradeProgressEl);
+        if (!result) return;
 
-        if (!isCveMode) {
-          if (upgradeStatusEl) upgradeStatusEl.textContent = 'Upgrade finished. Verifying installed version of ' + pkgName + '…';
-          await verifyPackageVersions(targets, pkgName, vulnVersion, upgradeStatusEl);
-          await refreshPackageUpdateCache(targets, upgradeStatusEl);
+        if (!cve) {
+          if (upgradeProgressEl) upgradeProgressEl.textContent = 'Upgrade finished. Verifying installed version of ' + pkgName + '…';
+          await verifyPackageVersions(targets, pkgName, vulnVersion, upgradeProgressEl);
+          await refreshPackageUpdateCache(targets, upgradeProgressEl);
           // Re-apply package vulnerability search so stale update rows disappear quickly.
           await applyVulnFilter();
         } else {
-          await refreshPackageUpdateCache(targets, upgradeStatusEl);
-          const prevCve = state.lastCveCheck?.cve || cve;
-          setPatch({ lastCveUnionPackages: [], selectedCvePackages: new Set() });
-          updateUpgradeControls();
-          await refreshHostInventoryCache(targets, upgradeStatusEl);
-          if (cveEl && prevCve) cveEl.value = prevCve;
-          if (upgradeStatusEl) upgradeStatusEl.textContent = 'Upgrade finished. Re-checking ' + prevCve + '…';
-          await applyVulnFilter();
-          if (upgradeStatusEl) {
-            upgradeStatusEl.innerHTML = 'Upgrade finished and CVE result refreshed. <a href="/jobs/' + encodeURIComponent(jobId) + '/logs.zip" target="_blank" rel="noopener noreferrer">Download logs.zip</a>.';
+          if (upgradeProgressEl) upgradeProgressEl.textContent = 'Upgrade finished. Re-checking ' + cve + '…';
+          const refreshed = await applyVulnFilter(true, targets);
+          if (upgradeProgressEl) {
+            const recheck = refreshed ? ' See the latest CVE results above.' : ' CVE recheck failed.';
+            upgradeProgressEl.innerHTML = 'Upgrade finished · ' + (result.counts.success || 0) + ' succeeded · ' + (result.counts.failed || 0) + ' failed.' + recheck + ' <a href="/jobs/' + encodeURIComponent(jobId) + '/logs.zip" target="_blank" rel="noopener noreferrer">Download logs.zip</a>.';
           }
         }
       } catch (e) {
-        if (upgradeStatusEl) upgradeStatusEl.textContent = 'Upgrade failed: ' + (e.message || e);
+        if (upgradeProgressEl) upgradeProgressEl.textContent = 'Upgrade failed: ' + (e.message || e);
       } finally {
+        upgradeInProgress = false;
         updateUpgradeControls();
       }
     }
 
     applyBtn?.addEventListener('click', function (e) { e.preventDefault(); applyVulnFilter(); });
-    clearBtn?.addEventListener('click', function (e) { e.preventDefault(); clearVulnFilter(); });
+    liveBtn?.addEventListener('click', () => applyVulnFilter(true));
+    clearBtn?.addEventListener('click', function (e) { e.preventDefault(); if (!upgradeInProgress) clearVulnFilter(); });
     upgradeBtn?.addEventListener('click', function (e) { e.preventDefault(); upgradeSelected(); });
-    pkgEl?.addEventListener('input', function () { setPatch({ lastPkgVerification: null }); updateUpgradeControls(); applyHostFilters(); });
-    cveEl?.addEventListener('input', function () { setPatch({ lastPkgVerification: null }); updateUpgradeControls(); applyHostFilters(); });
+    for (const field of [pkgEl, cveEl, verEl]) {
+      field?.addEventListener('input', () => {
+        setPatch({ lastPkgVerification: null });
+        updateUpgradeControls();
+      });
+      field?.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || lookupInProgress || upgradeInProgress) return;
+        event.preventDefault();
+        applyVulnFilter();
+      });
+    }
 
     updateUpgradeControls();
 

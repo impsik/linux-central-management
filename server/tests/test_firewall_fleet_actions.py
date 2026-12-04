@@ -43,17 +43,17 @@ def firewall_api(monkeypatch, tmp_path):
     sessions = sessionmaker(bind=engine)
     now = datetime.now(timezone.utc)
     with sessions() as db:
-        user = models.AppUser(username="imre", password_hash="unused-test-hash", role="operator")
+        user = models.AppUser(username="operator-a", password_hash="unused-test-hash", role="operator")
         db.add(user)
         db.flush()
         actor = SimpleNamespace(id=user.id, username=user.username, role=user.role)
         db.add(models.AppUserScope(user_id=user.id, selector={"env": ["stage"]}))
         for agent_id, labels, last_seen in (
-            ("owned", {"owner": "imre"}, now),
+            ("owned", {"owner": "operator-a"}, now),
             ("scoped", {"owner": "other", "env": "stage"}, now),
-            ("unselected", {"owner": "imre"}, now),
+            ("unselected", {"owner": "operator-a"}, now),
             ("foreign", {"owner": "other", "env": "prod"}, now),
-            ("offline", {"owner": "imre"}, now - timedelta(minutes=5)),
+            ("offline", {"owner": "operator-a"}, now - timedelta(minutes=5)),
         ):
             db.add(models.Host(agent_id=agent_id, hostname=agent_id, labels=labels, last_seen=last_seen))
         db.commit()
@@ -118,7 +118,7 @@ def test_firewall_state_uses_selected_visible_online_hosts_and_records_action(fi
         event = db.execute(select(api.models.AuditEvent)).scalar_one()
         assert event.action == f"reports.firewall_rules.{action}"
         assert (event.target_type, event.target_name) == ("firewall", action)
-        assert event.actor_username == "imre"
+        assert event.actor_username == "operator-a"
         assert event.meta == {
             "job_id": result["job_id"], "target_count": 2,
             "offline_agent_ids": ["offline"],
