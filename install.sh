@@ -1165,12 +1165,17 @@ main() {
 
   prepare_https "$server_url" "$fleet_server_ip" "$fleet_ca_cert" "$install_nginx"
   enrollment_pki_dir="$(dirname "$fleet_ca_cert")/enrollment"
-  sudo_cmd mkdir -p "$enrollment_pki_dir"
-  sudo_cmd chmod 700 "$enrollment_pki_dir"
+  # Match the dedicated portal GID in server/Dockerfile. Private CA source
+  # files stay root-only outside the read-only container mount.
+  sudo_cmd install -d -o 0 -g 10001 -m 0750 "$enrollment_pki_dir"
   sudo_cmd install -m 0644 "$fleet_ca_cert" "$enrollment_pki_dir/master-ca.crt"
   sudo_cmd install -m 0644 "$terminal_ca_cert" "$enrollment_pki_dir/terminal-ca.crt"
-  sudo_cmd install -m 0600 "${terminal_ca_cert%.crt}.key" "$enrollment_pki_dir/terminal-ca.key"
+  sudo_cmd install -o 0 -g 10001 -m 0640 "${terminal_ca_cert%.crt}.key" "$enrollment_pki_dir/terminal-ca.key"
   prepare_agent_signing_key "$enrollment_pki_dir"
+  sudo_cmd chgrp 10001 "$enrollment_pki_dir/update-signing.key"
+  sudo_cmd chmod 0640 "$enrollment_pki_dir/update-signing.key"
+  [ ! -L "$APP_DIR/ansible_logs" ] || err "Ansible log directory must not be a symbolic link"
+  sudo_cmd install -d -o 10001 -g 10001 -m 0750 "$APP_DIR/ansible_logs"
   set_env_value "$docker_env" FLEET_ENROLLMENT_PKI_DIR "$enrollment_pki_dir"
   set_env_value "$docker_env" FLEET_ENROLLMENT_MASTER_IP "$fleet_server_ip"
   set_env_value "$docker_env" FLEET_PUBLIC_URL "$server_url"

@@ -35,6 +35,8 @@ func systemFirewallOps() firewallOps {
 			}
 			commandCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
+			// Callers select firewall and discovery tools in code, with parsed IP, port, or validated zone operands.
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 			cmd := exec.CommandContext(commandCtx, name, args...)
 			cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
 			return cmd.CombinedOutput()

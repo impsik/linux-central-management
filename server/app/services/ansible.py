@@ -214,10 +214,10 @@ def run_playbook(
 
     # Best-effort default key selection inside container
     if not key_file:
-        for candidate in ("/root/.ssh/id_ed25519", "/root/.ssh/id_rsa"):
+        for candidate in (Path.home() / ".ssh" / "id_ed25519", Path.home() / ".ssh" / "id_rsa"):
             try:
-                if Path(candidate).exists():
-                    key_file = candidate
+                if candidate.is_file():
+                    key_file = str(candidate)
                     break
             except Exception:
                 pass

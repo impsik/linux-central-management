@@ -299,7 +299,7 @@ function openSshKeyDeployApprovalModal(it) {
           if (parts.length < 7) continue;
           const [source, fstype, size, used, avail, pcent, ...rest] = parts;
           const target = rest.join(' ');
-          const pctNum = Number(String(pcent).replace('%',''));
+          const pctNum = Number(pcent.endsWith('%') ? pcent.slice(0, -1) : pcent);
 
           const fstypeL = String(fstype || '').toLowerCase();
           const sourceL = String(source || '').toLowerCase();

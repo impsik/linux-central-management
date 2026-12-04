@@ -268,6 +268,8 @@ func queryRPMCVE(ctx context.Context, cve string, refresh bool) (string, string,
 		} else {
 			args = append(args, "updateinfo", "list", availability, "--cve="+cve)
 		}
+		// The executable is selected by RPMFrontend. The validated CVE is an option value in its own argument.
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.CommandContext(ctx, frontend, args...)
 		cmd.Env = append(os.Environ(), "LC_ALL=C")
 		out, err := cmd.Output()

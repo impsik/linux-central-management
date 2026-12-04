@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -76,16 +77,17 @@ func TestTerminalSSHTargetUsesOverride(t *testing.T) {
 func TestTerminalSSHCommandUsesResolvedTarget(t *testing.T) {
 	t.Setenv("FLEET_TERMINAL_SSH_HOST", "192.0.2.10")
 
-	cmd := terminalSSHCommand("test-operator")
+	cmd := terminalSSHCommand("test-operator@example.test")
 	got := strings.Join(cmd.Args, " ")
-	if !strings.Contains(got, "test-operator@192.0.2.10") {
-		t.Fatalf("terminalSSHCommand args = %q, want target user@host", got)
-	}
-	if strings.Contains(got, "test-operator@localhost") {
-		t.Fatalf("terminalSSHCommand args = %q, should not force localhost", got)
+	wantTarget := []string{"-l", "test-operator@example.test", "--", "192.0.2.10"}
+	if !slices.Equal(cmd.Args[len(cmd.Args)-len(wantTarget):], wantTarget) {
+		t.Fatalf("terminalSSHCommand args = %q, want separate user and host operands", got)
 	}
 	if !strings.Contains(got, "NumberOfPasswordPrompts=3") {
 		t.Fatalf("terminalSSHCommand args = %q, want explicit password prompt count", got)
+	}
+	if !slices.Contains(cmd.Args, "StrictHostKeyChecking=yes") || strings.Contains(got, "UserKnownHostsFile=/dev/null") {
+		t.Fatalf("terminalSSHCommand args = %q, must require a trusted server host key", got)
 	}
 }
 

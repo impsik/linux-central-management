@@ -2,6 +2,8 @@
   const TERMINAL_LOGIN_REOPEN = 4001;
 
   function escapeHtml(s) {
+    // Encode every HTML syntax character for text and quoted attributes, starting with ampersand.
+    // nosemgrep: javascript.audit.detect-replaceall-sanitization.detect-replaceall-sanitization
     return String(s)
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')
@@ -82,13 +84,25 @@
   function matchesGlob(text, glob) {
     if (!glob) return false;
     if (!glob.includes('*') && !glob.includes('?')) return text === glob;
-    const esc = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-    const reStr = '^' + esc.replaceAll('\\*', '.*').replaceAll('\\?', '.') + '$';
-    try {
-      return new RegExp(reStr).test(text);
-    } catch (_) {
-      return false;
+    let textIndex = 0;
+    let globIndex = 0;
+    let starIndex = -1;
+    let starEnd = 0;
+    while (textIndex < text.length) {
+      if (glob[globIndex] === '*') {
+        starIndex = globIndex++;
+        starEnd = textIndex;
+      } else if (glob[globIndex] === '?' || glob[globIndex] === text[textIndex]) {
+        textIndex++;
+        globIndex++;
+      } else if (starIndex >= 0) {
+        textIndex = ++starEnd;
+        globIndex = starIndex + 1;
+      } else {
+        return false;
+      }
     }
+    return /^\**$/.test(glob.slice(globIndex));
   }
 
   function hostLabel(host, key) {

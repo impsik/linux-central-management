@@ -75,6 +75,10 @@ def test_job_flow_sqlite(monkeypatch):
         csrf = client.cookies.get("fleet_csrf")
         headers = {"X-CSRF-Token": csrf} if csrf else {}
 
+        response = client.get("/hosts/srv-001/packages/--help/info", params={"wait": False})
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Invalid package name"
+
         # Create a query job
         r = client.post("/jobs/pkg-query", json={"agent_ids": ["srv-001"], "packages": ["bash"]}, headers=headers)
         assert r.status_code == 200, r.text

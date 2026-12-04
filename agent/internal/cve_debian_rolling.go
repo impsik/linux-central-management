@@ -109,6 +109,8 @@ func planRollingDebianCVE(ctx context.Context, client *http.Client, serverURL, t
 func aptCommand(ctx context.Context, tool string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	// Callers select apt-cache in code and use validated package names as operands.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, tool, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	output, err := cmd.Output()

@@ -58,7 +58,7 @@ class Settings(BaseSettings):
 
     # Ansible SSH defaults (used by in-app Ansible runner)
     ansible_ssh_user: str = "ubuntu"
-    ansible_private_key_file: str | None = None  # e.g. /root/.ssh/id_ed25519
+    ansible_private_key_file: str | None = None  # e.g. /home/fleet/.ssh/id_ed25519 in Docker
 
     # UI auth
     ui_cookie_secure: bool = False  # set True behind HTTPS

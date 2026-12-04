@@ -47,6 +47,8 @@ func RPMFrontend() string {
 
 func PackageCommand(ctx context.Context, frontend string, args ...string) *exec.Cmd {
 	if os.Geteuid() == 0 {
+		// Callers select apt-get or RPMFrontend and place package operands after the option terminator.
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		return exec.CommandContext(ctx, frontend, args...)
 	}
 	return exec.CommandContext(ctx, "sudo", append([]string{"-n", frontend}, args...)...)
@@ -56,6 +58,8 @@ func IsDNF5(ctx context.Context, frontend string) (bool, error) {
 	if frontend == "dnf5" {
 		return true, nil
 	}
+	// The frontend is selected by RPMFrontend and the argument is fixed.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, frontend, "--version")
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()

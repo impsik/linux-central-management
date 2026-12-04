@@ -44,6 +44,8 @@ func detectRebootNeed(ctx context.Context, manager string) rebootCheck {
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
+		// RPMFrontend selects dnf, dnf5, or yum. All probe arguments are fixed.
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.CommandContext(probeCtx, frontend, "-C", "needs-restarting", "-r")
 		cmd.Env = append(os.Environ(), "LC_ALL=C")
 		output, err := cmd.CombinedOutput()

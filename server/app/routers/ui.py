@@ -22,6 +22,8 @@ TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
 def login_url_for_request(request: Request) -> str:
     job_id = request.query_params.get("job", "")
     if job_id and len(job_id) <= 128:
+        # Only used as a same-origin RedirectResponse Location. The job ID is URL-encoded.
+        # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string
         return "/login?" + urlencode({"job": job_id})
     return "/login"
 

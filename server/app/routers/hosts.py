@@ -923,6 +923,8 @@ async def get_package_info(agent_id: str, pkg_name: str, wait: bool = True, db: 
     pkg_name = (pkg_name or "").strip()
     if not pkg_name:
         raise HTTPException(400, "Package name is required")
+    if sanitize_package_list([pkg_name]) != [pkg_name]:
+        raise HTTPException(400, "Invalid package name")
 
     with transaction(db):
         created = create_job_with_runs(

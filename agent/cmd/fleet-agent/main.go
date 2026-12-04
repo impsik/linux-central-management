@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1216,6 +1217,8 @@ func dirSizeBytes(ctx context.Context, path string) int64 {
 func runCleanupCommand(ctx context.Context, timeout time.Duration, name string, args ...string) (string, string, int, string) {
 	queryCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	// Cleanup callers select the executable in code. The only shell scripts are fixed strings.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(queryCtx, name, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -1699,6 +1702,8 @@ func buildUfwArgs(action string, port int, protocol, source, service string) []s
 	return args
 }
 
+var packageInfoName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._:~-]*$`)
+
 func queryPkgInfo(ctx context.Context, pkgName string) (string, string, int, string) {
 	queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -1706,6 +1711,9 @@ func queryPkgInfo(ctx context.Context, pkgName string) (string, string, int, str
 	pkgName = strings.TrimSpace(pkgName)
 	if pkgName == "" {
 		return "", "", 1, "package_name is required"
+	}
+	if !packageInfoName.MatchString(pkgName) {
+		return "", "", 1, "invalid package name"
 	}
 	switch internal.DetectPackageManager() {
 	case "rpm":
@@ -1864,7 +1872,7 @@ func queryRpmPkgInfo(ctx context.Context, pkgName string) (string, string, int, 
 
 	info := PkgInfo{Name: pkgName, Raw: map[string]interface{}{}}
 
-	rpmCmd := exec.CommandContext(ctx, "rpm", "-qi", pkgName)
+	rpmCmd := exec.CommandContext(ctx, "rpm", "-qi", "--", pkgName)
 	rpmOut, rpmErr := rpmCmd.CombinedOutput()
 	info.Raw["rpm_info"] = string(rpmOut)
 	if rpmErr == nil {
@@ -1920,7 +1928,9 @@ func queryRpmPkgInfo(ctx context.Context, pkgName string) (string, string, int, 
 		if frontend := internal.RPMFrontend(); frontend != "" {
 			cacheCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
-			dnfCmd := exec.CommandContext(cacheCtx, frontend, "-C", "info", pkgName)
+			// RPMFrontend selects a fixed executable and queryPkgInfo validates the package operand.
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+			dnfCmd := exec.CommandContext(cacheCtx, frontend, "-C", "info", "--", pkgName)
 			dnfOut, _ := dnfCmd.CombinedOutput()
 			info.Raw[frontend+"_cache_info"] = string(dnfOut)
 			applyCandidateFields(parseRpmInfoFields(string(dnfOut)))
@@ -2163,7 +2173,7 @@ func parseRpmCheckUpdateLine(line string) (rpmUpdateLine, bool) {
 }
 
 func installedRpmVersion(ctx context.Context, name string) string {
-	cmd := exec.CommandContext(ctx, "rpm", "-q", "--qf", rpmVersionFormat, name)
+	cmd := exec.CommandContext(ctx, "rpm", "-q", "--qf", rpmVersionFormat, "--", name)
 	b, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -2177,6 +2187,8 @@ func rpmSecurityUpdateNames(ctx context.Context, frontend string, dnf5 bool) map
 	if dnf5 {
 		args = []string{"-q", "advisory", "list", "--updates", "--security"}
 	}
+	// The caller passes RPMFrontend and this probe uses fixed advisory arguments.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, frontend, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	output, err := cmd.Output()
@@ -2228,6 +2240,8 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	if refresh {
 		args = append([]string{"--refresh"}, args...)
 	}
+	// RPMFrontend selects dnf, dnf5, or yum. Refresh only adds a fixed flag.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(queryCtx, frontend, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	b, err := cmd.CombinedOutput()

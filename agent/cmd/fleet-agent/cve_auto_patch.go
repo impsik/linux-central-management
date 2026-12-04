@@ -213,6 +213,8 @@ func staleCVEServices(ctx context.Context, manager string) ([]string, error) {
 		if frontend == "" {
 			return nil, errors.New("DNF executable not found")
 		}
+		// RPMFrontend selects dnf, dnf5, or yum. All probe arguments are fixed.
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.CommandContext(ctx, frontend, "-q", "-C", "needs-restarting", "--services")
 		cmd.Env = append(os.Environ(), "LC_ALL=C")
 		output, err := cmd.Output()

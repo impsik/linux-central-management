@@ -252,6 +252,8 @@ func collectDnfPackageHistory(ctx context.Context) ([]PackageHistoryEvent, []Pat
 		return nil, nil, err
 	}
 	run := func(args ...string) (string, error) {
+		// The frontend comes from RPMFrontend and the only dynamic operands are positive transaction IDs.
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		cmd := exec.CommandContext(ctx, frontend, append([]string{"-C", "-q", "--color=never"}, args...)...)
 		cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
 		out, err := cmd.Output()
@@ -305,6 +307,8 @@ func collectDnfPackageHistory(ctx context.Context) ([]PackageHistoryEvent, []Pat
 			if _, err := os.Stat(python); err != nil {
 				continue
 			}
+			// The interpreter is one of two fixed system paths. The script is constant and positive IDs are separate arguments.
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 			cmd := exec.CommandContext(ctx, python, append([]string{"-I", "-c", dnf4HistoryJSON}, transactionIDs...)...)
 			if output, err := cmd.Output(); err == nil {
 				if events, err = parseDnfHistoryJSON(string(output)); err == nil {

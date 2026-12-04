@@ -150,6 +150,8 @@ func loginCommand() *exec.Cmd {
 	if os.Geteuid() == 0 {
 		if agettyPath != "" && prefersSSHConsoleBackend() {
 			if self, err := os.Executable(); err == nil && self != "" {
+				// The login program is this installed agent and agetty is resolved from fixed system tool names.
+				// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 				return exec.Command(
 					agettyPath,
 					"--noclear",
@@ -161,8 +163,12 @@ func loginCommand() *exec.Cmd {
 			}
 		}
 		if agettyPath != "" {
+			// agetty and login are resolved from fixed system tool names with fixed arguments.
+			// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 			return exec.Command(agettyPath, "--noclear", "--login-program", loginPath, "-", "xterm")
 		}
+		// login is resolved from fixed system tool names and receives no arguments.
+		// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 		return exec.Command(loginPath)
 	}
 	if agettyPath != "" {
@@ -213,6 +219,8 @@ func firstIPv4FromHostnameI() string {
 	if hostnamePath == "" {
 		return ""
 	}
+	// hostname is resolved from fixed system tool names and is invoked with a fixed flag.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	out, err := exec.Command(hostnamePath, "-I").Output()
 	if err != nil {
 		return ""
@@ -234,16 +242,17 @@ func terminalSSHCommand(username string) *exec.Cmd {
 	if sshPath == "" {
 		sshPath = "ssh"
 	}
+	// ssh resolves a fixed system tool name. User and host are separate operands and host keys must be trusted.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	return exec.Command(
 		sshPath,
 		"-tt",
 		"-o", "LogLevel=ERROR",
-		"-o", "StrictHostKeyChecking=no",
-		"-o", "UserKnownHostsFile=/dev/null",
+		"-o", "StrictHostKeyChecking=yes",
 		"-o", "PreferredAuthentications=password,keyboard-interactive",
 		"-o", "PubkeyAuthentication=no",
 		"-o", "NumberOfPasswordPrompts=3",
-		username+"@"+terminalSSHTarget(),
+		"-l", username, "--", terminalSSHTarget(),
 	)
 }
 

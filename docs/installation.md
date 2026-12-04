@@ -494,8 +494,10 @@ SSH password authentication does not need to be enabled for Console.
 New deployments set `FLEET_TERMINAL_BACKEND=login`. Existing `auto` settings also
 use local login after updating the agent binary and restarting `fleet-agent`.
 An explicit `FLEET_TERMINAL_BACKEND=ssh` remains an optional SSH backend and obeys
-the target's SSH authentication policy; change it to `login` for local Console
-authentication.
+the target's SSH authentication policy. Before enabling it, add the verified
+public SSH host key for the agent's target address to the agent machine's system
+`/etc/ssh/ssh_known_hosts`. The agent rejects unknown and changed host keys. To
+use local Console authentication, set `FLEET_TERMINAL_BACKEND=login`.
 
 For a Linux account that uses public-key authentication, open **My settings**
 in the portal and save the account's OpenSSH public key. Administrators have
@@ -627,6 +629,22 @@ repository or downloaded again with `curl`. For an existing checkout it:
    agents after the Master health check passes.
 
 Updates fetch from the checkout's configured `origin`.
+
+The portal container runs as UID and GID `10001`. Use the installer when
+upgrading an existing deployment so it prepares the enrollment directory and
+the existing Ansible log directory for this user. For a manually managed
+Compose deployment, grant GID `10001` traversal on the read-only enrollment
+mount and read access to its signing keys. Give UID `10001` write access to
+the Ansible log mount. Keep the enrollment keys readable only by the owner
+and that group.
+
+If you use portal-driven Ansible, configure `SSH_DIR` in
+`deploy/docker/.env` with a dedicated directory for its SSH identity.
+Make the directory accessible to UID `10001` and give that UID ownership of
+the private key with mode `0600`. The directory is mounted read-only at
+`/home/fleet/.ssh`. Update any explicit `ANSIBLE_PRIVATE_KEY_FILE` from the
+old `/root/.ssh` path to the new mount path. The default installation uses
+HTTPS and mounts an empty SSH directory.
 
 For example, update both the Master and its registered agents from `cleanup`:
 

@@ -57,7 +57,11 @@ jobs:
 
       - name: SAST scan (Semgrep)
         if: ${{ !cancelled() }}
-        run: semgrep --config p/default --metrics off .
+        run: |
+          set -euo pipefail
+          # Keep the reviewed xterm payload fixed while its minified line carries a targeted rule exception.
+          printf '%s  server/app/static/js/xterm.js\n' 86a9a5b1334c0a188a2b597285573bf040e7ea7b21a5d9d2c31c1581707aaafc | sha256sum --check
+          semgrep scan --config p/default --metrics off --error .
 
       - name: Python dependency vulnerabilities
         if: ${{ !cancelled() }}
