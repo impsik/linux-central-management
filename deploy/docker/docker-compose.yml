@@ -38,6 +38,11 @@ services:
       UI_COOKIE_SECURE: ${UI_COOKIE_SECURE:-false}
       UI_REVOKE_ALL_SESSIONS_ON_STARTUP: ${UI_REVOKE_ALL_SESSIONS_ON_STARTUP:-false}
 
+      # Daily usage reporting. An empty URL selects the built-in HTTPS receiver.
+      FLEET_TELEMETRY_ENABLED: ${FLEET_TELEMETRY_ENABLED:-true}
+      FLEET_TELEMETRY_URL: ${FLEET_TELEMETRY_URL:-}
+      FLEET_TELEMETRY_TOKEN: ${FLEET_TELEMETRY_TOKEN:-}
+
       # Once Alembic is in use, disable auto-create in production deployments:
       DB_AUTO_CREATE_TABLES: ${DB_AUTO_CREATE_TABLES:-false}
       # In production, keep this true so the server fails fast if migrations are not applied.

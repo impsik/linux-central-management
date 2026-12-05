@@ -1,6 +1,8 @@
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
+DEFAULT_TELEMETRY_URL = "https://pingviin.org/linux-guardian/telemetry/v1"
+
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://fleet:fleet@localhost:5432/fleet"
@@ -17,9 +19,9 @@ class Settings(BaseSettings):
     # Admin endpoints
     admin_enable_migrations_endpoint: bool = False
 
-    # Optional anonymous usage reporting. Disabled unless explicitly enabled.
-    fleet_telemetry_enabled: bool = False
-    fleet_telemetry_url: str = ""
+    # Daily VM count reporting. Installations can opt out.
+    fleet_telemetry_enabled: bool = True
+    fleet_telemetry_url: str = DEFAULT_TELEMETRY_URL
     fleet_telemetry_token: SecretStr | None = None
 
     # Agent long-poll and online heuristics

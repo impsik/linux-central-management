@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, DateTime, Integer, ForeignKey, JSON, Text, UniqueConstraint, Boolean, Index, Uuid, false
+from sqlalchemy import BigInteger, Column, String, DateTime, Integer, ForeignKey, JSON, Text, UniqueConstraint, Boolean, Index, Uuid, false
 from sqlalchemy.sql import func
 from .db import Base
 
@@ -31,6 +31,7 @@ class PortalTelemetry(Base):
     __tablename__ = "portal_telemetry"
     id = Column(Integer, primary_key=True)
     portal_id = Column(Uuid(as_uuid=True), nullable=False, default=uuid.uuid4)
+    next_report_at = Column(BigInteger, nullable=False, server_default="0")
 
 
 class HostPackage(Base):
