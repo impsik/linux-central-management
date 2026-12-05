@@ -128,28 +128,26 @@ SSH remains available through `./add-host.sh` for attachment and `UPDATE_AGENTS=
 
 ## Linux Distribution Support
 
-Linux Central Management includes package-management support for Ubuntu/Debian
-and Red Hat-family Linux hosts. Installation requirements and security-data
-sources differ between these families.
+The **admin node** runs the web application and database with Docker Compose.
+**Managed hosts** run `fleet-agent` with systemd on x86_64 or arm64. Each managed
+host uses its own package manager, so a single admin node can manage both APT
+and RPM hosts.
 
-The **admin node** runs the web application and database. **Managed hosts** run
-the `fleet-agent` service. Choose the installation instructions for the admin
-node's operating system; managed hosts use their own package manager.
-
-| Capability | Ubuntu / Debian family | Red Hat family |
+| Capability | APT / dpkg | RPM with DNF or YUM |
 |---|---|---|
-| Package inventory | dpkg | RPM |
-| Package installation and updates | APT | DNF, with YUM fallback |
-| Admin-node prerequisites | Installed automatically by `install.sh` on APT-based systems | Must be installed manually before running `install.sh` |
-| CVE data | Ubuntu OVAL for 20.04, 22.04, 24.04 and 26.04, Debian OVAL for 12 and 13, and Debian Security Tracker data for testing (forky) and unstable (sid) | DNF/YUM `updateinfo` advisories from enabled repositories |
-| Full package upgrade | `apt-get dist-upgrade` | `dnf upgrade` or `yum upgrade` |
+| Managed distributions | Ubuntu and Debian. The agent also recognizes Linux Mint, Pop!_OS, Kali Linux and 64-bit Raspberry Pi OS. | Red Hat Enterprise Linux (RHEL), Rocky Linux, AlmaLinux and Oracle Linux. The agent also recognizes Fedora, CentOS Stream and Amazon Linux. |
+| Admin-node installation | The [Ubuntu and Debian installer path](docs/installation.md#ubuntu--debian) can install prerequisites from the configured APT repositories. | Prepare Docker Engine, Compose and the required tools before running `install.sh`. See [admin-node requirements](docs/installation.md#requirements) and [RPM setup](docs/installation.md#red-hat--rocky-linux--almalinux). |
+| CVE data | Ubuntu OVAL for 20.04, 22.04, 24.04 and 26.04, Debian OVAL for 12 and 13, and Debian Security Tracker data for testing (forky) and unstable (sid). | Advisories from enabled repositories via DNF, DNF5 or YUM. Enable repositories that publish advisory metadata for the distribution. |
+| Full package upgrade | `apt-get dist-upgrade` | `dnf upgrade`, `dnf5 upgrade` or `yum upgrade` |
+
+The v1.0.1 rollout verified a fresh portal installation on Ubuntu 24.04 and
+agent updates and remote management on Ubuntu 24.04 and RHEL 9.9. For other
+distributions and versions, verify the workflows you need on a pilot host.
+Package actions and CVE coverage depend on the repositories and installed tools.
 
 Full package upgrades use the host's configured repositories. They do not
 perform an operating-system release migration, such as Ubuntu 22.04 to 24.04
 or RHEL 8 to 9.
-
-Available operations depend on the distribution, configured repositories, and
-installed tools.
 
 ## Deployment status and security
 
