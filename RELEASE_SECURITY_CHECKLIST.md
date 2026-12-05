@@ -30,7 +30,7 @@ Use this checklist before every public release/tag.
 - [ ] Outbound egress behavior reviewed in a controlled environment
 - [ ] Unexpected internet calls investigated/blocked
 - [ ] Only expected outbound paths allowed by firewall policy
-- [ ] Optional usage reporting is disabled by default and sends only the documented fields
+- [ ] Default usage reporting sends only the documented fields, and the opt-out stops transmission
 
 ## 5) Process gates
 - [ ] GitHub branch protection requires the **Security** check
