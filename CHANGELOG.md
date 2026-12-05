@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.0.1] - 2026-12-05
+
+- Enable daily usage reporting by default. The HTTPS collector receives only a
+  random portal ID and the number of registered VMs.
+- Allow administrators to turn off reporting during installation or later with
+  `FLEET_TELEMETRY_ENABLED=false`.
+- Persist the daily reporting schedule across portal restarts and show aggregate
+  totals and per-portal counts in the collector's report.
+
 ## [1.0.0] - 2026-12-04
 
 - Default to HTTPS host enrollment and support signed HTTPS agent updates.
