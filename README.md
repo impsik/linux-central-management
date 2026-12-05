@@ -15,19 +15,22 @@ need on your distributions before broader deployment. See the
 [changelog](CHANGELOG.md) and [distribution support](#linux-distribution-support).
 
 [Get started](#quick-start) · [Explore features](#linux-fleet-management-features) ·
+[Latest release](https://github.com/impsik/linux-central-management/releases/latest) ·
 [Installation guide](docs/installation.md) ·
 [Report an issue](https://github.com/impsik/linux-central-management/issues)
 
 ## Why use Linux Central Management?
 
-- **Know which servers need attention.** Find hosts by owner, label, operating
-  system or health, then inspect inventory and available updates.
-- **Plan Linux patching centrally.** Review security updates and organize
-  campaigns with maintenance windows, rollout controls and high-risk approvals.
+- **Know which servers need attention.** Review maintenance priorities, then
+  use filters and saved views to select hosts for a job.
+- **Enroll and update agents over HTTPS.** Use a one-time join command or
+  cloud-init for new VMs. Deploy signed agent updates from the portal.
+- **Plan Linux patching centrally.** Review security and regular updates, then
+  schedule fixes for a specific CVE or organize a maintenance campaign.
 - **Handle routine administration in one place.** Manage systemd services,
   users, SSH keys and firewall rules without switching between host sessions.
-- **Track automated work.** Run Ansible actions and scheduled jobs, inspect
-  execution logs and review audit history.
+- **Track what changed.** Run Ansible playbooks and review job logs, package
+  transactions and installed CVE fixes across hosts.
 
 ## Quick start
 
@@ -41,7 +44,12 @@ Review [requirements and sizing](docs/installation.md#requirements) first.
 ### 1. Install the admin node
 
 Review [the installer](install.sh), then run it on the machine that will host
-the web application:
+the web application.
+
+Daily usage reporting sends a random portal ID and registered VM count over
+HTTPS by default. To opt out, prefix the installation command with
+`FLEET_TELEMETRY_ENABLED=false`. See [usage statistics](docs/telemetry.md) for
+the data sent and how to opt out after installation.
 
 ```bash
 git clone https://github.com/impsik/linux-central-management.git
@@ -87,13 +95,14 @@ and troubleshooting.
 
 | Workflow | What you can do |
 |---|---|
-| **Host inventory and health** | Browse OS details, uptime, CPU, memory and disk information; filter hosts with labels, ownership and saved views. |
-| **Linux patch management** | Inspect installed packages and updates, plan security campaigns and run controlled full package upgrades. |
-| **CVE vulnerability reporting** | Review package and host findings alongside update availability; coverage depends on the distribution and advisory source. |
+| **Host inventory and health** | Browse system metrics and available updates. Use the dashboard's maintenance backlog, host filters and saved views to select targets. |
+| **Linux patch management** | Review security and regular updates, manage packages in the background or through Console, and preview unused dependency removal. |
+| **CVE detection and patching** | Find affected hosts and available fixes. Schedule targeted CVE fixes with service restart checks and pending reboot reporting. |
+| **Package and CVE history** | Search installed fixes and package transactions across hosts and distributions, including changes made outside the portal. Review dependencies and initiators when recorded, and export HTML or PDF reports. |
 | **Services and access** | Start, stop and enable systemd services; manage user accounts, SSH keys and sudo access. |
 | **Firewall management** | Inspect, add and remove rules, or enable and disable supported firewalls across selected hosts. |
-| **Ansible automation** | Execute actions across hosts and schedule one-time or recurring jobs with timezone and maintenance-window controls. |
-| **Jobs and reports** | Inspect queue state, retry or cancel jobs, download logs and review operational reports, backup-verification results and audit history. |
+| **Ansible and scheduled jobs** | Run playbooks on selected hosts and schedule maintenance jobs with timezone and maintenance-window controls. |
+| **Job logs and audit history** | Inspect job progress, retry or cancel supported jobs, download logs and review audit history and backup-verification results. |
 | **Authentication and approvals** | Use local accounts, AD/LDAP or OIDC, with role-based access, host visibility scopes, privileged-user MFA and configured two-person approvals. |
 | **Browser terminal** | Open terminal sessions through the admin node using TLS/WSS; terminal access is optional and disabled by default. |
 
@@ -132,7 +141,7 @@ node's operating system; managed hosts use their own package manager.
 | Package inventory | dpkg | RPM |
 | Package installation and updates | APT | DNF, with YUM fallback |
 | Admin-node prerequisites | Installed automatically by `install.sh` on APT-based systems | Must be installed manually before running `install.sh` |
-| CVE data | Central synchronization uses Ubuntu OVAL data for focal, jammy, and noble; this does not provide equivalent Debian coverage | Agent CVE checks include a DNF/YUM `updateinfo` fallback, dependent on repository advisory metadata |
+| CVE data | Ubuntu OVAL for 20.04, 22.04, 24.04 and 26.04, Debian OVAL for 12 and 13, and Debian Security Tracker data for testing (forky) and unstable (sid) | DNF/YUM `updateinfo` advisories from enabled repositories |
 | Full package upgrade | `apt-get dist-upgrade` | `dnf upgrade` or `yum upgrade` |
 
 Full package upgrades use the host's configured repositories. They do not
@@ -145,14 +154,11 @@ installed tools.
 ## Deployment status and security
 
 The shared server and agent release version is recorded in [`VERSION`](VERSION).
-Validate the management operations you plan to use on each distribution version.
-[Daily usage reporting](docs/telemetry.md) sends a random portal ID and registered
-VM count over HTTPS by default. Administrators can opt out during or after installation.
 
-The documented short 100-host capacity test met its UI API latency target;
-the 250-host test did not pass all acceptance checks. Review the
-[measurements and limitations](docs/performance-2026-09-14.md) and
-[sizing guidance](docs/installation.md#admin-node-sizing) for your workload.
+Capacity depends on the server and database resources, fleet size, inventory
+volume and concurrent work. Use the [sizing guidance](docs/installation.md#admin-node-sizing)
+and [capacity test procedure](docs/load-testing.md) to validate your workload
+on the hardware you plan to use.
 
 Use a management network, keep TLS verification enabled and restrict optional
 agent terminal access to the admin node. Read the
@@ -168,6 +174,7 @@ The agent requires TLS for Console listeners outside loopback.
 | [Updating the server and agents](docs/installation.md#update-an-existing-installation) | Update behavior, SSH requirements, retrying failures and retained configuration. |
 | [Firewall management](docs/firewall-management.md) | Supported operations and management-access checks. |
 | [Security baseline](docs/security-baseline.md) | Authentication, transport security and deployment hardening. |
+| [Usage statistics](docs/telemetry.md) | Daily VM counts, the data sent, and how to opt out. |
 | [Capacity testing](docs/load-testing.md) | Validate the agent API and fleet workload before scaling. |
 | [Development guide](docs/development.md) | Source layout, release versions and backend, frontend and agent test commands. |
 | [Frontend testing notes](docs/frontend-testing-notes.md) | Frontend-specific test guidance. |
