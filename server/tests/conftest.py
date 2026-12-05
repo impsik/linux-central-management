@@ -18,6 +18,7 @@ os.environ["AGENT_SHARED_TOKEN"] = ""
 os.environ["ALLOW_INSECURE_NO_AGENT_TOKEN"] = "true"
 os.environ["SERVER_BIND_HOST"] = "127.0.0.1"
 os.environ["HIGH_RISK_APPROVAL_ENABLED"] = "false"
+os.environ["FLEET_TELEMETRY_ENABLED"] = "false"
 
 
 @pytest.fixture(autouse=True)

@@ -146,7 +146,8 @@ installed tools.
 
 The shared server and agent release version is recorded in [`VERSION`](VERSION).
 Validate the management operations you plan to use on each distribution version.
-Optional [usage reporting](docs/telemetry.md) starts disabled.
+[Daily usage reporting](docs/telemetry.md) sends a random portal ID and registered
+VM count over HTTPS by default. Administrators can opt out during or after installation.
 
 The documented short 100-host capacity test met its UI API latency target;
 the 250-host test did not pass all acceptance checks. Review the

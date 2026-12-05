@@ -989,6 +989,8 @@ main() {
   else
     say "  Reverse proxy:   externally managed"
   fi
+  say "  Usage statistics are on by default and send a random portal ID and VM count daily."
+  say "  To opt out, run this installer with FLEET_TELEMETRY_ENABLED=false."
   say ""
 
   preflight
@@ -1028,6 +1030,9 @@ main() {
   umask 077
   [ -f "$docker_env" ] || cp "$APP_DIR/deploy/docker/env.example" "$docker_env"
   [ -f "$root_env" ] || cp "$APP_DIR/env.example" "$root_env"
+  if [ -n "${FLEET_TELEMETRY_ENABLED:-}" ]; then
+    set_env_value "$docker_env" FLEET_TELEMETRY_ENABLED "$FLEET_TELEMETRY_ENABLED"
+  fi
 
   current_bootstrap_user="$(get_env_value "$docker_env" "BOOTSTRAP_USERNAME")"
   [ -n "$current_bootstrap_user" ] || current_bootstrap_user="admin"

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Receive and report optional Linux Guardian usage counts."""
+"""Receive and report Linux Guardian usage counts."""
 
 import argparse
+from collections import Counter
 import hmac
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -73,6 +74,8 @@ def parse_usage(data):
 
 class UsageRequest(BaseHTTPRequestHandler):
     timeout = 5
+    server_version = "Linux-Guardian-Telemetry"
+    sys_version = ""
 
     def log_message(self, format, *args):
         # Request logs would capture client IP addresses.
@@ -86,9 +89,10 @@ class UsageRequest(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/linux-guardian/telemetry/v1":
             return self.finish_with(404)
-        auth = self.headers.get("Authorization", "").encode("latin-1")
-        if not hmac.compare_digest(auth, self.server.authorization):
-            return self.finish_with(401)
+        if self.server.authorization is not None:
+            auth = self.headers.get("Authorization", "").encode("latin-1")
+            if not hmac.compare_digest(auth, self.server.authorization):
+                return self.finish_with(401)
         if self.headers.get_content_type() != "application/json":
             return self.finish_with(415)
         try:
@@ -105,26 +109,44 @@ class UsageRequest(BaseHTTPRequestHandler):
         self.finish_with(204 if saved else 503)
 
 
+def format_report(report):
+    lines = [f"Portaale: {report['portal_count']} | VM-e: {report['vm_count']}"]
+    portals = report["portals"]
+    labels = [f"{UUID(portal['portal_id']).int % 100_000:05d}" for portal in portals]
+    label_counts = Counter(labels)
+    for portal, label in zip(portals, labels):
+        # A short label is for display only. Fall back to the full ID on collisions.
+        if label_counts[label] > 1:
+            label = portal["portal_id"]
+        lines.append(f"Portaal {label}: {portal['vm_count']}")
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", required=True, type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve")
     serve.add_argument("--port", type=int, default=8816)
-    serve.add_argument("--token-file", required=True, type=Path)
-    commands.add_parser("report")
+    serve.add_argument("--token-file", type=Path)
+    report = commands.add_parser("report")
+    report.add_argument("--format", choices=("json", "text"), default="json")
     args = parser.parse_args()
 
     store = UsageStore(args.database)
     if args.command == "report":
-        print(json.dumps(store.report(), indent=2))
+        snapshot = store.report()
+        print(format_report(snapshot) if args.format == "text" else json.dumps(snapshot, indent=2))
         return
-    token = args.token_file.read_bytes().strip()
-    if not token:
-        parser.error("receiver token must be configured")
+    authorization = None
+    if args.token_file is not None:
+        token = args.token_file.read_bytes().strip()
+        if not token:
+            parser.error("receiver token file must contain a token")
+        authorization = b"Bearer " + token
     with HTTPServer(("127.0.0.1", args.port), UsageRequest) as server:
         server.store = store
-        server.authorization = b"Bearer " + token
+        server.authorization = authorization
         server.serve_forever()
 
 
