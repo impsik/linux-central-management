@@ -153,6 +153,12 @@ inventory, and security update checks against each distribution's repositories.
 | Rocky Linux | 9.9 |
 | Linux Mint (Xfce) | 22.3 |
 | Pop!_OS | 24.04 LTS |
+| Fedora Cloud | 45 |
+
+CentOS Stream 9 also passed HTTPS enrollment, RPM inventory and the DNF update
+check. Its default BaseOS, AppStream and Extras repositories omit `updateinfo`
+advisory metadata, so the portal cannot classify updates as security fixes from
+those repositories.
 
 For other distributions and versions, verify the workflows you need on a pilot host.
 Package actions and CVE coverage depend on the repositories and installed tools.
