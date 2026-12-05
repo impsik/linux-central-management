@@ -141,8 +141,18 @@ and RPM hosts.
 | Full package upgrade | `apt-get dist-upgrade` | `dnf upgrade`, `dnf5 upgrade` or `yum upgrade` |
 
 The v1.0.1 rollout verified a fresh portal installation on Ubuntu 24.04 and
-agent updates and remote management on Ubuntu 24.04 and RHEL 9.9. For other
-distributions and versions, verify the workflows you need on a pilot host.
+agent updates and remote management on Ubuntu 24.04 and RHEL 9.9.
+
+On fresh x86_64 VMs, v1.0.1 also verified HTTPS enrollment, RPM package
+inventory, and security update checks against each distribution's repositories.
+
+| Managed distribution | Verified release |
+|---|---|
+| Oracle Linux | 9.8 |
+| AlmaLinux | 9.9 |
+| Rocky Linux | 9.9 |
+
+For other distributions and versions, verify the workflows you need on a pilot host.
 Package actions and CVE coverage depend on the repositories and installed tools.
 
 Full package upgrades use the host's configured repositories. They do not
