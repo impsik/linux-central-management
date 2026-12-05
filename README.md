@@ -143,7 +143,7 @@ and RPM hosts.
 The v1.0.1 rollout verified a fresh portal installation on Ubuntu 24.04 and
 agent updates and remote management on Ubuntu 24.04 and RHEL 9.9.
 
-On fresh x86_64 VMs, v1.0.1 also verified HTTPS enrollment, RPM package
+On fresh x86_64 VMs, v1.0.1 also verified HTTPS enrollment, package
 inventory, and security update checks against each distribution's repositories.
 
 | Managed distribution | Verified release |
@@ -151,6 +151,8 @@ inventory, and security update checks against each distribution's repositories.
 | Oracle Linux | 9.8 |
 | AlmaLinux | 9.9 |
 | Rocky Linux | 9.9 |
+| Linux Mint (Xfce) | 22.3 |
+| Pop!_OS | 24.04 LTS |
 
 For other distributions and versions, verify the workflows you need on a pilot host.
 Package actions and CVE coverage depend on the repositories and installed tools.
