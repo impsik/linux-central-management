@@ -154,11 +154,16 @@ inventory, and security update checks against each distribution's repositories.
 | Linux Mint (Xfce) | 22.3 |
 | Pop!_OS | 24.04 LTS |
 | Fedora Cloud | 45 |
+| Amazon Linux 2023 | 2023.12.20261127 |
 
 CentOS Stream 9 also passed HTTPS enrollment, RPM inventory and the DNF update
 check. Its default BaseOS, AppStream and Extras repositories omit `updateinfo`
 advisory metadata, so the portal cannot classify updates as security fixes from
 those repositories.
+
+Amazon Linux 2023 checks for updates in the repository release configured in DNF.
+The security update check was verified against repository release `2023.12.20261204`.
+See [AWS guidance on versioned repositories](https://docs.aws.amazon.com/linux/al2023/ug/deterministic-upgrades.html).
 
 For other distributions and versions, verify the workflows you need on a pilot host.
 Package actions and CVE coverage depend on the repositories and installed tools.
