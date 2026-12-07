@@ -295,7 +295,12 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
             confirmation = page.wait(ec.alert_is_present())
             assert "Targeted: 1" in confirmation.text
             confirmation.accept()
-            page.text("upgrade-progress", f"Upgrading {cve}")
+            page.text("hosts-package-progress", f"Applying fix for {cve}")
+            page.text("hosts-package-progress", "0 / 1 host finished")
+            progress = page.element("hosts-package-progress")
+            bar = progress.find_element(By.TAG_NAME, "progress")
+            assert bar.get_property("max") == 1
+            assert bar.get_property("value") == 0
             upgrade = claim_job("cve-upgrade")
             assert upgrade["cve"] == cve
             assert upgrade["packages"] == [package.partition(" (")[0] for package in packages]
@@ -307,7 +312,10 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
                 "cve": cve, "affected": False, "status": "no_update", "packages": [],
             }))
             page.text("vuln-status", "No installed match on 1")
-            page.text("upgrade-progress", "1 succeeded · 0 failed")
+            page.text("hosts-package-progress", "1 / 1 host finished · 1 succeeded")
+            assert progress.get_dom_attribute("data-outcome") == "success"
+            assert bar.get_property("value") == 1
+            page.text("upgrade-verification", "See the latest CVE results above.")
             assert not page.element("upgrade-selected").is_enabled()
 
 
