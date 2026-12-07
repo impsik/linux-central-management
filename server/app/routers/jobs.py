@@ -44,6 +44,22 @@ def _tail_text(value: str | None, *, max_chars: int = 4000) -> tuple[str | None,
     return text[-max_chars:], True
 
 
+def _job_run_stderr(job_type: str, run: JobRun) -> str | None:
+    if run.status != "failed" or (run.stderr and run.stderr.strip()):
+        return run.stderr
+
+    reason = run.error or (
+        f"Job failed with exit code {run.exit_code}." if run.exit_code is not None else "Job failed."
+    )
+    if job_type in {
+        "pkg-install", "pkg-remove", "pkg-reinstall", "pkg-upgrade", "cve-upgrade", "dist-upgrade",
+        "pkg-autoremove", "pkg-autoremove-preview",
+    } and run.stdout and run.stdout.strip():
+        # Older agents captured both streams in stdout; preserve the original log.
+        return f"{reason}\n\nPackage manager output recorded in stdout:\n{run.stdout}"
+    return f"{reason}\n"
+
+
 def _require_job_write_access(user) -> None:
     perms = permissions_for(user)
     if not perms.get("can_manage_packages"):
@@ -674,7 +690,7 @@ def job_status(job_id: str, db: Session = Depends(get_db), user=Depends(require_
 
     def _run_payload(run: JobRun) -> dict:
         stdout_tail, stdout_tail_truncated = _tail_text(run.stdout)
-        stderr_tail, stderr_tail_truncated = _tail_text(run.stderr)
+        stderr_tail, stderr_tail_truncated = _tail_text(_job_run_stderr(job.job_type, run))
         host = hosts.get(run.agent_id)
         observation = job_run_observability(run, now=now)
         return {
@@ -859,7 +875,7 @@ def download_job_run_stderr(job_id: str, agent_id: str, db: Session = Depends(ge
         raise HTTPException(404, "unknown job run")
     _ensure_agent_visible(db, user, agent_id)
 
-    return PlainTextResponse(run.stderr or "")
+    return PlainTextResponse(_job_run_stderr(job.job_type, run) or "")
 
 
 @router.get("/{job_id}/logs.zip")
@@ -904,7 +920,7 @@ def download_job_logs(job_id: str, db: Session = Depends(get_db), user=Depends(r
             }
             z.writestr(f"{aid}/meta.json", json.dumps(rmeta, indent=2, default=str))
             z.writestr(f"{aid}/stdout.txt", r.stdout or "")
-            z.writestr(f"{aid}/stderr.txt", r.stderr or "")
+            z.writestr(f"{aid}/stderr.txt", _job_run_stderr(job.job_type, r) or "")
 
     buf.seek(0)
     headers = {"Content-Disposition": f'attachment; filename="{job_id}.logs.zip"'}

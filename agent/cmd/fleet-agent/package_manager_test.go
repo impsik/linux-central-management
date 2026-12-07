@@ -10,10 +10,15 @@ import (
 
 func TestPackageActionsUseNativeCommands(t *testing.T) {
 	bin := t.TempDir()
+	const fakeManager = `printf '%s %s\n' "${0##*/}" "$*"
+if [ "${*##* }" = broken-package ]; then
+    printf 'package transaction failed\n' >&2
+    exit 100
+fi`
 	for name, body := range map[string]string{
 		"rpm":     "exit 0",
-		"dnf":     "printf 'dnf %s\\n' \"$*\"",
-		"apt-get": "printf 'apt-get %s\\n' \"$*\"",
+		"dnf":     fakeManager,
+		"apt-get": fakeManager,
 		"sudo":    "shift; exec \"$@\"",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
@@ -26,10 +31,10 @@ func TestPackageActionsUseNativeCommands(t *testing.T) {
 		{"rpm", "install", "dnf -y makecache\ndnf -y install -- bind-libs.x86_64\n"},
 		{"rpm", "reinstall", "dnf -y makecache\ndnf -y reinstall -- bind-libs.x86_64\n"},
 		{"rpm", "remove", "dnf -y remove -- bind-libs.x86_64\n"},
-		{"dpkg", "upgrade", "apt-get update\napt-get -y install --only-upgrade -- bash:amd64\n"},
-		{"dpkg", "install", "apt-get update\napt-get -y install -- bash:amd64\n"},
-		{"dpkg", "reinstall", "apt-get update\napt-get -y install --reinstall -- bash:amd64\n"},
-		{"dpkg", "remove", "apt-get -y remove -- bash:amd64\n"},
+		{"dpkg", "upgrade", "apt-get update\napt-get -y -o Dpkg::Use-Pty=0 install --only-upgrade -- bash:amd64\n"},
+		{"dpkg", "install", "apt-get update\napt-get -y -o Dpkg::Use-Pty=0 install -- bash:amd64\n"},
+		{"dpkg", "reinstall", "apt-get update\napt-get -y -o Dpkg::Use-Pty=0 install --reinstall -- bash:amd64\n"},
+		{"dpkg", "remove", "apt-get -y -o Dpkg::Use-Pty=0 remove -- bash:amd64\n"},
 	} {
 		t.Run(tt.manager+"/"+tt.action, func(t *testing.T) {
 			pkg := "bash:amd64"
@@ -45,13 +50,21 @@ func TestPackageActionsUseNativeCommands(t *testing.T) {
 
 	for _, manager := range []string{"dpkg", "rpm"} {
 		out, _, code, err := runPackageAction(context.Background(), manager, "dist-upgrade", nil)
-		frontend, upgrade := "apt-get", "dist-upgrade"
+		command, upgrade := "apt-get -y -o Dpkg::Use-Pty=0", "dist-upgrade"
 		if manager == "rpm" {
-			frontend, upgrade = "dnf", "upgrade"
+			command, upgrade = "dnf -y", "upgrade"
 		}
-		if code != 0 || !strings.Contains(out, frontend+" -y "+upgrade+"\n") ||
-			!strings.Contains(out, frontend+" -y autoremove\n") {
+		if code != 0 || !strings.Contains(out, command+" "+upgrade+"\n") ||
+			!strings.Contains(out, command+" autoremove\n") {
 			t.Fatalf("unexpected full upgrade: %q, exit %d, error %s", out, code, err)
 		}
+
+		t.Run(manager+"/failure-logs", func(t *testing.T) {
+			stdout, stderr, code, err := runPackageAction(context.Background(), manager, "upgrade", []string{"broken-package"})
+			if code != 100 || err == "" || !strings.Contains(stdout, "broken-package") ||
+				strings.Contains(stdout, "package transaction failed") || stderr != "package transaction failed\n" {
+				t.Fatalf("unexpected failed transaction: stdout=%q stderr=%q exit=%d error=%q", stdout, stderr, code, err)
+			}
+		})
 	}
 }

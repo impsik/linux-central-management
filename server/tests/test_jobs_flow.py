@@ -1,6 +1,8 @@
 import os
 import importlib
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from zipfile import ZipFile
 from fastapi import HTTPException
 from sqlalchemy import select
 
@@ -130,6 +132,36 @@ def test_job_flow_sqlite(monkeypatch):
         assert run["stdout_tail_truncated"] is False
         assert run["stderr_tail"] == "pkg-query warning tail"
         assert run["stderr_tail_truncated"] is False
+
+        legacy_stdout = "Setting up example-package\nend of file on stdin at conffile prompt\n"
+        for endpoint, result, expected_stderr in [
+            ("pkg-upgrade", {"status": "failed", "exit_code": 100, "stdout": legacy_stdout, "error": "apt-get failed"},
+             f"apt-get failed\n\nPackage manager output recorded in stdout:\n{legacy_stdout}"),
+            ("pkg-upgrade", {"status": "failed", "exit_code": 100, "stdout": "Reading package lists\n", "stderr": "package error\n"},
+             "package error\n"),
+            ("pkg-upgrade", {"status": "success", "exit_code": 0, "stdout": "Package is current\n"},
+             ""),
+            ("pkg-query", {"status": "failed", "exit_code": 1, "stdout": "partial query data", "error": "query failed"},
+             "query failed\n"),
+        ]:
+            created = client.post(f"/jobs/{endpoint}", json={"agent_ids": ["srv-001"], "packages": ["bash"]}, headers=headers)
+            assert created.status_code == 200, created.text
+            package_job_id = created.json()["job_id"]
+            event = client.post("/agent/job-event", json={
+                "agent_id": "srv-001", "job_id": package_job_id, "job_nonce": _job_nonce(package_job_id, "srv-001"), **result,
+            })
+            assert event.status_code == 200, event.text
+            run_url = f"/jobs/{package_job_id}/runs/srv-001"
+            stderr = client.get(f"{run_url}/stderr.txt")
+            assert stderr.status_code == 200 and stderr.text == expected_stderr
+            assert client.get(f"{run_url}/stdout.txt").text == result["stdout"]
+            snapshot = client.get(f"/jobs/{package_job_id}").json()["runs"][0]
+            assert (snapshot["stderr_tail"] or "") == expected_stderr
+            archive = client.get(f"/jobs/{package_job_id}/logs.zip")
+            assert archive.status_code == 200
+            with ZipFile(BytesIO(archive.content)) as logs:
+                assert logs.read("srv-001/stderr.txt").decode() == expected_stderr
+                assert logs.read("srv-001/stdout.txt").decode() == result["stdout"]
 
         # Jobs list endpoint (API v2 style)
         r = client.get("/jobs", params={"agent_id": "srv-001", "limit": 10, "offset": 0})

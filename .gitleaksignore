@@ -1,2 +1,4 @@
 # Historical frontend localStorage key name, with no credential value.
 846b5973789d183c11360f585c24e8a4c6134a8d:server/app/templates/fleet-phase3-overview.js:generic-api-key:63
+# Historical FourKeyMap class assignment in the byte-identical public xterm 5.3.0 npm bundle.
+abb5b2147dd385eeda09284a110bfa254fc8df4b:server/app/static/js/xterm.js:generic-api-key:1
