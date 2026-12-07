@@ -17,6 +17,70 @@ body {
   flex-direction: column;
 }
 
+.job-progress:not([hidden]) {
+  display: grid;
+  gap: 0.6rem;
+  margin-block: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.job-progress-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.35rem 1rem;
+}
+
+.job-progress-title { color: var(--text); }
+.job-progress-status, .job-progress-details { color: var(--muted-2); }
+.job-progress-details:empty { display: none; }
+
+.job-progress-track {
+  --progress-fill: var(--primary);
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--border);
+}
+
+.job-progress[data-outcome="active"] .job-progress-track {
+  background-image: repeating-linear-gradient(120deg, transparent 0 7px,
+    color-mix(in srgb, var(--primary) 36%, transparent) 7px 12px);
+  background-size: 28px 100%;
+  animation: job-progress-activity 1.2s linear infinite;
+}
+
+.job-progress[data-outcome="success"] .job-progress-track { --progress-fill: var(--success); }
+.job-progress[data-outcome="failed"] .job-progress-track { --progress-fill: var(--danger); }
+
+.job-progress progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.job-progress progress:indeterminate { opacity: 0; }
+.job-progress progress::-webkit-progress-bar { background: transparent; }
+.job-progress progress::-webkit-progress-value { background: var(--progress-fill); }
+.job-progress progress::-moz-progress-bar { background: var(--progress-fill); }
+
+@keyframes job-progress-activity {
+  to { background-position: 28px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-progress[data-outcome="active"] .job-progress-track { animation: none; }
+}
+
 .header {
   background: var(--header-bg);
   color: var(--header-text);

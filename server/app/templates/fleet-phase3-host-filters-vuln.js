@@ -19,7 +19,9 @@
     const liveBtn = document.getElementById('vuln-check-live');
     const upgradeBtn = document.getElementById('upgrade-selected');
     const upgradeStatusEl = document.getElementById('upgrade-status');
+    const progressCard = document.getElementById('hosts-package-progress');
     const upgradeProgressEl = document.getElementById('upgrade-progress');
+    const verificationEl = document.getElementById('upgrade-verification');
     const cvePackagesPanel = document.getElementById('cve-packages-panel');
     const cvePackagesList = document.getElementById('cve-packages-list');
     const cvePlanSummaryEl = document.getElementById('cve-plan-summary');
@@ -176,7 +178,6 @@
 
       const request = ++lookupRequest;
       lookupInProgress = true;
-      if (!upgradeInProgress && upgradeProgressEl) upgradeProgressEl.textContent = '';
       if (statusEl) statusEl.textContent = live ? 'Running live CVE check…' : 'Searching…';
       updateUpgradeControls();
 
@@ -299,7 +300,6 @@
       setPatch({ vulnFilteredAgentIds: null, vulnFilterLabel: '', lastPkgVerification: null,
         lastCveCheck: null, lastCveAffectedAgentIds: [], lastCveUnionPackages: [], selectedCvePackages: new Set() });
       if (statusEl) statusEl.textContent = '';
-      if (upgradeProgressEl) upgradeProgressEl.textContent = '';
       if (cveEl) cveEl.value = '';
       if (pkgEl) pkgEl.value = '';
       if (verEl) verEl.value = '';
@@ -307,64 +307,62 @@
       updateUpgradeControls();
     }
 
-    let activeUpgradePoll = { cancelled: false, jobId: null };
-
-    function summarizeRuns(runs, targets) {
-      const byAgent = new Map();
-      (runs || []).forEach(function (r) { byAgent.set(r.agent_id, r.status); });
-      const statuses = targets.map(function (aid) { return byAgent.get(aid) || 'queued'; });
-      const counts = statuses.reduce(function (acc, s) { acc[s] = (acc[s] || 0) + 1; return acc; }, {});
-      const done = (counts.success || 0) + (counts.failed || 0);
-      const total = targets.length;
-      return { counts: counts, done: done, total: total, allDone: done === total };
-    }
-
-    async function pollUpgradeJob(jobId, targets, pkgName, statusNode) {
-      if (activeUpgradePoll && activeUpgradePoll.jobId && activeUpgradePoll.jobId !== jobId) activeUpgradePoll.cancelled = true;
-      activeUpgradePoll = { cancelled: false, jobId: jobId };
+    async function pollUpgradeJob(jobId, targets, title, statusNode) {
       const startedAt = Date.now();
-      const timeoutMs = 10 * 60 * 1000;
+      const timeoutMs = 30 * 60 * 1000;
       let intervalMs = 1000;
+      let summary = w.summarizeJobRuns([], targets);
+      function showRunCounts() {
+        const { counts, done, total, allDone } = summary;
+        const status = [
+          `${done} / ${total} ${total === 1 ? 'host' : 'hosts'} finished`,
+          counts.running ? `${counts.running} running` : '',
+          counts.queued ? `${counts.queued} queued` : '',
+          counts.success ? `${counts.success} succeeded` : '',
+          counts.failed ? `${counts.failed} failed` : '',
+          counts.cancelled ? `${counts.cancelled} cancelled` : '',
+        ].filter(Boolean).join(' · ');
+        const outcome = allDone ? (counts.failed || counts.cancelled ? 'failed' : 'success') : 'active';
+        w.renderJobProgress(progressCard, { title, jobId, summary, outcome, status });
+      }
+      showRunCounts();
 
       while (Date.now() - startedAt < timeoutMs) {
-        if (activeUpgradePoll.cancelled) return;
         try {
           const resp = await fetch('/jobs/' + encodeURIComponent(jobId));
           if (!resp.ok) throw new Error(resp.statusText);
           const data = await resp.json();
           const runs = data.runs || [];
-          const summary = summarizeRuns(runs, targets);
-          const c = summary.counts;
-          const parts = [];
-          if (c.queued) parts.push('queued: ' + c.queued);
-          if (c.running) parts.push('running: ' + c.running);
-          if (c.success) parts.push('success: ' + c.success);
-          if (c.failed) parts.push('failed: ' + c.failed);
-          const logsUrl = '/jobs/' + encodeURIComponent(jobId) + '/logs.zip';
-          if (statusNode) statusNode.innerHTML = 'Upgrading ' + escapeHtml(String(pkgName)) + ' — ' + summary.done + '/' + summary.total + ' finished (' + escapeHtml(parts.join(', ')) + ') (job_id: <code>' + escapeHtml(jobId) + '</code>) <a href="' + logsUrl + '" target="_blank" rel="noopener noreferrer">logs.zip</a>';
+          summary = w.summarizeJobRuns(runs, targets);
+          showRunCounts();
+          if (statusNode) statusNode.textContent = '';
           if (summary.allDone) {
             if (statusNode) {
               const byAgent = new Map();
               runs.forEach(function (r) { byAgent.set(r.agent_id, r); });
               const rowsHtml = targets.map(function (aid) {
                 const r = byAgent.get(aid) || { status: 'queued' };
-                const st = r.status || 'queued';
+                const st = r.is_cancelled ? 'cancelled' : (r.status || 'queued');
                 const stdoutUrl = '/jobs/' + encodeURIComponent(jobId) + '/runs/' + encodeURIComponent(aid) + '/stdout.txt';
                 const stderrUrl = '/jobs/' + encodeURIComponent(jobId) + '/runs/' + encodeURIComponent(aid) + '/stderr.txt';
                 return '<tr><td><code>' + escapeHtml(aid) + '</code></td><td>' + escapeHtml(st) + '</td><td><a href="' + stdoutUrl + '" target="_blank" rel="noopener noreferrer">stdout</a></td><td><a href="' + stderrUrl + '" target="_blank" rel="noopener noreferrer">stderr</a></td></tr>';
               }).join('');
-              statusNode.innerHTML = 'Upgrade finished for ' + escapeHtml(String(pkgName)) + '. success: ' + (c.success || 0) + ', failed: ' + (c.failed || 0) + '. (job_id: <code>' + escapeHtml(jobId) + '</code>) <a href="' + logsUrl + '" target="_blank" rel="noopener noreferrer">logs.zip</a>' +
+              statusNode.innerHTML =
                 '<details style="margin-top:6px"><summary>Per-host logs</summary><div style="overflow:auto; max-height:220px; border:1px solid var(--border); padding:6px; margin-top:6px"><table style="width:100%; border-collapse:collapse"><thead><tr><th align="left">Host</th><th align="left">Status</th><th align="left">stdout</th><th align="left">stderr</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div></details>';
             }
             return summary;
           }
-          if (Date.now() - startedAt > 15000) intervalMs = 2000;
-        } catch (e) {
-          if (statusNode) statusNode.textContent = 'Checking job status failed: ' + (e.message || e) + ' (job_id: ' + jobId + ')';
+        } catch {
+          if (statusNode) statusNode.textContent = 'Could not refresh job status. Retrying…';
         }
+        const elapsed = Date.now() - startedAt;
+        if (elapsed > 60000) intervalMs = 5000;
+        else if (elapsed > 15000) intervalMs = 2000;
         await new Promise(function (r) { setTimeout(r, intervalMs); });
       }
-      if (statusNode) statusNode.textContent = 'Timed out waiting for upgrade to finish (job_id: ' + jobId + ').';
+      if (statusNode) statusNode.textContent = '';
+      w.renderJobProgress(progressCard, { title, jobId, summary, outcome: 'unavailable',
+        status: `${summary.done} / ${summary.total} hosts finished when tracking stopped. The job may still be running.` });
     }
 
     async function verifyPackageVersions(targets, pkgName, vulnVersion, statusNode) {
@@ -508,17 +506,18 @@
         return;
       }
       if (!plannedIds.length || (!cve && !pkgName)) return;
-      if (upgradeProgressEl) upgradeProgressEl.textContent = '';
       upgradeInProgress = true;
       updateUpgradeControls();
 
+      const title = cve ? 'Applying fix for ' + cve : 'Upgrading ' + pkgName;
       try {
         if (!await reviewHostTargets(plannedIds, cve ? 'Review fix for ' + cve : 'Upgrade ' + pkgName)) return;
         const check = await confirmBlastRadius(plannedIds, cve ? cve + ' preflight' : 'pkg-upgrade preflight');
-        if (!check.ok) {
-          if (upgradeProgressEl) upgradeProgressEl.textContent = 'Cancelled.';
-          return;
-        }
+        if (!check.ok) return;
+
+        if (upgradeProgressEl) upgradeProgressEl.textContent = '';
+        if (verificationEl) verificationEl.textContent = '';
+        w.renderJobProgress(progressCard, { title, status: 'Submitting job…' });
 
         const body = cve
           ? { agent_ids: plannedIds, packages_by_agent: packagesByAgent, cve: cve }
@@ -535,31 +534,26 @@
         const out = await resp.json();
         const jobId = out.job_id;
         const targets = out.targets || plannedIds;
+        if (!jobId) throw new Error('The server did not return a job ID.');
 
-        if (upgradeProgressEl) {
-          const logsUrl = '/jobs/' + encodeURIComponent(jobId) + '/logs.zip';
-          upgradeProgressEl.innerHTML = 'Upgrade job started (job_id: <code>' + escapeHtml(jobId) + '</code>). <a href="' + logsUrl + '" target="_blank" rel="noopener noreferrer">Download logs.zip</a>. Waiting…';
-        }
-
-        const result = await pollUpgradeJob(jobId, targets, cve || pkgName, upgradeProgressEl);
+        const result = await pollUpgradeJob(jobId, targets, title, upgradeProgressEl);
         if (!result) return;
 
         if (!cve) {
-          if (upgradeProgressEl) upgradeProgressEl.textContent = 'Upgrade finished. Verifying installed version of ' + pkgName + '…';
-          await verifyPackageVersions(targets, pkgName, vulnVersion, upgradeProgressEl);
-          await refreshPackageUpdateCache(targets, upgradeProgressEl);
+          if (verificationEl) verificationEl.textContent = 'Verifying installed version of ' + pkgName + '…';
+          await verifyPackageVersions(targets, pkgName, vulnVersion, verificationEl);
+          await refreshPackageUpdateCache(targets, verificationEl);
           // Re-apply package vulnerability search so stale update rows disappear quickly.
           await applyVulnFilter();
         } else {
-          if (upgradeProgressEl) upgradeProgressEl.textContent = 'Upgrade finished. Re-checking ' + cve + '…';
+          if (verificationEl) verificationEl.textContent = 'Re-checking ' + cve + '…';
           const refreshed = await applyVulnFilter(true, targets);
-          if (upgradeProgressEl) {
-            const recheck = refreshed ? ' See the latest CVE results above.' : ' CVE recheck failed.';
-            upgradeProgressEl.innerHTML = 'Upgrade finished · ' + (result.counts.success || 0) + ' succeeded · ' + (result.counts.failed || 0) + ' failed.' + recheck + ' <a href="/jobs/' + encodeURIComponent(jobId) + '/logs.zip" target="_blank" rel="noopener noreferrer">Download logs.zip</a>.';
-          }
+          if (verificationEl) verificationEl.textContent = refreshed ? 'See the latest CVE results above.' : 'CVE recheck failed.';
         }
       } catch (e) {
-        if (upgradeProgressEl) upgradeProgressEl.textContent = 'Upgrade failed: ' + (e.message || e);
+        if (upgradeProgressEl) upgradeProgressEl.textContent = '';
+        if (verificationEl) verificationEl.textContent = '';
+        w.renderJobProgress(progressCard, { title, outcome: 'failed', status: 'Upgrade could not be started: ' + (e.message || e) });
       } finally {
         upgradeInProgress = false;
         updateUpgradeControls();

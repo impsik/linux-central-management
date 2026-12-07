@@ -20,7 +20,7 @@
 
   let packageListRequest = 0;
   let packageInfoRequest = 0;
-  const inventoryRefreshes = new Set();
+  const packageOperations = new Map();
 
   function getState(ctx) {
     return (ctx && typeof ctx.getState === 'function') ? ctx.getState() : {};
@@ -53,6 +53,69 @@
       document.getElementById('packages-tab')?.classList.contains('active');
   }
 
+  function showPackageProgress(agentId) {
+    const root = document.getElementById('host-package-progress');
+    if (root) w.renderJobProgress(root, packageOperations.get(agentId));
+  }
+
+  function packageOperationActive(agentId) {
+    return packageOperations.get(agentId)?.outcome === 'active';
+  }
+
+  async function runPackageOperation(ctx, agentId, title, action) {
+    if (packageOperationActive(agentId)) return;
+    const operation = { title, status: 'Submitting job…', outcome: 'active' };
+    packageOperations.set(agentId, operation);
+    function update(patch) {
+      Object.assign(operation, patch);
+      if (isPackagesOpen(ctx, agentId)) showPackageProgress(agentId);
+    }
+    async function waitForJob(jobId, timeout, failureMessage) {
+      if (!jobId) throw new Error('The server did not return a job ID.');
+      update({ jobId, status: 'Waiting for the agent…' });
+      let job;
+      try {
+        job = await w.pollJob(jobId, null, timeout, data => {
+          const run = data.runs?.find(entry => entry.agent_id === agentId);
+          if (run?.status === 'running') update({ status: 'Running on the host…' });
+        });
+      } catch {
+        update({ outcome: 'unavailable', status: 'Tracking stopped. This job may still be running.' });
+        return false;
+      }
+      const run = job?.runs?.find(entry => entry.agent_id === agentId);
+      if (run?.status !== 'success') {
+        throw new Error(run?.is_cancelled ? 'The job was cancelled.' : run?.error || run?.stderr_tail || failureMessage);
+      }
+      return true;
+    }
+
+    update({});
+    w.__updatePkgActionControls?.();
+    try {
+      const status = await action(waitForJob, update);
+      if (status) update({ status, outcome: 'success' });
+    } catch (error) {
+      update({ status: error.message || String(error), outcome: 'failed' });
+    } finally {
+      if (isPackagesOpen(ctx, agentId)) w.__updatePkgActionControls?.();
+    }
+  }
+
+  async function queuePackageRefresh(agentId, path) {
+    const response = await fetch(`/hosts/${encodeURIComponent(agentId)}/packages/${path}`, { method: 'POST' });
+    if (!response.ok) throw new Error(response.statusText || `HTTP ${response.status}`);
+    const result = await response.json();
+    return result.job_id;
+  }
+
+  async function refreshPackageData(agentId, path, timeout) {
+    const jobId = await queuePackageRefresh(agentId, path);
+    if (!jobId) return false;
+    const job = await w.pollJob(jobId, null, timeout);
+    return job.runs?.some(run => run.agent_id === agentId && run.status === 'success') || false;
+  }
+
   function initPackagesSearch(ctx) {
     const el = document.getElementById('packages-search');
     const checkBtn = document.getElementById('packages-check-updates');
@@ -67,6 +130,7 @@
     const interactiveEl = document.getElementById('pkg-interactive-terminal');
     const upgradeBtn = document.getElementById('pkg-upgrade-selected');
     const reinstallBtn = document.getElementById('pkg-reinstall-selected');
+    const autoremoveBtn = document.getElementById('packages-autoremove');
     const statusEl = document.getElementById('pkg-actions-status');
     if (!el) return;
     initAutoremove(ctx);
@@ -119,8 +183,12 @@
     function updatePkgActionControls() {
       const st = getState(ctx);
       const totalSelected = (st.selectedPackages instanceof Set) ? st.selectedPackages.size : 0;
-      if (reinstallBtn) reinstallBtn.disabled = totalSelected === 0;
-      if (upgradeBtn) upgradeBtn.disabled = totalSelected === 0;
+      const busy = packageOperationActive(st.currentAgentId);
+      if (reinstallBtn) reinstallBtn.disabled = busy || totalSelected === 0;
+      if (upgradeBtn) upgradeBtn.disabled = busy || totalSelected === 0;
+      if (refreshBtn) refreshBtn.disabled = busy;
+      if (checkBtn) checkBtn.disabled = busy;
+      if (autoremoveBtn) autoremoveBtn.disabled = busy;
       if (statusEl) statusEl.textContent = totalSelected ? `Selected: ${totalSelected} package(s).` : '';
     }
 
@@ -223,38 +291,42 @@
 
     checkBtn?.addEventListener('click', async (e) => {
       e.preventDefault();
-      const st = getState(ctx);
-      if (!st.currentAgentId) return;
-      try {
-        if (statusEl) statusEl.textContent = 'Checking updates…';
-        const resp = await fetch(`/hosts/${st.currentAgentId}/packages/check-updates?refresh=true&wait=false`, { method: 'POST' });
-        if (!resp.ok) throw new Error(resp.statusText);
-        const out = await resp.json();
-        await w.pollJob(out.job_id, statusEl, 180000);
-        await loadPackages(ctx, st.currentAgentId);
-      } catch (e2) {
-        if (statusEl) statusEl.textContent = `Update check error: ${e2.message || e2}`;
-      }
+      const agentId = getState(ctx).currentAgentId;
+      if (!agentId) return;
+      await runPackageOperation(ctx, agentId, 'Checking for package updates', async waitForJob => {
+        const jobId = await queuePackageRefresh(agentId, 'check-updates?refresh=true&wait=false');
+        if (!await waitForJob(jobId, 180000, 'The update check could not be completed.')) return;
+        if (isPackagesOpen(ctx, agentId)) await loadPackages(ctx, agentId);
+        return 'Update check completed.';
+      });
     });
 
     async function runPackageAction(action) {
       const st = getState(ctx);
-      if (!st.currentAgentId) return;
+      const agentId = st.currentAgentId;
+      if (!agentId || packageOperationActive(agentId)) return;
       const selected = (st.selectedPackages instanceof Set) ? Array.from(st.selectedPackages) : [];
       if (!selected.length) {
         if (statusEl) statusEl.textContent = 'Select at least one package.';
         return;
       }
 
-      try {
-        if (st.pkgInteractiveTerminal) {
+      if (st.pkgInteractiveTerminal) {
+        try {
           ctx.openPackageTerminal(buildInteractivePackageCommand(st.packageManager, action, selected));
+          packageOperations.delete(agentId);
+          showPackageProgress(agentId);
           if (statusEl) statusEl.textContent = `Interactive ${action} command ready in Console.`;
-          return;
+        } catch (err) {
+          if (statusEl) statusEl.textContent = `${action} failed: ${err.message || err}`;
         }
+        return;
+      }
 
-        if (statusEl) statusEl.textContent = `${action} in progress…`;
-        const r = await fetch(`/hosts/${encodeURIComponent(st.currentAgentId)}/packages/action`, {
+      const operation = action === 'upgrade' ? 'Upgrading' : 'Reinstalling';
+      const target = selected.length === 1 ? selected[0] : `${selected.length} packages`;
+      await runPackageOperation(ctx, agentId, `${operation} ${target}`, async (waitForJob, update) => {
+        const r = await fetch(`/hosts/${encodeURIComponent(agentId)}/packages/action`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           credentials: 'include',
@@ -263,48 +335,33 @@
         const raw = await r.text();
         let d = null; try { d = raw ? JSON.parse(raw) : null; } catch {}
         if (!r.ok) throw new Error((d && (d.detail || d.error)) || raw || `${action} failed (${r.status})`);
-        const job = await w.pollJob((d && d.job_id) || '', statusEl, 180000);
-        const run = job?.runs?.find(run => run.agent_id === st.currentAgentId);
-        if (run?.status !== 'success') {
-          throw new Error(run?.error || run?.stderr_tail || 'The package manager did not complete the action.');
-        }
+        if (!await waitForJob(d?.job_id, 30 * 60 * 1000, 'The package manager did not complete the action.')) return;
 
         // Refresh installed package inventory first (HostPackage.version), then update metadata.
+        let refreshed = false;
         try {
-          if (statusEl) statusEl.textContent = 'Refreshing package inventory…';
-          const inv = await fetch(`/hosts/${encodeURIComponent(st.currentAgentId)}/packages/refresh?wait=false`, { method: 'POST', credentials: 'include' });
-          const invRaw = await inv.text();
-          let invData = null; try { invData = invRaw ? JSON.parse(invRaw) : null; } catch {}
-          if (inv.ok && invData && invData.job_id) {
-            await w.pollJob(invData.job_id, statusEl, 180000);
-          }
-
-          if (statusEl) statusEl.textContent = 'Refreshing package update state…';
-          const r2 = await fetch(`/hosts/${encodeURIComponent(st.currentAgentId)}/packages/check-updates?refresh=true&wait=false`, { method: 'POST', credentials: 'include' });
-          const raw2 = await r2.text();
-          let d2 = null; try { d2 = raw2 ? JSON.parse(raw2) : null; } catch {}
-          if (r2.ok && d2 && d2.job_id) {
-            await w.pollJob(d2.job_id, statusEl, 180000);
-          }
+          update({ status: 'Package job finished. Refreshing inventory…' });
+          const inventoryOk = await refreshPackageData(agentId, 'refresh?wait=false', 180000);
+          update({ status: 'Package job finished. Refreshing available updates…' });
+          const updatesOk = await refreshPackageData(agentId, 'check-updates?refresh=true&wait=false', 180000);
+          refreshed = inventoryOk && updatesOk;
         } catch (_) {
           // Best-effort only; package action already succeeded.
         }
 
-        setState(ctx, { selectedPackages: new Set() });
-        const sel = document.getElementById('select-visible-packages');
-        if (sel) sel.checked = false;
-        await loadPackages(ctx, st.currentAgentId);
+        if (isPackagesOpen(ctx, agentId)) {
+          setState(ctx, { selectedPackages: new Set() });
+          if (selectVisibleEl) selectVisibleEl.checked = false;
+          await loadPackages(ctx, agentId);
+        }
 
         // One delayed refresh to absorb any late-arriving inventory/update events.
         setTimeout(() => {
-          const st3 = getState(ctx);
-          if (st3.currentAgentId === st.currentAgentId && document.getElementById('packages-tab')?.classList.contains('active')) {
-            void loadPackages(ctx, st.currentAgentId);
-          }
+          if (isPackagesOpen(ctx, agentId)) void loadPackages(ctx, agentId);
         }, 1500);
-      } catch (err) {
-        if (statusEl) statusEl.textContent = `${action} failed: ${err.message || err}`;
-      }
+        const completion = action === 'upgrade' ? 'Upgrade completed.' : 'Reinstall completed.';
+        return refreshed ? completion : completion + ' Package information could not be fully refreshed.';
+      });
     }
 
     upgradeBtn?.addEventListener('click', (e) => { e.preventDefault(); void runPackageAction('upgrade'); });
@@ -323,7 +380,6 @@
     const plan = document.getElementById('packages-autoremove-plan');
     const confirm = document.getElementById('packages-autoremove-confirm');
     const close = document.getElementById('packages-autoremove-cancel');
-    const packageStatus = document.getElementById('pkg-actions-status');
     let preview = null;
     let request = 0;
 
@@ -351,7 +407,7 @@
 
     button.addEventListener('click', async () => {
       const agentId = getState(ctx).currentAgentId;
-      if (!agentId || !ctx.canManagePackages?.() || dialog.open) return;
+      if (!agentId || packageOperationActive(agentId) || !ctx.canManagePackages?.() || dialog.open) return;
       const id = ++request;
       preview = null;
       host.textContent = document.querySelector('#packages-tab .host-context-name')?.textContent || agentId;
@@ -395,7 +451,7 @@
     });
 
     confirm.addEventListener('click', async () => {
-      if (!preview || confirm.disabled) return;
+      if (!preview || confirm.disabled || packageOperationActive(preview.agentId)) return;
       const { agentId, jobId, packages } = preview;
       confirm.disabled = true;
       close.disabled = true;
@@ -404,24 +460,20 @@
         const queued = await post(agentId, 'apply', { preview_job_id: jobId, confirmed: true });
         close.disabled = false;
         dialog.close();
-        button.disabled = true;
-        if (isPackagesOpen(ctx, agentId)) packageStatus.textContent = 'Removing unused dependencies…';
-        const result = await w.pollJob(queued.job_id, null, 330000);
-        checkRun(result, agentId);
-        if (isPackagesOpen(ctx, agentId)) {
-          await refreshPackagesNow(ctx, agentId);
-          if (isPackagesOpen(ctx, agentId)) packageStatus.textContent = `Removed ${packages}.`;
-        }
+        await runPackageOperation(ctx, agentId, 'Removing unused dependencies', async (waitForJob, update) => {
+          if (!await waitForJob(queued.job_id, 330000, 'The package manager could not confirm the removal.')) return;
+          update({ status: 'Removal finished. Refreshing inventory…' });
+          const refreshed = await refreshPackageData(agentId, 'refresh?wait=false', 120000).catch(() => false);
+          if (isPackagesOpen(ctx, agentId)) await loadPackages(ctx, agentId);
+          return `Removed ${packages}.` + (refreshed ? '' : ' Package inventory could not be refreshed.');
+        });
       } catch (error) {
         if (dialog.open) {
           status.textContent = `Could not confirm removal. ${error.message}`;
           confirm.disabled = false;
-        } else if (isPackagesOpen(ctx, agentId)) {
-          packageStatus.textContent = `Removal could not be confirmed. ${error.message}`;
         }
       } finally {
         close.disabled = false;
-        button.disabled = false;
       }
     });
     dialog.addEventListener('cancel', event => {
@@ -439,11 +491,9 @@
 
     const request = ++packageListRequest;
     const st = getState(ctx);
-    if (refreshIfMissing) {
-      const refreshBtn = document.getElementById('packages-refresh-inventory');
-      if (refreshBtn) refreshBtn.disabled = inventoryRefreshes.has(agentId);
-      const statusEl = document.getElementById('pkg-actions-status');
-      if (statusEl) statusEl.textContent = inventoryRefreshes.has(agentId) ? 'Refreshing package inventory…' : '';
+    if (isPackagesOpen(ctx, agentId)) {
+      showPackageProgress(agentId);
+      w.__updatePkgActionControls?.();
     }
     if (!focusedPackage(listEl)) {
       listEl.innerHTML = '<div class="loading">Loading packages...</div>';
@@ -584,31 +634,12 @@
   }
 
   async function refreshPackagesNow(ctx, agentId) {
-    if (inventoryRefreshes.has(agentId)) return;
-    inventoryRefreshes.add(agentId);
-    const statusEl = document.getElementById('pkg-actions-status');
-    const refreshBtn = document.getElementById('packages-refresh-inventory');
-    if (refreshBtn) refreshBtn.disabled = true;
-    try {
-      if (statusEl) statusEl.textContent = 'Refreshing package inventory…';
-      const resp = await fetch(`/hosts/${encodeURIComponent(agentId)}/packages/refresh?wait=false`, { method: 'POST' });
-      if (!resp.ok) throw new Error(resp.statusText);
-      const out = await resp.json();
-      const result = await w.pollJob(out.job_id, statusEl, 120000);
-      const run = result.runs?.find((entry) => entry.agent_id === agentId);
-      if (run?.status !== 'success') {
-        throw new Error(run?.error || run?.stderr_tail || 'Inventory update could not be confirmed.');
-      }
-      if (isPackagesOpen(ctx, agentId)) {
-        await loadPackages(ctx, agentId);
-        if (statusEl && isPackagesOpen(ctx, agentId)) statusEl.textContent = 'Package inventory refreshed.';
-      }
-    } catch (e) {
-      if (statusEl && isPackagesOpen(ctx, agentId)) statusEl.textContent = `Package refresh failed: ${e.message || e}`;
-    } finally {
-      inventoryRefreshes.delete(agentId);
-      if (refreshBtn && isPackagesOpen(ctx, agentId)) refreshBtn.disabled = false;
-    }
+    await runPackageOperation(ctx, agentId, 'Refreshing package inventory', async waitForJob => {
+      const jobId = await queuePackageRefresh(agentId, 'refresh?wait=false');
+      if (!await waitForJob(jobId, 120000, 'Inventory update could not be confirmed.')) return;
+      if (isPackagesOpen(ctx, agentId)) await loadPackages(ctx, agentId);
+      return 'Package inventory refreshed.';
+    });
   }
 
   async function selectPackage(ctx, pkgName) {

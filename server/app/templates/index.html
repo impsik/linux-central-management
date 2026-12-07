@@ -661,10 +661,19 @@
                 <button class="btn btn-primary" id="upgrade-selected" type="button" disabled>Review package upgrade…</button>
                 <div class="vuln-status">
                   <div id="upgrade-status"></div>
-                  <div id="upgrade-progress" role="status"></div>
                 </div>
               </div>
             </div>
+          </div>
+          <div class="job-progress" id="hosts-package-progress" hidden>
+            <div class="job-progress-header">
+              <strong class="job-progress-title"></strong>
+              <a class="job-progress-logs" download hidden>Download logs.zip</a>
+            </div>
+            <div class="job-progress-track"><progress></progress></div>
+            <div class="job-progress-status" role="status"></div>
+            <div id="upgrade-progress" class="job-progress-details"></div>
+            <div id="upgrade-verification" class="job-progress-details" role="status"></div>
           </div>
         </section>
         <div class="hosts-sticky-controls" id="hosts-sticky-controls">
@@ -1870,6 +1879,14 @@
           <button class="btn btn-primary" id="pkg-upgrade-selected" disabled>Upgrade selected</button>
           <button class="btn btn-warning" id="pkg-reinstall-selected" disabled>Reinstall selected</button>
           <div id="pkg-actions-status" style="font-size:0.85rem;color:var(--muted-2);"></div>
+        </div>
+        <div class="job-progress" id="host-package-progress" hidden>
+          <div class="job-progress-header">
+            <strong class="job-progress-title"></strong>
+            <a class="job-progress-logs" download hidden>Download logs.zip</a>
+          </div>
+          <div class="job-progress-track"><progress></progress></div>
+          <div class="job-progress-status" role="status"></div>
         </div>
         <div class="packages-split">
           <div id="packages-list">

@@ -25,6 +25,28 @@ describe('phase3 shared state helpers', () => {
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../..');
   const phase3Path = path.join(root, 'server/app/templates/fleet-phase3.js');
 
+  it('counts completed upgrades against actual targets, including cancelled runs', () => {
+    const { summarizeJobRuns } = loadBrowserScript(phase3Path);
+    const targets = ['ubuntu', 'rhel', 'debian'];
+    const runs = [
+      { agent_id: 'ubuntu', status: 'success' },
+      { agent_id: 'rhel', status: 'running' },
+      { agent_id: 'out-of-scope', status: 'success' },
+    ];
+    expect(summarizeJobRuns(runs, targets)).toEqual({
+      counts: { queued: 1, running: 1, success: 1, failed: 0, cancelled: 0 },
+      done: 1, total: 3, allDone: false,
+    });
+    expect(summarizeJobRuns([
+      runs[0],
+      { agent_id: 'rhel', status: 'failed' },
+      { agent_id: 'debian', status: 'failed', is_cancelled: true },
+    ], targets)).toEqual({
+      counts: { queued: 0, running: 0, success: 1, failed: 1, cancelled: 1 },
+      done: 3, total: 3, allDone: true,
+    });
+  });
+
   it('createUiStateAccess reads/writes values consistently', () => {
     const ctx = loadBrowserScript(phase3Path);
     const access = ctx.createUiStateAccess('testScope', { count: 1 });
