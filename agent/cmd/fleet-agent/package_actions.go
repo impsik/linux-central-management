@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -35,9 +36,12 @@ func runPackageJob(ctx context.Context, client *http.Client, serverURL, token st
 func runPackageAction(ctx context.Context, manager, action string, packages []string) (string, string, int, string) {
 	var frontend, operation string
 	var refresh, args []string
+	options := []string{"-y"}
 	switch manager {
 	case "dpkg":
 		frontend, refresh = "apt-get", []string{"update"}
+		// In the background, keep dpkg's stdout and stderr on separate pipes.
+		options = append(options, "-o", "Dpkg::Use-Pty=0")
 		switch action {
 		case "upgrade":
 			args = []string{"install", "--only-upgrade"}
@@ -66,36 +70,35 @@ func runPackageAction(ctx context.Context, manager, action string, packages []st
 	if !fullUpgrade && len(packages) == 0 {
 		return "", "", 0, ""
 	}
-	var output []byte
+	var stdout, stderr bytes.Buffer
+	run := func(args []string) error {
+		cmd := internal.PackageCommand(ctx, frontend, args...)
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		return cmd.Run()
+	}
 	if action != "remove" {
-		var err error
-		output, err = internal.PackageCommand(ctx, frontend, refresh...).CombinedOutput()
-		if err != nil {
-			return string(output), "", 1, fmt.Sprintf("%s %s failed: %v", frontend, strings.Join(refresh, " "), err)
+		if err := run(refresh); err != nil {
+			return stdout.String(), stderr.String(), 1, fmt.Sprintf("%s %s failed: %v", frontend, strings.Join(refresh, " "), err)
 		}
 	}
-	args = append([]string{"-y"}, args...)
+	args = append(options, args...)
 	if !fullUpgrade {
 		args = append(append(args, "--"), packages...)
 	}
-	out, err := internal.PackageCommand(ctx, frontend, args...).CombinedOutput()
-	output = append(output, out...)
-	if err != nil {
+	if err := run(args); err != nil {
 		code := 1
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			code = exit.ExitCode()
 		}
-		return string(output), "", code, fmt.Sprintf("%s %s failed: %v", frontend, operation, err)
+		return stdout.String(), stderr.String(), code, fmt.Sprintf("%s %s failed: %v", frontend, operation, err)
 	}
 	if fullUpgrade {
-		out, err := internal.PackageCommand(ctx, frontend, "-y", "autoremove").CombinedOutput()
-		if err != nil {
-			output = fmt.Appendf(output, "\n\n[WARN] %s autoremove failed: %v\n", frontend, err)
-		} else {
-			output = fmt.Appendf(output, "\n\n[INFO] %s autoremove output:\n", frontend)
+		fmt.Fprintf(&stdout, "\n\n[INFO] %s autoremove output:\n", frontend)
+		if err := run(append(options, "autoremove")); err != nil {
+			fmt.Fprintf(&stderr, "\n[WARN] %s autoremove failed: %v\n", frontend, err)
 		}
-		output = append(output, out...)
 	}
-	return string(output), "", 0, ""
+	return stdout.String(), stderr.String(), 0, ""
 }

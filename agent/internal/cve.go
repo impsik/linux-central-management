@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -331,9 +332,11 @@ func UpgradeRPMCVE(ctx context.Context, cve string, packages []string) (string, 
 		args = []string{"-y", "--refresh", "--setopt=*.skip_if_unavailable=False", "upgrade", "--minimal", "--cves=" + cve, "--"}
 	}
 	cmd := PackageCommand(ctx, frontend, append(args, packages...)...)
-	out, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return string(out), "", 1, fmt.Sprintf("%s targeted CVE upgrade failed: %v", frontend, err)
+		return string(out), stderr.String(), 1, fmt.Sprintf("%s targeted CVE upgrade failed: %v", frontend, err)
 	}
-	return string(out), "", 0, ""
+	return string(out), stderr.String(), 0, ""
 }

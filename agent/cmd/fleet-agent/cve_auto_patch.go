@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,7 +55,8 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 		if len(plan.Updates) > 0 {
 			expected = len(plan.Updates)
 			install = func() (string, error) {
-				return installAptCVEUpdates(ctx, plan.Updates, true)
+				output, detail, err := installAptCVEUpdates(ctx, plan.Updates, true)
+				return output + detail, err
 			}
 			verify = func() ([]string, error) {
 				return internal.VerifyAptCVE(ctx, plan.Updates)
@@ -76,7 +78,7 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 				if code != 0 {
 					return output + detail, errors.New(message)
 				}
-				return output, nil
+				return output + detail, nil
 			}
 			verify = func() ([]string, error) {
 				current, err := internal.PlanRPMCVE(ctx, cve, false)
@@ -151,10 +153,10 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 	return result, transactionLog, nil
 }
 
-func installAptCVEUpdates(ctx context.Context, updates []internal.AptCVEUpdate, listRestarts bool) (string, error) {
+func installAptCVEUpdates(ctx context.Context, updates []internal.AptCVEUpdate, listRestarts bool) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	args := []string{"-y", "--only-upgrade", "--no-remove", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "install", "--"}
+	args := []string{"-y", "--only-upgrade", "--no-remove", "-o", "Dpkg::Use-Pty=0", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "install", "--"}
 	for _, update := range updates {
 		args = append(args, update.Package+"="+update.Version)
 	}
@@ -163,8 +165,10 @@ func installAptCVEUpdates(ctx context.Context, updates []internal.AptCVEUpdate, 
 	if listRestarts {
 		cmd.Env = append(cmd.Env, "NEEDRESTART_MODE=l")
 	}
-	output, err := cmd.CombinedOutput()
-	return string(output), err
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	return string(output), stderr.String(), err
 }
 
 func runAptCVEUpgrade(ctx context.Context, client *http.Client, serverURL, token, cve string, packages []string) (string, string, int, string) {
@@ -181,18 +185,18 @@ func runAptCVEUpgrade(ctx context.Context, client *http.Client, serverURL, token
 	if len(updates) == 0 || len(updates) != len(packages) {
 		return "", "", 1, "the selected packages no longer match the available APT fixes; check the CVE again"
 	}
-	output, err := installAptCVEUpdates(ctx, updates, false)
+	output, stderr, err := installAptCVEUpdates(ctx, updates, false)
 	if err != nil {
-		return output, "", 1, err.Error()
+		return output, stderr, 1, err.Error()
 	}
 	confirmed, err := internal.VerifyAptCVE(ctx, updates)
 	if err != nil {
-		return output, "", 1, err.Error()
+		return output, stderr, 1, err.Error()
 	}
 	if len(confirmed) != len(updates) {
-		return output, "", 1, "some selected packages could not be verified at the fixed version"
+		return output, stderr, 1, "some selected packages could not be verified at the fixed version"
 	}
-	return output, "", 0, ""
+	return output, stderr, 0, ""
 }
 
 var serviceUnit = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:@\\-]*\.service$`)
