@@ -129,7 +129,7 @@
     return d.toLocaleTimeString([], opts);
   }
 
-  async function pollJob(jobId, statusEl, maxMs) {
+  async function pollJob(jobId, statusEl, maxMs, onUpdate) {
     const timeoutMs = Number.isFinite(maxMs) ? maxMs : 120000;
     const started = Date.now();
     let interval = 600;
@@ -137,14 +137,64 @@
       const resp = await fetch('/jobs/' + encodeURIComponent(jobId));
       if (!resp.ok) throw new Error(resp.statusText);
       const data = await resp.json();
+      onUpdate?.(data);
       const done = (data && data.done === true) || (Array.isArray(data && data.runs) && data.runs.length > 0 && data.runs.every(function (r) {
         return r.status === 'success' || r.status === 'failed';
       }));
       if (done) return data;
       await new Promise(function (r) { setTimeout(r, interval); });
-      if (interval < 1500) interval += 150;
+      if (onUpdate && Date.now() - started > 60000) interval = 5000;
+      else if (interval < 1500) interval += 150;
     }
     throw new Error('Timed out waiting for job completion');
+  }
+
+  function summarizeJobRuns(runs, targets) {
+    const byAgent = new Map((runs || []).map(run => [run.agent_id, run]));
+    const counts = { queued: 0, running: 0, success: 0, failed: 0, cancelled: 0 };
+    for (const agentId of targets) {
+      const run = byAgent.get(agentId);
+      if (run?.is_cancelled || run?.status === 'cancelled') counts.cancelled++;
+      else if (run?.status === 'success') counts.success++;
+      else if (run?.status === 'failed') counts.failed++;
+      else if (run?.status === 'running') counts.running++;
+      else counts.queued++;
+    }
+    const total = targets.length;
+    const done = counts.success + counts.failed + counts.cancelled;
+    return { counts, done, total, allDone: total > 0 && done === total };
+  }
+
+  function renderJobProgress(root, progress) {
+    if (!root) return;
+    if (!progress) {
+      root.hidden = true;
+      return;
+    }
+    const { title, status, jobId, summary, outcome = 'active' } = progress;
+    const heading = root.querySelector('.job-progress-title');
+    const meter = root.querySelector('progress');
+    const description = root.querySelector('.job-progress-status');
+    const logs = root.querySelector('.job-progress-logs');
+    root.dataset.outcome = outcome;
+    root.hidden = false;
+    if (heading.textContent !== title) heading.textContent = title;
+    meter.setAttribute('aria-label', title);
+    meter.setAttribute('aria-valuetext', status);
+    if (summary?.total) {
+      meter.max = summary.total;
+      meter.value = summary.done;
+    } else if (outcome === 'success' || outcome === 'failed') {
+      meter.max = 1;
+      meter.value = 1;
+    } else {
+      meter.removeAttribute('value');
+    }
+    meter.parentElement.hidden = !summary && (outcome === 'unavailable' || (outcome === 'failed' && !jobId));
+    if (description.textContent !== status) description.textContent = status;
+    logs.hidden = !jobId;
+    if (jobId) logs.href = '/jobs/' + encodeURIComponent(jobId) + '/logs.zip';
+    else logs.removeAttribute('href');
   }
 
   function setButtonBusy(button, busy, busyText) {
@@ -971,6 +1021,8 @@
   w.matchesGlob = w.matchesGlob || matchesGlob;
   w.hostLabel = w.hostLabel || hostLabel;
   w.pollJob = w.pollJob || pollJob;
+  w.summarizeJobRuns = summarizeJobRuns;
+  w.renderJobProgress = renderJobProgress;
   w.getLoadHistoryLimitForRange = w.getLoadHistoryLimitForRange || getLoadHistoryLimitForRange;
   w.formatTimeLabel = w.formatTimeLabel || formatTimeLabel;
   w.describeServiceAutostart = describeServiceAutostart;

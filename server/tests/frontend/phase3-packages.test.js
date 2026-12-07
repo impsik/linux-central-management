@@ -346,9 +346,9 @@ describe('phase3 packages UI', () => {
   });
 
   it('reports an inventory refresh failure instead of announcing success', async () => {
-    const status = { textContent: '' };
+    const progress = {};
     const elements = {
-      'pkg-actions-status': status,
+      'host-package-progress': progress,
       'packages-tab': { classList: { contains: () => true } },
     };
     const ctx = loadBrowserScript(pkgPath, {
@@ -357,11 +357,14 @@ describe('phase3 packages UI', () => {
       pollJob: async () => ({
         runs: [{ agent_id: 'agent-1', status: 'failed', error: 'package inventory upload failed (HTTP 500)' }],
       }),
+      renderJobProgress: (root, state) => { root.state = { ...state }; },
     });
 
     await ctx.phase3Packages.refreshPackagesNow({ getState: () => ({ currentAgentId: 'agent-1' }) }, 'agent-1');
 
-    expect(status.textContent).toBe('Package refresh failed: package inventory upload failed (HTTP 500)');
+    expect(progress.state).toMatchObject({
+      outcome: 'failed', status: 'package inventory upload failed (HTTP 500)', jobId: 'inventory-job',
+    });
   });
 
   it.each([
@@ -403,9 +406,9 @@ describe('phase3 packages UI', () => {
   });
 
   it('keeps the confirmed refresh status after rendering the package list', async () => {
-    const status = { textContent: '' };
+    const progress = {};
     const elements = {
-      'pkg-actions-status': status,
+      'host-package-progress': progress,
       'packages-tab': { classList: { contains: () => true } },
       'packages-list': { innerHTML: '' },
       'packages-meta': { textContent: '' },
@@ -422,12 +425,53 @@ describe('phase3 packages UI', () => {
       pollJob: async () => ({ runs: [{ agent_id: 'agent-1', status: 'success' }] }),
       escapeHtml: String,
       URLSearchParams,
-      __updatePkgActionControls: () => { status.textContent = ''; },
+      renderJobProgress: (root, state) => { root.state = { ...state }; },
     });
 
     await ctx.phase3Packages.refreshPackagesNow({ getState: () => ({ currentAgentId: 'agent-1' }) }, 'agent-1');
 
     expect(elements['packages-list'].innerHTML).toContain('expat');
-    expect(status.textContent).toBe('Package inventory refreshed.');
+    expect(progress.state).toMatchObject({ outcome: 'success', status: 'Package inventory refreshed.' });
+  });
+
+  it('keeps the active job and its result associated with the host that started it', async () => {
+    const progress = {};
+    const elements = {
+      'host-package-progress': progress,
+      'packages-tab': { classList: { contains: () => true } },
+      'packages-list': { innerHTML: '' },
+      'packages-meta': { textContent: '' },
+      'package-info': {},
+    };
+    let updateJob;
+    let finishJob;
+    const ctx = loadBrowserScript(pkgPath, {
+      document: { getElementById: (id) => elements[id] || null, querySelectorAll: () => [] },
+      fetch: async (url) => ({ ok: true, json: async () => url.includes('/refresh')
+        ? { job_id: 'inventory-job' }
+        : { packages: [], collected_at: '2026-12-07T18:00:00Z' } }),
+      pollJob: async (_jobId, _status, _timeout, onUpdate) => {
+        updateJob = onUpdate;
+        return new Promise(resolve => { finishJob = resolve; });
+      },
+      renderJobProgress: (root, state) => { root.state = state && { ...state }; },
+      URLSearchParams,
+    });
+    const state = { currentAgentId: 'agent-1' };
+    const view = { getState: () => state };
+    const refreshing = ctx.phase3Packages.refreshPackagesNow(view, 'agent-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(progress.state).toMatchObject({ outcome: 'active' });
+    state.currentAgentId = 'agent-2';
+    await ctx.phase3Packages.loadPackages(view, 'agent-2');
+    updateJob({ runs: [{ agent_id: 'agent-1', status: 'running' }] });
+    expect(progress.state).toBeUndefined();
+    finishJob({ runs: [{ agent_id: 'agent-1', status: 'success' }] });
+    await refreshing;
+    state.currentAgentId = 'agent-1';
+    await ctx.phase3Packages.loadPackages(view, 'agent-1');
+    expect(progress.state).toMatchObject({ outcome: 'success', status: 'Package inventory refreshed.' });
   });
 });
