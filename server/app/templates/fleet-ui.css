@@ -720,6 +720,83 @@ body {
   margin-bottom: 0.75rem;
 }
 
+.cve-policy-scope {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: start;
+  gap: 1rem;
+  margin-block: .9rem;
+}
+
+.cve-policy-scope h3,
+.cve-policy-cve-exclusions > span {
+  display: block;
+  font-size: .9rem;
+  font-weight: 600;
+  margin: 0 0 .4rem;
+}
+
+.cve-policy-hosts {
+  list-style: none;
+  padding: 0;
+  margin: .5rem 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  max-height: 20rem;
+  overflow-y: auto;
+}
+
+.cve-policy-host-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .45rem 1rem;
+  padding: .55rem .7rem;
+}
+
+.cve-policy-host-row + .cve-policy-host-row {
+  border-top: 1px solid var(--border);
+}
+
+.cve-policy-host-identity {
+  flex: 1 1 11rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cve-policy-host-identity span {
+  display: block;
+  font-size: .8rem;
+}
+
+.cve-policy-host-options,
+.cve-policy-host-options label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+
+.cve-policy-host-options {
+  column-gap: 1rem;
+}
+
+.cve-policy-host-options label {
+  min-height: 1.75rem;
+  cursor: pointer;
+}
+
+.cve-policy-host-options input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.cve-policy-cve-exclusions textarea {
+  box-sizing: border-box;
+  resize: vertical;
+}
+
 .report-history-tabs,
 .report-history-filters,
 .report-history-actions {

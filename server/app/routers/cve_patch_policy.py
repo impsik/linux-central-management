@@ -65,8 +65,8 @@ def get_policy(db: Session = Depends(get_db), user: AppUser = Depends(_require_p
     policy = db.get(CVEPatchPolicy, POLICY_ID)
     if policy is None:
         raise HTTPException(503, "CVE patch policy has not been initialized")
-    hosts = [{"agent_id": aid, "hostname": name} for aid, name in db.execute(
-        select(Host.agent_id, Host.hostname).order_by(Host.hostname, Host.agent_id)
+    hosts = [{"agent_id": aid, "hostname": name, "ip_address": address} for aid, name, address in db.execute(
+        select(Host.agent_id, Host.hostname, Host.ip_address).order_by(Host.hostname, Host.agent_id)
     )]
     return {
         "config": PolicyConfig.model_validate(policy, from_attributes=True),

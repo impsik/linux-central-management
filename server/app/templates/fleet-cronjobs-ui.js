@@ -50,6 +50,9 @@
     const feedback = byId('feedback');
     const mode = byId('mode');
     const help = byId('mode-help');
+    const activeModeNote = byId('active-mode');
+    const hostList = byId('hosts');
+    const form = byId('form');
     let revision;
     let generatedAt;
     let scannerEnabled = false;
@@ -58,18 +61,58 @@
     const updateHelp = () => {
       help.textContent = {
         'dry-run': 'Plans patches for all supported hosts except exclusions. Only package metadata is refreshed.',
-        apply: 'Installs fixes on approved hosts. Checks affected services and flags required reboots.',
+        apply: 'Tick Allow patching for each host to update automatically. Checks affected services and flags required reboots.',
         disabled: 'Pauses policy scans and cancels pending automatic patch jobs.',
       }[mode.value];
-    };
-    const hostSelection = (id, hosts, selected) => {
-      const field = byId(id);
-      field.replaceChildren();
-      for (const host of hosts) {
-        field.add(new Option(`${host.hostname} (${host.agent_id})`, host.agent_id, false, selected.includes(host.agent_id)));
+      activeModeNote.hidden = mode.value === savedMode;
+      if (!activeModeNote.hidden) {
+        const label = Array.from(mode.options).find(option => option.value === savedMode).textContent;
+        activeModeNote.textContent = `${label} is still active. Save policy to switch modes.`;
       }
     };
-    const selected = id => Array.from(byId(id).selectedOptions, option => option.value);
+    const updateHostCount = () => {
+      const approved = hostList.querySelectorAll('[name="apply_agent_ids"]:checked').length;
+      const excluded = hostList.querySelectorAll('[name="excluded_agent_ids"]:checked').length;
+      byId('host-count').textContent = `${approved} approved for Apply mode · ${excluded} excluded`;
+    };
+    const renderHostChoices = (hosts, config) => {
+      const fragment = document.createDocumentFragment();
+      const approved = new Set(config.apply_agent_ids);
+      const excluded = new Set(config.excluded_agent_ids);
+      for (const host of hosts) {
+        const row = byId('host-row').content.cloneNode(true);
+        const address = host.ip_address || host.agent_id;
+        const identity = `${host.hostname} (${address})`;
+        row.querySelector('strong').textContent = host.hostname;
+        row.querySelector('.cve-policy-host-identity span').textContent = address;
+        const allow = row.querySelector('[name="apply_agent_ids"]');
+        const exclude = row.querySelector('[name="excluded_agent_ids"]');
+        allow.value = exclude.value = host.agent_id;
+        exclude.checked = excluded.has(host.agent_id);
+        allow.checked = approved.has(host.agent_id) && !exclude.checked;
+        allow.setAttribute('aria-label', `Allow patching for ${identity}`);
+        exclude.setAttribute('aria-label', `Exclude ${identity}`);
+        fragment.appendChild(row);
+      }
+      if (!hosts.length) {
+        const empty = document.createElement('li');
+        empty.className = 'cve-policy-host-row status-muted';
+        empty.textContent = 'No hosts enrolled';
+        fragment.appendChild(empty);
+      }
+      hostList.replaceChildren(fragment);
+      updateHostCount();
+    };
+    hostList.addEventListener('change', event => {
+      const choice = event.target;
+      const row = choice.closest('.cve-policy-host-row');
+      if (choice.checked) {
+        row.querySelectorAll('input[type="checkbox"]').forEach(input => {
+          if (input !== choice) input.checked = false;
+        });
+      }
+      updateHostCount();
+    });
     const request = async (path = '', options = {}) => {
       const response = await fetch('/cve-patch-policy' + path, { credentials: 'include', ...options });
       const data = await response.json();
@@ -124,8 +167,7 @@
         byId('time').value = config.night_time;
         byId('zone').value = config.timezone;
         byId('excluded-cves').value = config.excluded_cves.join('\n');
-        hostSelection('apply-hosts', data.hosts, config.apply_agent_ids);
-        hostSelection('excluded-hosts', data.hosts, config.excluded_agent_ids);
+        renderHostChoices(data.hosts, config);
         updateHelp();
       }
       byId('fields').disabled = false;
@@ -135,16 +177,17 @@
     };
     const showError = err => { feedback.textContent = err.message; };
     mode.addEventListener('change', updateHelp);
-    byId('form').addEventListener('submit', async event => {
+    form.addEventListener('submit', async event => {
       event.preventDefault();
+      const choices = new FormData(form);
       const body = {
         revision, mode: mode.value, immediate_score: Number(byId('threshold').value),
         night_time: byId('time').value, timezone: byId('zone').value.trim(),
-        apply_agent_ids: selected('apply-hosts'), excluded_agent_ids: selected('excluded-hosts'),
+        apply_agent_ids: choices.getAll('apply_agent_ids'), excluded_agent_ids: choices.getAll('excluded_agent_ids'),
         excluded_cves: byId('excluded-cves').value.trim().split(/\s+/).filter(Boolean),
       };
-      if (body.mode === 'apply' && !body.apply_agent_ids.some(id => !body.excluded_agent_ids.includes(id))) {
-        feedback.textContent = 'Choose at least one approved host under Hosts and exceptions.';
+      if (body.mode === 'apply' && !body.apply_agent_ids.length) {
+        feedback.textContent = 'Tick Allow patching for at least one host before saving Apply mode.';
         return;
       }
       try {

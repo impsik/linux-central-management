@@ -1201,20 +1201,31 @@
                   </label>
                 </div>
                 <p class="status-muted" id="cve-policy-mode-help"></p>
-                <details style="margin:0.75rem 0;">
-                  <summary>Hosts and exceptions</summary>
-                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:0.75rem;margin-top:0.75rem;">
-                    <label>Hosts approved for automatic patching
-                      <select id="cve-policy-apply-hosts" class="host-search" multiple size="4"></select>
-                    </label>
-                    <label>Excluded hosts
-                      <select id="cve-policy-excluded-hosts" class="host-search" multiple size="4"></select>
-                    </label>
-                    <label>Excluded CVE IDs (one per line)
-                      <textarea id="cve-policy-excluded-cves" class="host-search" rows="4" placeholder="CVE-2026-1234"></textarea>
-                    </label>
-                  </div>
-                </details>
+                <p class="status-warn" id="cve-policy-active-mode" hidden></p>
+                <div class="cve-policy-scope">
+                  <section aria-labelledby="cve-policy-hosts-title">
+                    <h3 id="cve-policy-hosts-title">Hosts</h3>
+                    <p class="status-muted">Excluded hosts are skipped in both Dry run and Apply mode.</p>
+                    <ul id="cve-policy-hosts" class="cve-policy-hosts"></ul>
+                    <p class="status-muted" id="cve-policy-host-count" aria-live="polite"></p>
+                    <template id="cve-policy-host-row">
+                      <li class="cve-policy-host-row">
+                        <div class="cve-policy-host-identity">
+                          <strong></strong>
+                          <span class="status-muted"></span>
+                        </div>
+                        <div class="cve-policy-host-options">
+                          <label><input type="checkbox" name="apply_agent_ids"> Allow patching</label>
+                          <label><input type="checkbox" name="excluded_agent_ids"> Exclude</label>
+                        </div>
+                      </li>
+                    </template>
+                  </section>
+                  <label class="cve-policy-cve-exclusions">
+                    <span>Excluded CVE IDs (one per line)</span>
+                    <textarea id="cve-policy-excluded-cves" class="host-search" rows="4" placeholder="CVE-2026-1234"></textarea>
+                  </label>
+                </div>
                 <div style="display:flex;flex-wrap:wrap;gap:0.5rem;">
                   <button class="btn btn-primary" type="submit">Save policy</button>
                   <button class="btn" type="button" id="cve-policy-scan">Scan now</button>
