@@ -1,0 +1,369 @@
+"""Plan CVE repairs from host and distribution evidence."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session
+
+from ..config import settings
+from ..db import SessionLocal
+from ..models import AppUser, CronJob, CVEPackage, CVEPatchPolicy, Host, HostPackage, Job, JobRun
+from .audit import log_event
+from .background import run_blocking
+from .cve_patch_history import CVE_ID
+from .cve_reporting import collect_high_severity_findings
+from .db_utils import transaction
+from .distro_release import release_key_for_host
+from .hosts import is_host_online
+from .jobs import CVE_AUTO_PATCH, create_job_with_runs, fail_queued_cve_patches
+from .maintenance import is_action_guarded, is_within_maintenance_window, next_maintenance_window_start
+from .package_manager import package_manager_for_os
+from .package_names import sanitize_package_list
+from .rbac import is_admin
+
+logger = logging.getLogger(__name__)
+
+POLICY_ID = 1
+RPM_DISCOVERY = "query-rpm-cves"
+APT_REFRESH = "query-pkg-updates"
+PICKUP_WINDOW = timedelta(hours=2)
+DISCOVERY_INTERVAL = timedelta(minutes=30)
+METADATA_MAX_AGE = timedelta(hours=1)
+REPLAN_AFTER = timedelta(hours=24)
+VENDOR_RISK = {"critical": 10.0, "important": 8.9, "high": 8.9, "moderate": 6.9,
+               "medium": 6.9, "low": 3.9, "negligible": 0.1}
+MAX_NEW_PROBE_TARGETS = 40
+MAX_NEW_SCHEDULES = 20
+MAX_REPORT_ROWS = 1000
+
+
+def utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def next_nightly_run(now: datetime, timezone_name: str, night_time: str) -> datetime:
+    zone = ZoneInfo(timezone_name)
+    local = now.astimezone(zone)
+    tod = time.fromisoformat(night_time)
+    candidate = datetime.combine(local.date(), tod, tzinfo=zone).astimezone(timezone.utc)
+    if candidate <= now:
+        candidate = datetime.combine(local.date() + timedelta(days=1), tod, tzinfo=zone).astimezone(timezone.utc)
+    return candidate
+
+
+def lock_policy(db: Session) -> CVEPatchPolicy | None:
+    return db.scalar(
+        select(CVEPatchPolicy).where(CVEPatchPolicy.id == POLICY_ID)
+        .with_for_update().execution_options(populate_existing=True)
+    )
+
+
+def cancel_policy_work(db: Session, now: datetime) -> None:
+    # Called under the singleton policy lock. Running work may finish.
+    db.execute(update(CronJob).where(
+        CronJob.action == CVE_AUTO_PATCH, CronJob.status == "scheduled",
+        CronJob.payload["policy_revision"].as_integer().is_not(None),
+    ).values(status="canceled", finished_at=now, last_error="CVE policy replaced or disabled")
+    .execution_options(synchronize_session=False))
+    fail_queued_cve_patches(
+        db, select(Job.id).where(Job.payload["policy_revision"].as_integer().is_not(None)),
+        "Cancelled by a change to the CVE patch policy", now,
+    )
+
+
+@dataclass
+class Candidate:
+    agent_id: str
+    cve: str
+    source: str
+    score: float | None = None
+    vendor_severity: str | None = None
+    packages: set[str] = field(default_factory=set)
+    has_fix: bool = False
+
+
+def _find_apt_candidates(db: Session, hosts: list[Host]) -> list[Candidate]:
+    by_pair: dict[tuple[str, str], Candidate] = {}
+    for entry in collect_high_severity_findings(db, min_severity=-2, hosts=hosts, include_unrated=True):
+        if not CVE_ID.fullmatch(entry.cve_id):
+            continue
+        key = (entry.agent_id, entry.cve_id)
+        if key not in by_pair:
+            by_pair[key] = Candidate(*key, "distribution feed")
+        candidate = by_pair[key]
+        if entry.severity >= 0 and (candidate.score is None or entry.severity > candidate.score):
+            candidate.score = entry.severity
+            candidate.vendor_severity = entry.vendor_severity
+        if entry.candidate_fixes is True:
+            candidate.has_fix = True
+            candidate.packages.add(entry.package_name)
+    return list(by_pair.values())
+
+
+def _latest_probes(db: Session, agents: list[str], now: datetime) -> dict:
+    numbered = select(
+        JobRun.id.label("id"), JobRun.agent_id.label("agent_id"), Job.job_type.label("job_type"),
+        Job.created_at.label("created_at"),
+        func.row_number().over(
+            partition_by=(JobRun.agent_id, Job.job_type), order_by=(Job.created_at.desc(), Job.id.desc()),
+        ).label("position"),
+    ).join(Job, Job.id == JobRun.job_id).where(
+        JobRun.agent_id.in_(agents), Job.job_type.in_((APT_REFRESH, RPM_DISCOVERY)),
+        Job.payload["policy_discovery"].as_boolean().is_(True),
+        or_(Job.created_at >= now - METADATA_MAX_AGE, JobRun.status.in_(("queued", "running"))),
+    ).subquery()
+    return {(aid, kind): (run, created_at) for aid, kind, created_at, run in db.execute(
+        select(numbered.c.agent_id, numbered.c.job_type, numbered.c.created_at, JobRun)
+        .join(JobRun, JobRun.id == numbered.c.id).where(numbered.c.position == 1)
+    )}
+
+
+def _rpm_candidates(agent: str, run: JobRun) -> list[Candidate]:
+    try:
+        entries = json.loads(run.stdout or "")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(entries, list):
+        return []
+    result = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        cve = item.get("cve")
+        if not isinstance(cve, str) or not CVE_ID.fullmatch(cve):
+            continue
+        raw_packages = item.get("packages")
+        packages = set(sanitize_package_list(raw_packages)) if isinstance(raw_packages, list) else set()
+        if packages:
+            severity = str(item.get("severity") or "").lower()
+            result.append(Candidate(agent, cve, "RPM repository", VENDOR_RISK.get(severity),
+                                    severity if severity in VENDOR_RISK else None, packages, True))
+    return result
+
+
+def dispatch_block_reason(policy: CVEPatchPolicy | None, cron: CronJob, now: datetime) -> str | None:
+    payload = cron.payload or {}
+    if settings.cve_patch_policy_scan_seconds <= 0:
+        return "CVE patch policy scanner disabled"
+    if (policy is None or policy.mode != "apply" or policy.revision != payload.get("policy_revision")
+            or policy.owner_id != cron.user_id):
+        return "CVE patch policy replaced or disabled"
+    if payload.get("cve") in policy.excluded_cves:
+        return "CVE excluded by policy"
+    targets = set((cron.selector or {}).get("agent_ids", []))
+    allowed = set(policy.apply_agent_ids) - set(policy.excluded_agent_ids)
+    if not targets or not targets <= allowed:
+        return "Targets outside the CVE patch policy scope"
+    if now >= utc(cron.run_at) + PICKUP_WINDOW:
+        return "CVE patch window expired"
+    if is_action_guarded(CVE_AUTO_PATCH) and not is_within_maintenance_window(now):
+        return "CVE patch blocked by the maintenance window"
+    return None
+
+
+def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPolicy):
+    probes = _latest_probes(db, [host.agent_id for host in hosts], now)
+    releases = {release_key_for_host(host.os_id, host.os_version) for host in hosts
+                if package_manager_for_os(host.os_id) == "dpkg"} - {None}
+    advisory_releases = set(db.scalars(select(CVEPackage.release)
+                                      .where(CVEPackage.release.in_(releases)).distinct())) if releases else set()
+    apt_host_ids = [host.id for host in hosts if package_manager_for_os(host.os_id) == "dpkg"]
+    inventory_times = dict(db.execute(select(HostPackage.host_id, func.max(HostPackage.collected_at))
+                                     .where(HostPackage.host_id.in_(apt_host_ids))
+                                     .group_by(HostPackage.host_id)).all()) if apt_host_ids else {}
+    apt_hosts = []
+    rpm_candidates = []
+    eligible = set()
+    states = []
+    queue = {APT_REFRESH: [], RPM_DISCOVERY: []}
+    min_probe_age = timedelta(minutes=1) if policy.next_scan_at is None else DISCOVERY_INTERVAL
+    pending = False
+    for host in hosts:
+        aid = host.agent_id
+        manager = package_manager_for_os(host.os_id)
+        kind = RPM_DISCOVERY if manager == "rpm" else APT_REFRESH
+        previous = probes.get((aid, kind))
+        active = previous is not None and previous[0].status in ("queued", "running")
+        probe_fresh = (previous is not None and previous[0].status == "success"
+                     and previous[0].finished_at is not None
+                     and now - utc(previous[0].finished_at) <= METADATA_MAX_AGE)
+        apt_fresh = (probe_fresh and host.package_updates_checked_at is not None
+                     and now - utc(host.package_updates_checked_at) <= METADATA_MAX_AGE)
+        release = release_key_for_host(host.os_id, host.os_version) if manager == "dpkg" else None
+        inventory_at = inventory_times.get(host.id)
+        state = "ready"
+        if aid in policy.excluded_agent_ids:
+            state = "excluded"
+        elif not is_host_online(host, now):
+            state = "offline"
+        elif manager not in ("dpkg", "rpm") or (manager == "dpkg" and not release):
+            state = "unsupported"
+        else:
+            if manager == "rpm":
+                if probe_fresh:
+                    rpm_candidates.extend(_rpm_candidates(aid, previous[0]))
+                    eligible.add(aid)
+                else:
+                    state = ("discovery_failed" if previous and previous[0].status == "failed"
+                             else "awaiting_repository_scan")
+            else:
+                if inventory_at is None or now - utc(inventory_at) > METADATA_MAX_AGE:
+                    state = "awaiting_inventory"
+                elif release not in advisory_releases:
+                    state = "awaiting_advisory_feed"
+                elif apt_fresh:
+                    apt_hosts.append(host)
+                    eligible.add(aid)
+                else:
+                    state = ("discovery_failed" if previous and previous[0].status == "failed"
+                             else "awaiting_package_metadata")
+            pending = pending or active
+            needs_probe = previous is None or now - utc(previous[1]) >= min_probe_age
+            if needs_probe and not active and sum(map(len, queue.values())) < MAX_NEW_PROBE_TARGETS:
+                queue[kind].append(aid)
+
+        status = {"agent_id": aid, "hostname": host.hostname, "state": state}
+        if state == "discovery_failed" and previous:
+            status["detail"] = (previous[0].error or previous[0].stderr or "Package metadata unavailable")[:500]
+        states.append(status)
+
+    for job_type, agents in queue.items():
+        if agents:
+            create_job_with_runs(db=db, job_type=job_type, agent_ids=agents, created_by="cve-policy",
+                                 payload={"refresh": True, "policy_discovery": True}, commit=False)
+    return _find_apt_candidates(db, apt_hosts) + rpm_candidates, eligible, states, pending or any(queue.values())
+
+
+def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime):
+    by_pair = {}
+    mergeable = {}
+    rows = db.scalars(select(CronJob).where(
+        CronJob.action == CVE_AUTO_PATCH,
+        CronJob.payload["policy_revision"].as_integer() == policy.revision,
+        or_(CronJob.status == "scheduled", CronJob.created_at >= now - REPLAN_AFTER),
+    ).order_by(CronJob.created_at.desc(), CronJob.id))
+    for cron in rows:
+        cve = (cron.payload or {}).get("cve")
+        if cron.status == "scheduled":
+            mergeable.setdefault((cve, utc(cron.run_at)), cron)
+        for aid in (cron.selector or {}).get("agent_ids", []):
+            by_pair.setdefault((cve, aid), cron)
+    return by_pair, mergeable
+
+
+def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], eligible: set[str], now: datetime) -> list[dict]:
+    night = next_nightly_run(now, policy.timezone, policy.night_time)
+    allow = set(policy.apply_agent_ids)
+    excluded = set(policy.excluded_cves)
+    owner = db.get(AppUser, policy.owner_id) if policy.mode == "apply" and policy.owner_id is not None else None
+    can_schedule = owner is not None and owner.is_active and is_admin(owner)
+    history, mergeable = _recent_policy_schedules(db, policy, now) if can_schedule else ({}, {})
+    groups = {}
+    rows = []
+    guard = is_action_guarded(CVE_AUTO_PATCH)
+    for entry in sorted(candidates, key=lambda x: (-(x.score if x.score is not None else -1), x.cve, x.agent_id)):
+        immediate = (
+            entry.vendor_severity == "critical" if entry.vendor_severity
+            else entry.score is not None and entry.score >= policy.immediate_score
+        )
+        due = now if immediate else night
+        if guard and not is_within_maintenance_window(due):
+            due = next_maintenance_window_start(due) or due
+        decision = "immediate" if immediate and due <= now else "scheduled"
+        row = dict(cve=entry.cve, agent_id=entry.agent_id, source=entry.source, severity=None if entry.vendor_severity else entry.score,
+                   vendor_severity=entry.vendor_severity, packages=sorted(entry.packages), run_at=None)
+        if entry.cve in excluded:
+            decision = "excluded"
+        elif not entry.has_fix:
+            decision = "awaiting_fix"
+        elif entry.score is None:
+            decision = "review"
+        elif entry.agent_id not in eligible:
+            decision = "awaiting_fresh_metadata"
+        elif policy.mode == "apply" and not can_schedule:
+            decision = "owner_unavailable"
+        elif policy.mode == "apply" and entry.agent_id not in allow:
+            decision = "outside_apply_scope"
+        elif (previous := history.get((entry.cve, entry.agent_id))) is not None:
+            decision = "previously_planned"
+            row["cron_id"] = str(previous.id)
+            row["cron_status"] = previous.status
+            row["run_at"] = utc(previous.run_at).isoformat()
+        else:
+            row["run_at"] = due.isoformat()
+            if can_schedule:
+                groups.setdefault((entry.cve, due), []).append(row)
+        row["decision"] = decision
+        rows.append(row)
+
+    created = 0
+    for (cve, due), planned in groups.items():
+        cron = mergeable.get((cve, utc(due)))
+        if cron is None:
+            if created >= MAX_NEW_SCHEDULES:
+                for row in planned:
+                    row["decision"] = "deferred"
+                continue
+            lane = "immediate" if due <= now else "scheduled"
+            cron = CronJob(
+                user_id=owner.id, name=cve, run_at=due, action=CVE_AUTO_PATCH,
+                selector={"agent_ids": [row["agent_id"] for row in planned]},
+                payload={"cve": cve, "policy_revision": policy.revision, "policy_lane": lane,
+                         "schedule": {"kind": "once", "timezone": policy.timezone}},
+            )
+            db.add(cron)
+            db.flush()
+            created += 1
+            log_event(db, action="cve_policy.plan", actor=owner, target_type="cronjob",
+                      target_id=str(cron.id), target_name=cve,
+                      meta={"run_at": due.isoformat(), "targets": cron.selector["agent_ids"]})
+        else:
+            cron.selector = {"agent_ids": sorted(set(cron.selector["agent_ids"]) | {r["agent_id"] for r in planned})}
+        for row in planned:
+            row["cron_id"] = str(cron.id)
+    return rows
+
+
+def scan_policy(db: Session, now: datetime, interval_seconds: int, *, force: bool = False) -> CVEPatchPolicy | None:
+    with transaction(db):
+        policy = lock_policy(db)
+        if policy is None or policy.mode == "disabled":
+            return policy
+        if not force and policy.next_scan_at and utc(policy.next_scan_at) > now:
+            return policy
+        hosts = list(db.scalars(select(Host).order_by(Host.agent_id)))
+        candidates, eligible, hosts_report, pending = _discover(db, hosts, now, policy)
+        rows = _plan(db, policy, candidates, eligible, now)
+        counts: dict[str, int] = {}
+        for row in rows:
+            name = row["decision"]
+            counts[name] = counts.get(name, 0) + 1
+        reboot_hosts = [{"agent_id": h.agent_id, "hostname": h.hostname} for h in hosts if h.reboot_required]
+        policy.report = {"generated_at": now.isoformat(), "mode": policy.mode, "counts": counts,
+                         "total": len(rows), "findings": rows[:MAX_REPORT_ROWS],
+                         "hosts": hosts_report, "reboot_required": reboot_hosts}
+        seconds = min(interval_seconds, 30) if pending else interval_seconds
+        policy.next_scan_at = now + timedelta(seconds=max(15, seconds))
+        return policy
+
+
+async def policy_loop(stop_event: asyncio.Event, interval_seconds: int) -> None:
+    def tick():
+        with SessionLocal() as db:
+            scan_policy(db, datetime.now(timezone.utc), interval_seconds)
+
+    while not stop_event.is_set():
+        try:
+            await run_blocking(tick)
+        except Exception:
+            logger.exception("CVE patch policy scan failed")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=15)
+        except TimeoutError:
+            pass

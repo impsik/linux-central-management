@@ -27,8 +27,11 @@ func TestScheduledCVEAutoPatch(t *testing.T) {
 				}
 			}
 			writeCommand("systemctl", `
-[ "$#" = 3 ] && [ "$1" = try-restart ] && [ "$2" = -- ] && [ "$3" = nginx.service ]
-printf '%s\n' "$3" >> "$FIXTURE_INSTALLED.restarts"
+case "$*" in
+  "try-restart -- nginx.service"|"is-active --quiet -- nginx.service")
+    printf '%s\n' "$*" >> "$FIXTURE_INSTALLED.restarts";;
+  *) exit 3;;
+esac
 `)
 			nativeManager := "dpkg"
 			fix := 2
@@ -135,7 +138,7 @@ fi
 				t.Fatalf("missing reboot hint: %+v", result.RebootCheck)
 			}
 			restarts, err := os.ReadFile(state + ".restarts")
-			if err != nil || string(restarts) != "nginx.service\n" {
+			if err != nil || string(restarts) != "try-restart -- nginx.service\nis-active --quiet -- nginx.service\n" {
 				t.Fatalf("unexpected systemctl calls: %q, %v", restarts, err)
 			}
 

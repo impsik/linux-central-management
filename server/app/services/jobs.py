@@ -260,6 +260,12 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
             "Scheduled maintenance window expired before the host picked up the job", now, agent_id=agent_id,
         )
 
+        if settings.cve_patch_policy_scan_seconds <= 0:
+            fail_queued_cve_patches(
+                db, select(Job.id).where(Job.payload["policy_revision"].as_integer().is_not(None)),
+                "CVE patch policy scanner disabled", now, agent_id=agent_id,
+            )
+
         stmt = (
             select(JobRun, Job)
             .join(Job, Job.id == JobRun.job_id)

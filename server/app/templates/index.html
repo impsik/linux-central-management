@@ -1176,6 +1176,58 @@
 
     <div class="tab-content-custom" id="cronjobs-tab">
       <div class="admin-content">
+        <div class="section-title">Automation</div>
+        <section class="admin-card" id="cve-policy-card" hidden>
+          <div class="admin-card-title">CVE patch policy</div>
+          <div class="admin-card-body">
+            <form id="cve-policy-form">
+              <fieldset id="cve-policy-fields" disabled style="border:0;padding:0;min-width:0;margin:0;">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:0.75rem;">
+                  <label>Mode
+                    <select class="host-search" id="cve-policy-mode">
+                      <option value="dry-run">Dry run</option>
+                      <option value="apply">Apply to selected hosts</option>
+                      <option value="disabled">Disabled</option>
+                    </select>
+                  </label>
+                  <label>Immediate CVSS threshold
+                    <input class="host-search" id="cve-policy-threshold" type="number" min="1" max="10" step="1" required>
+                  </label>
+                  <label>Nightly start
+                    <input class="host-search" id="cve-policy-time" type="time" required>
+                  </label>
+                  <label>Time zone
+                    <input class="host-search" id="cve-policy-zone" maxlength="64" required>
+                  </label>
+                </div>
+                <p class="status-muted" id="cve-policy-mode-help"></p>
+                <details style="margin:0.75rem 0;">
+                  <summary>Hosts and exceptions</summary>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:0.75rem;margin-top:0.75rem;">
+                    <label>Hosts approved for automatic patching
+                      <select id="cve-policy-apply-hosts" class="host-search" multiple size="4"></select>
+                    </label>
+                    <label>Excluded hosts
+                      <select id="cve-policy-excluded-hosts" class="host-search" multiple size="4"></select>
+                    </label>
+                    <label>Excluded CVE IDs (one per line)
+                      <textarea id="cve-policy-excluded-cves" class="host-search" rows="4" placeholder="CVE-2026-1234"></textarea>
+                    </label>
+                  </div>
+                </details>
+                <div style="display:flex;flex-wrap:wrap;gap:0.5rem;">
+                  <button class="btn btn-primary" type="submit">Save policy</button>
+                  <button class="btn" type="button" id="cve-policy-scan">Scan now</button>
+                  <button class="btn" type="button" id="cve-policy-refresh">Refresh report</button>
+                  <a class="btn" href="/cve-patch-policy/report">Download JSON report</a>
+                </div>
+              </fieldset>
+            </form>
+            <p class="status-muted" id="cve-policy-feedback" role="status" aria-live="polite"></p>
+            <div id="cve-policy-report"></div>
+          </div>
+        </section>
+
         <div class="section-title">Cronjobs</div>
         <div class="admin-note" style="margin-bottom:0.75rem;">Scheduled actions run in the timezone shown below. Missed recurring runs are skipped instead of being started later.</div>
 

@@ -272,6 +272,9 @@ func restartCVEServices(ctx context.Context, before, after []string) (restarted,
 		}
 		restartCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		err := exec.CommandContext(restartCtx, "systemctl", "try-restart", "--", unit).Run()
+		if err == nil {
+			err = exec.CommandContext(restartCtx, "systemctl", "is-active", "--quiet", "--", unit).Run()
+		}
 		cancel()
 		if err != nil {
 			manual = append(manual, unit)

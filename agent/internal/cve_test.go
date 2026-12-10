@@ -203,3 +203,21 @@ func TestRPMSecurityUpdateKeysMatchCheckUpdatePackages(t *testing.T) {
 		t.Fatalf("unexpected security update keys %v", got)
 	}
 }
+
+func TestParseRPMCVECandidates(t *testing.T) {
+	output := `Name           Type     Severity  Package
+CVE-2026-22900 Important/Sec. curl-0:8.1.1-3.el9.x86_64
+CVE-2026-22900 Critical/Sec. curl-0:8.1.1-3.el9.x86_64
+CVE-2026-22900 Critical/Sec. libcurl-0:8.1.1-3.el9.i686
+CVE-2026-22901 security Moderate kernel-modules-core-6.15.7-100.fc45.x86_64
+CVE-2026-22902 security None vim-enhanced-9.1.0001-1.fc45.x86_64
+RHSA-2026:22545 Critical/Sec. ignored-1.0-1.el9.x86_64`
+	expected := []RPMCVECandidate{
+		{CVE: "CVE-2026-22900", Severity: "critical", Packages: []string{"curl.x86_64", "libcurl.i686"}},
+		{CVE: "CVE-2026-22901", Severity: "moderate", Packages: []string{"kernel-modules-core.x86_64"}},
+		{CVE: "CVE-2026-22902", Packages: []string{"vim-enhanced.x86_64"}},
+	}
+	if got := parseRPMCVECandidates(output); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("unexpected CVE discovery: %#v", got)
+	}
+}

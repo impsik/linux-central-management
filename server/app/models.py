@@ -41,6 +41,8 @@ class HostPackage(Base):
     arch = Column(String, primary_key=True)
     version = Column(String, nullable=False)
     manager = Column(String, nullable=False)
+    source_name = Column(String(255))
+    source_version = Column(String(255))
     collected_at = Column(DateTime(timezone=True), nullable=False)
 
 class HostPackageEvent(Base):
@@ -126,6 +128,23 @@ class HostCVEStatus(Base):
         Index("ix_host_cve_status_cve", "cve"),
         Index("ix_host_cve_status_cve_affected", "cve", "affected"),
     )
+
+class CVEPatchPolicy(Base):
+    __tablename__ = "cve_patch_policy"
+
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True)
+    mode = Column(String(16), nullable=False, default="dry-run")
+    revision = Column(Integer, nullable=False, default=1)
+    timezone = Column(String(64), nullable=False, default="Europe/Tallinn")
+    night_time = Column(String(5), nullable=False, default="02:00")
+    immediate_score = Column(Integer, nullable=False, default=9)
+    apply_agent_ids = Column(JSON, nullable=False, default=list)
+    excluded_agent_ids = Column(JSON, nullable=False, default=list)
+    excluded_cves = Column(JSON, nullable=False, default=list)
+    next_scan_at = Column(DateTime(timezone=True))
+    report = Column(JSON, nullable=False, default=dict)
+
 
 class HostUser(Base):
     __tablename__ = "host_users"

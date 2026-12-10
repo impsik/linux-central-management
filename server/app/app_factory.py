@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .db import Base, SessionLocal, engine
 from .deps import sha256_hex
-from .routers import agent, agent_releases, ansible, approvals, audit, auth, backup_verification, cronjobs, dashboard, hosts, jobs, maintenance_windows, migrations, mfa, onboarding, enrollment, patching, reports, reports_html, search, sshkeys, terminal_ws, ui
+from .routers import agent, agent_releases, ansible, approvals, audit, auth, backup_verification, cronjobs, cve_patch_policy, dashboard, hosts, jobs, maintenance_windows, migrations, mfa, onboarding, enrollment, patching, reports, reports_html, search, sshkeys, terminal_ws, ui
 
 logger = logging.getLogger(__name__)
 
@@ -390,6 +390,11 @@ async def lifespan(app: FastAPI):
         logger.info('CVE sync loop disabled by configuration')
         task4 = None
 
+    policy_task = None
+    if settings.cve_patch_policy_scan_seconds > 0:
+        from .services.cve_patch_policy import policy_loop
+        policy_task = asyncio.create_task(policy_loop(stop_event, settings.cve_patch_policy_scan_seconds))
+
     # Background hourly CVE report loop
     if settings.cve_reporting_enabled and settings.cve_report_recipient:
         try:
@@ -417,6 +422,8 @@ async def lifespan(app: FastAPI):
     finally:
         stop_event.set()
         tasks = [task, retention_task]
+        if policy_task is not None:
+            tasks.append(policy_task)
         if telemetry_task is not None:
             tasks.append(telemetry_task)
         try:
@@ -654,6 +661,7 @@ def create_app() -> FastAPI:
     app.include_router(agent.router)
     app.include_router(dashboard.router)
     app.include_router(cronjobs.router)
+    app.include_router(cve_patch_policy.router)
     app.include_router(sshkeys.router)
     app.include_router(hosts.router)
     app.include_router(reports.router)

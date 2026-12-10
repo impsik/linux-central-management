@@ -34,6 +34,159 @@
     };
   }
 
+  const cvePolicyLabels = {
+    immediate: 'Immediate', scheduled: 'Nightly or maintenance window', excluded: 'Excluded',
+    awaiting_fix: 'Waiting for an available fix', review: 'Risk rating needs review',
+    awaiting_fresh_metadata: 'Waiting for current package metadata', owner_unavailable: 'Policy owner unavailable',
+    outside_apply_scope: 'Host outside apply scope', previously_planned: 'Already planned',
+    deferred: 'Waiting for next planning pass', ready: 'Ready', offline: 'Offline', unsupported: 'Unsupported OS',
+    discovery_failed: 'Repository check failed', awaiting_repository_scan: 'Waiting for repository scan',
+    awaiting_package_metadata: 'Waiting for package metadata', awaiting_advisory_feed: 'Waiting for advisory data',
+    awaiting_inventory: 'Waiting for package inventory',
+  };
+
+  function initCvePolicy(card, ctx) {
+    const byId = id => card.querySelector('#cve-policy-' + id);
+    const feedback = byId('feedback');
+    const mode = byId('mode');
+    const help = byId('mode-help');
+    let revision;
+    let generatedAt;
+    let scannerEnabled = false;
+    let savedMode;
+    let scanTimer;
+    const updateHelp = () => {
+      help.textContent = {
+        'dry-run': 'Plans patches for all supported hosts except exclusions. Only package metadata is refreshed.',
+        apply: 'Installs fixes on approved hosts. Checks affected services and flags required reboots.',
+        disabled: 'Pauses policy scans and cancels pending automatic patch jobs.',
+      }[mode.value];
+    };
+    const hostSelection = (id, hosts, selected) => {
+      const field = byId(id);
+      field.replaceChildren();
+      for (const host of hosts) {
+        field.add(new Option(`${host.hostname} (${host.agent_id})`, host.agent_id, false, selected.includes(host.agent_id)));
+      }
+    };
+    const selected = id => Array.from(byId(id).selectedOptions, option => option.value);
+    const request = async (path = '', options = {}) => {
+      const response = await fetch('/cve-patch-policy' + path, { credentials: 'include', ...options });
+      const data = await response.json();
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Policy request failed (${response.status})`);
+      return data;
+    };
+    const renderReport = (report, hosts, timezone) => {
+      const root = byId('report');
+      const hostnames = new Map(hosts.map(host => [host.agent_id, host.hostname]));
+      const esc = ctx.escapeHtml;
+      const label = value => cvePolicyLabels[value] || value;
+      const counts = Object.entries(report.counts || {}).map(([key, count]) => `${count} ${label(key).toLowerCase()}`);
+      const rows = (report.findings || []).slice(0, 25);
+      const issues = (report.hosts || []).filter(host => host.state !== 'ready');
+      const reboots = report.reboot_required || [];
+      const recent = report.recent_runs || [];
+      root.innerHTML = `
+        <p>${report.generated_at ? `Last scan ${esc(formatInTimezone(report.generated_at, timezone))} ${esc(timezone)}` : 'Waiting for the first policy scan'}
+          ${counts.length ? ` · ${esc(counts.join(' · '))}` : report.generated_at ? ' · No confirmed matching CVEs' : ''}</p>
+        ${reboots.length ? `<p><b>${reboots.length} hosts need a manual reboot</b> · ${esc(reboots.map(host => host.hostname).join(', '))}</p>` : ''}
+        ${issues.length ? `<details><summary>Host coverage (${issues.length} need attention)</summary><ul>${issues.map(host =>
+          `<li>${esc(host.hostname)} · ${esc(label(host.state))}${host.detail ? ` · ${esc(host.detail)}` : ''}</li>`).join('')}</ul></details>` : ''}
+        ${rows.length ? `<div style="overflow:auto;margin-top:0.75rem;">
+          <table class="process-table">
+            <caption>Latest decisions · showing ${rows.length} of ${esc(String(report.total))}</caption>
+            <thead><tr><th>CVE</th><th>Host</th><th>Risk</th><th>Packages</th><th>Decision</th><th>Planned time</th></tr></thead>
+            <tbody>${rows.map(row => `<tr>
+              <td><code>${esc(row.cve)}</code></td><td>${esc(hostnames.get(row.agent_id) || row.agent_id)}</td>
+              <td>${esc(String(row.vendor_severity || (row.severity ?? 'Unrated')))}</td>
+              <td>${esc((row.packages || []).join(', '))}</td><td>${esc(label(row.decision))}</td>
+              <td>${esc(formatInTimezone(row.run_at, timezone))}</td>
+            </tr>`).join('')}</tbody>
+          </table>
+        </div>` : ''}
+        ${recent.length ? `<details style="margin-top:0.75rem;"><summary>Recent patch results (${recent.length})</summary><ul>${recent.map(run =>
+          `<li>${esc(run.cve)} · ${esc(hostnames.get(run.agent_id) || run.agent_id)} · ${esc(run.result?.outcome || run.status)}
+            · <a href="/jobs/${encodeURIComponent(run.job_id)}/logs.zip">Logs</a>
+            ${run.result?.reboot_check?.reboot_required ? ' · manual reboot required' : ''}
+            ${run.result?.manual_services?.length ? ` · check ${esc(run.result.manual_services.join(', '))}` : ''}</li>`).join('')}</ul></details>` : ''}
+      `;
+    };
+    const load = async () => {
+      const data = await request();
+      const config = data.config;
+      scannerEnabled = data.scanner_enabled;
+      savedMode = config.mode;
+      generatedAt = data.report.generated_at;
+      if (revision !== config.revision) {
+        revision = config.revision;
+        mode.value = config.mode;
+        byId('threshold').value = config.immediate_score;
+        byId('time').value = config.night_time;
+        byId('zone').value = config.timezone;
+        byId('excluded-cves').value = config.excluded_cves.join('\n');
+        hostSelection('apply-hosts', data.hosts, config.apply_agent_ids);
+        hostSelection('excluded-hosts', data.hosts, config.excluded_agent_ids);
+        updateHelp();
+      }
+      byId('fields').disabled = false;
+      byId('scan').disabled = !scannerEnabled || savedMode === 'disabled';
+      if (!scannerEnabled) feedback.textContent = 'Policy scanning is disabled by the server configuration.';
+      renderReport(data.report, data.hosts, config.timezone);
+    };
+    const showError = err => { feedback.textContent = err.message; };
+    mode.addEventListener('change', updateHelp);
+    byId('form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const body = {
+        revision, mode: mode.value, immediate_score: Number(byId('threshold').value),
+        night_time: byId('time').value, timezone: byId('zone').value.trim(),
+        apply_agent_ids: selected('apply-hosts'), excluded_agent_ids: selected('excluded-hosts'),
+        excluded_cves: byId('excluded-cves').value.trim().split(/\s+/).filter(Boolean),
+      };
+      if (body.mode === 'apply' && !body.apply_agent_ids.some(id => !body.excluded_agent_ids.includes(id))) {
+        feedback.textContent = 'Choose at least one approved host under Hosts and exceptions.';
+        return;
+      }
+      try {
+        byId('fields').disabled = true;
+        await request('', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        await load();
+        feedback.textContent = 'Policy saved.';
+      } catch (err) {
+        showError(err);
+      } finally {
+        byId('fields').disabled = false;
+      }
+    });
+    byId('refresh').addEventListener('click', () => load().catch(showError));
+    byId('scan').addEventListener('click', async () => {
+      try {
+        await request('/scan', { method: 'POST' });
+        feedback.textContent = 'Scan queued. The report updates as hosts return results.';
+        clearTimeout(scanTimer);
+        const previous = generatedAt;
+        let remaining = 8;
+        const waitForReport = async () => {
+          try {
+            await load();
+            if (previous !== generatedAt) {
+              feedback.textContent = 'Scan report updated.';
+            } else if (--remaining > 0) {
+              scanTimer = setTimeout(waitForReport, 3000);
+            }
+          } catch (err) {
+            showError(err);
+          }
+        };
+        scanTimer = setTimeout(waitForReport, 3000);
+      } catch (err) {
+        showError(err);
+      }
+    });
+    load().catch(showError);
+    return () => load().catch(showError);
+  }
+
   async function loadCronjobs(ctx, showToastOnManual = false) {
     const tbody = document.getElementById('cronjobs-table');
     if (!tbody) return;
@@ -44,6 +197,14 @@
       const d = await r.json();
       const cveOption = document.getElementById('cron-cve-option');
       if (cveOption) cveOption.disabled = cveOption.hidden = !d?.can_schedule_cve_patch;
+      const policyCard = document.getElementById('cve-policy-card');
+      if (policyCard) {
+        policyCard.hidden = !d?.can_schedule_cve_patch;
+        if (!policyCard.hidden) {
+          if (policyCard.reloadPolicy) await policyCard.reloadPolicy();
+          else policyCard.reloadPolicy = initCvePolicy(policyCard, ctx);
+        }
+      }
       const items = d?.items || [];
       if (!items.length) {
         ctx.setTableState(tbody, 8, 'empty', 'No cronjobs yet');

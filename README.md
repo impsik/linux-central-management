@@ -97,7 +97,7 @@ and troubleshooting.
 |---|---|
 | **Host inventory and health** | Browse system metrics and available updates. Use the dashboard's maintenance backlog, host filters and saved views to select targets. |
 | **Linux patch management** | Review security and regular updates, manage packages in the background or through Console, and preview unused dependency removal. |
-| **CVE detection and patching** | Find affected hosts and available fixes. Schedule targeted CVE fixes with service restart checks and pending reboot reporting. |
+| **CVE detection and patching** | Find affected hosts and available fixes. Plan targeted fixes with a fleet policy, verify affected services and report pending reboots. |
 | **Package and CVE history** | Search installed fixes and package transactions across hosts and distributions, including changes made outside the portal. Review dependencies and initiators when recorded, and export HTML or PDF reports. |
 | **Services and access** | Start, stop and enable systemd services; manage user accounts, SSH keys and sudo access. |
 | **Firewall management** | Inspect, add and remove rules, or enable and disable supported firewalls across selected hosts. |
@@ -105,6 +105,27 @@ and troubleshooting.
 | **Job logs and audit history** | Inspect job progress, retry or cancel supported jobs, download logs and review audit history and backup-verification results. |
 | **Authentication and approvals** | Use local accounts, AD/LDAP or OIDC, with role-based access, host visibility scopes, privileged-user MFA and configured two-person approvals. |
 | **Browser terminal** | Open terminal sessions through the admin node using TLS/WSS; terminal access is optional and disabled by default. |
+
+### Automated CVE patch policy
+
+Open **Automation → CVE patch policy** as a portal administrator. The policy
+starts in **Dry run** and plans fixes for all supported hosts, with host and CVE
+exceptions. The report lists each decision, its evidence, the planned time,
+hosts awaiting scan data, and reboots that require an administrator. Download
+the latest report as JSON.
+
+The defaults are CVSS 9.0–10.0 or a vendor-only **Critical** rating as soon as
+a fix is confirmed. Other rated CVEs are scheduled by CVE ID for 02:00
+Europe/Tallinn. Unrated findings go to review. Where enabled for CVE patching,
+maintenance windows still apply. The planner checks every five minutes by
+default. Agent repository refreshes are requested every 30 minutes. Ubuntu
+and Debian also depend on the portal's distribution advisory sync.
+
+To enable installation, select **Apply to selected hosts**, explicitly approve
+hosts and save. Each agent rechecks the fix with its native package manager,
+verifies the installed fix and checks affected services after safe restarts.
+The portal reports pending reboots for manual maintenance. Use **Dry run** or
+**Disabled** to cancel pending automatic patch jobs.
 
 ## How it works
 

@@ -235,7 +235,7 @@ def agent_inventory_packages(payload: PackagesInventory, request: Request, db: S
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     compare_versions = package_version_comparator(manager)
-    packages: dict[tuple[str, str], str] = {}
+    packages: dict[tuple[str, str], tuple[str, str | None, str | None]] = {}
     for package in payload.packages:
         name = package.get("name")
         version = package.get("version")
@@ -247,16 +247,21 @@ def agent_inventory_packages(payload: PackagesInventory, request: Request, db: S
         key = (name, arch)
         previous = packages.get(key)
         # Inventory has one row per package and architecture; RPM can retain several versions.
-        if previous is None or compare_versions(version, previous) > 0:
-            packages[key] = version
+        if previous is None or compare_versions(version, previous[0]) > 0:
+            source, source_version = package.get("source_name"), package.get("source_version")
+            if manager != "dpkg" or not all(isinstance(value, str) and 0 < len(value) <= 255
+                                            for value in (source, source_version)):
+                source, source_version = None, None
+            packages[key] = (version, source, source_version)
 
     db.execute(delete(HostPackage).where(HostPackage.host_id == host.id))
     db.execute(delete(HostCVEStatus).where(HostCVEStatus.host_id == host.id))
     db.add_all(
         HostPackage(
             host_id=host.id, name=name, arch=arch, version=version, manager=manager, collected_at=collected_at,
+            source_name=source, source_version=source_version,
         )
-        for (name, arch), version in packages.items()
+        for (name, arch), (version, source, source_version) in packages.items()
     )
 
     host.last_seen = datetime.now(timezone.utc)

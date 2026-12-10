@@ -79,9 +79,11 @@ type UpdateItem struct {
 }
 
 type PackageItem struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Arch    string `json:"arch"`
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	Arch          string `json:"arch"`
+	SourceName    string `json:"source_name,omitempty"`
+	SourceVersion string `json:"source_version,omitempty"`
 }
 
 type NextJobResponse struct {
@@ -499,7 +501,7 @@ func collectPackages(ctx context.Context) ([]PackageItem, string, error) {
 }
 
 func collectDpkgPackages(ctx context.Context) ([]PackageItem, error) {
-	cmd := exec.CommandContext(ctx, "dpkg-query", "-W", "-f", "${Package}|${Version}|${Architecture}|${db:Status-Status}\n")
+	cmd := exec.CommandContext(ctx, "dpkg-query", "-W", "-f", "${Package}|${Version}|${Architecture}|${db:Status-Status}|${source:Package}|${source:Version}\n")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -512,10 +514,10 @@ func collectDpkgPackages(ctx context.Context) ([]PackageItem, error) {
 			continue
 		}
 		parts := strings.Split(l, "|")
-		if len(parts) != 4 || parts[3] != "installed" {
+		if len(parts) != 6 || parts[3] != "installed" {
 			continue
 		}
-		pkgs = append(pkgs, PackageItem{Name: parts[0], Version: parts[1], Arch: parts[2]})
+		pkgs = append(pkgs, PackageItem{Name: parts[0], Version: parts[1], Arch: parts[2], SourceName: parts[4], SourceVersion: parts[5]})
 	}
 	return pkgs, nil
 }
@@ -682,8 +684,14 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
 		return
 
-	case "query-pkg-updates":
-		stdout, stderr, code, errMsg := queryPkgUpdates(ctx, job.Refresh)
+	case "query-pkg-updates", "query-rpm-cves":
+		var stdout, stderr, errMsg string
+		var code int
+		if job.Type == "query-rpm-cves" {
+			stdout, stderr, code, errMsg = internal.DiscoverRPMCVEs(ctx)
+		} else {
+			stdout, stderr, code, errMsg = queryPkgUpdates(ctx, job.Refresh)
+		}
 		if code == 0 && errMsg == "" {
 			ev.Status = "success"
 		} else {
@@ -2031,7 +2039,7 @@ func queryAptPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 
 	// Refresh package lists if requested (needs sudo)
 	if refresh {
-		updOut, updErr := internal.PackageCommand(queryCtx, "apt-get", "update").CombinedOutput()
+		updOut, updErr := internal.PackageCommand(queryCtx, "apt-get", "-o", "APT::Update::Error-Mode=any", "update").CombinedOutput()
 		if updErr != nil {
 			return string(updOut), "", 1, fmt.Sprintf("apt-get update failed: %v", updErr)
 		}

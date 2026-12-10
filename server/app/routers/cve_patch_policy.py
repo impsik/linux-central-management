@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import settings
+from ..db import get_db
+from ..deps import require_ui_user
+from ..models import AppUser, CVEPatchPolicy, Host, Job, JobRun
+from ..services.audit import log_event
+from ..services.cve_patch_history import CVE_ID
+from ..services.cve_patch_policy import POLICY_ID, cancel_policy_work, lock_policy, utc
+from ..services.db_utils import transaction
+from ..services.jobs import CVE_AUTO_PATCH
+from ..services.rbac import require_admin
+
+router = APIRouter(prefix="/cve-patch-policy", tags=["cve-patch-policy"])
+
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+
+
+class PolicyConfig(BaseModel):
+    revision: int = Field(ge=1)
+    mode: Literal["disabled", "dry-run", "apply"]
+    timezone: str = Field(min_length=1, max_length=64)
+    night_time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    immediate_score: int = Field(ge=1, le=10)
+    apply_agent_ids: list[ShortText] = Field(default_factory=list, max_length=1000)
+    excluded_agent_ids: list[ShortText] = Field(default_factory=list, max_length=1000)
+    excluded_cves: list[ShortText] = Field(default_factory=list, max_length=1000)
+
+
+def _require_policy_admin(user: AppUser = Depends(require_ui_user)) -> AppUser:
+    return require_admin(user)
+
+
+def _report(db: Session, policy: CVEPatchPolicy) -> dict:
+    runs = db.execute(select(Job, JobRun).join(JobRun, Job.id == JobRun.job_id).where(
+        Job.job_type == CVE_AUTO_PATCH,
+        Job.payload["policy_revision"].as_integer().is_not(None),
+    ).order_by(Job.created_at.desc(), JobRun.agent_id).limit(50))
+    return {**policy.report, "recent_runs": [
+        {
+            "agent_id": run.agent_id,
+            "cve": job.payload.get("cve"),
+            "job_id": job.job_key,
+            "status": run.status,
+            "finished_at": utc(run.finished_at).isoformat() if run.finished_at else None,
+            "result": run.result,
+            "error": run.error,
+        }
+        for job, run in runs
+    ]}
+
+
+@router.get("")
+def get_policy(db: Session = Depends(get_db), user: AppUser = Depends(_require_policy_admin)):
+    policy = db.get(CVEPatchPolicy, POLICY_ID)
+    if policy is None:
+        raise HTTPException(503, "CVE patch policy has not been initialized")
+    hosts = [{"agent_id": aid, "hostname": name} for aid, name in db.execute(
+        select(Host.agent_id, Host.hostname).order_by(Host.hostname, Host.agent_id)
+    )]
+    return {
+        "config": PolicyConfig.model_validate(policy, from_attributes=True),
+        "scanner_enabled": settings.cve_patch_policy_scan_seconds > 0,
+        "hosts": hosts,
+        "report": _report(db, policy),
+    }
+
+
+@router.put("")
+def save_policy(body: PolicyConfig, request: Request, db: Session = Depends(get_db),
+                user: AppUser = Depends(_require_policy_admin)):
+    try:
+        ZoneInfo(body.timezone)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise HTTPException(422, "Enter a valid IANA timezone") from exc
+    allowed, excluded = set(body.apply_agent_ids), set(body.excluded_agent_ids)
+    exceptions = {cve.upper() for cve in body.excluded_cves}
+    if any(not CVE_ID.fullmatch(cve) for cve in exceptions):
+        raise HTTPException(422, "Enter valid CVE IDs for exceptions")
+    if body.mode == "apply" and not allowed - excluded:
+        raise HTTPException(422, "Choose at least one host for automatic patching")
+    if allowed or excluded:
+        known = set(db.scalars(select(Host.agent_id).where(Host.agent_id.in_(allowed | excluded))))
+        if (allowed | excluded) - known:
+            raise HTTPException(422, "The policy contains unknown hosts. Refresh the host list.")
+    config = body.model_dump(exclude={"revision"})
+    config.update(apply_agent_ids=sorted(allowed), excluded_agent_ids=sorted(excluded),
+                  excluded_cves=sorted(exceptions))
+    now = datetime.now(timezone.utc)
+    with transaction(db):
+        policy = lock_policy(db)
+        if policy is None:
+            raise HTTPException(503, "CVE patch policy has not been initialized")
+        if body.revision != policy.revision:
+            raise HTTPException(409, "The policy changed. Refresh and retry.")
+        if any(getattr(policy, key) != value for key, value in config.items()) or (
+            body.mode == "apply" and policy.owner_id != user.id
+        ):
+            cancel_policy_work(db, now)
+            for key, value in config.items():
+                setattr(policy, key, value)
+            policy.owner_id = user.id
+            policy.revision += 1
+            policy.report = {}
+            policy.next_scan_at = None
+            log_event(db, action="cve_policy.update", actor=user, request=request,
+                      target_type="cve_patch_policy", target_id=str(POLICY_ID), meta=config)
+    return get_policy(db, user)
+
+
+@router.post("/scan", status_code=202)
+def request_scan(db: Session = Depends(get_db), user: AppUser = Depends(_require_policy_admin)):
+    if settings.cve_patch_policy_scan_seconds <= 0:
+        raise HTTPException(409, "The CVE scanner is unavailable")
+    with transaction(db):
+        policy = lock_policy(db)
+        if policy is None or policy.mode == "disabled":
+            raise HTTPException(409, "Enable the CVE patch policy before scanning")
+        policy.next_scan_at = None
+    return {"status": "queued"}
+
+
+@router.get("/report")
+def download_report(db: Session = Depends(get_db), user: AppUser = Depends(_require_policy_admin)):
+    policy = db.get(CVEPatchPolicy, POLICY_ID)
+    if policy is None:
+        raise HTTPException(503, "CVE patch policy has not been initialized")
+    report = {"policy": PolicyConfig.model_validate(policy, from_attributes=True).model_dump(),
+              **_report(db, policy)}
+    return JSONResponse(report, headers={
+        "Content-Disposition": 'attachment; filename="cve-patch-report.json"',
+        "Cache-Control": "no-store",
+    })

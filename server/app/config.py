@@ -126,6 +126,7 @@ class Settings(BaseSettings):
     cve_sync_enabled: bool = True
     cve_sync_initial_delay_seconds: int = 0
     cve_sync_interval_seconds: int = 43200
+    cve_patch_policy_scan_seconds: int = 300
     cve_reporting_enabled: bool = True
     cve_report_recipient: str = ""
 
