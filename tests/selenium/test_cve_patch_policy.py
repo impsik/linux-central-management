@@ -1,4 +1,7 @@
 import json
+import os
+
+import pytest
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as ec
@@ -25,6 +28,7 @@ def test_cve_policy_is_admin_only_and_exports_report(open_role_portal):
         assert page.get("/cve-patch-policy")["status"] == 403
         assert page.get("/cve-patch-policy/report")["status"] == 403
         assert not page.element("cve-policy-card").is_displayed()
+        assert not page.element("cve-cron-preview").is_displayed()
 
 
 def test_cve_policy_host_choices_are_clear_and_exclusive(open_role_portal):
@@ -88,3 +92,40 @@ def test_cve_policy_host_choices_are_clear_and_exclusive(open_role_portal):
         assert excluded_id not in draft["apply_agent_ids"]
         assert other_allow.get_attribute("value") in draft["apply_agent_ids"]
         assert page.get("/cve-patch-policy")["body"]["config"] == config
+
+
+def test_cve_policy_dry_run_previews_real_host(open_role_portal):
+    hostname = os.environ.get("GUARDIAN_UI_CVE_PREVIEW_HOST")
+    if not hostname:
+        pytest.skip("Set GUARDIAN_UI_CVE_PREVIEW_HOST to a test host with known available fixes.")
+
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.visible("cve-cron-preview")
+        baseline = page.get("/cve-patch-policy")["body"]
+        assert baseline["config"]["mode"] == "dry-run"
+        target = next(host for host in baseline["hosts"] if host["hostname"] == hostname)
+        cron_ids = {row["id"] for row in page.get("/cronjobs")["body"]["items"]}
+
+        page.click("cve-policy-scan")
+        page.text("cve-policy-feedback", "Scan report updated.", timeout=40)
+        report = page.get("/cve-patch-policy")["body"]["report"]
+        assert report["mode"] == "dry-run"
+        assert report["generated_at"] != baseline["report"].get("generated_at")
+        plans = [row for row in report["findings"] if row["agent_id"] == target["agent_id"] and row["run_at"]]
+        immediately = next(row for row in plans if row["decision"] == "immediate")
+        nightly = next(row for row in plans if row["decision"] == "scheduled")
+
+        page.enter("cve-cron-preview-search", hostname)
+        page.text("cve-cron-preview-rows", hostname)
+        page.text("cve-cron-preview-summary", baseline["config"]["timezone"])
+        for plan, timing in ((immediately, "Immediately on confirmation"), (nightly, "Scheduled window")):
+            page.enter("cve-cron-preview-search", plan["cve"])
+            cve_literal = json.dumps(plan["cve"])
+            xpath = f'//*[@id="cve-cron-preview-rows"]//tr[td/code[normalize-space()={cve_literal}]]'
+            rows = page.wait(ec.visibility_of_any_elements_located((By.XPATH, xpath)))
+            row = next(item for item in rows if hostname == item.find_elements(By.TAG_NAME, "td")[1].text.splitlines()[0])
+            assert timing in row.text
+            assert row.find_element(By.TAG_NAME, "time").get_dom_attribute("datetime") == plan["run_at"]
+
+        assert {row["id"] for row in page.get("/cronjobs")["body"]["items"]} == cron_ids

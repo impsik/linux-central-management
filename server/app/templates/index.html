@@ -1348,6 +1348,25 @@
                 </tbody>
               </table>
             </div>
+            <section class="cve-cron-preview" id="cve-cron-preview" aria-labelledby="cve-cron-preview-title" hidden>
+              <h3 id="cve-cron-preview-title">CVE patch schedule preview</h3>
+              <p class="status-muted">Dry run shows when fixes would be applied. These plans stay in the preview.</p>
+              <div class="cve-cron-preview-tools">
+                <label for="cve-cron-preview-search">Filter by CVE or host</label>
+                <input class="host-search" id="cve-cron-preview-search" type="search" placeholder="e.g. CVE-2026-1234">
+              </div>
+              <p class="status-muted" id="cve-cron-preview-summary" aria-live="polite"></p>
+              <div style="overflow-x:auto;">
+                <table class="process-table" aria-labelledby="cve-cron-preview-title">
+                  <thead><tr><th scope="col">CVE</th><th scope="col">Host</th><th scope="col">Planned time</th></tr></thead>
+                  <tbody id="cve-cron-preview-rows"></tbody>
+                </table>
+              </div>
+              <div class="cve-cron-preview-tools" id="cve-cron-preview-pages" hidden>
+                <button class="btn" id="cve-cron-preview-prev" type="button">Previous</button>
+                <button class="btn" id="cve-cron-preview-next" type="button">Next</button>
+              </div>
+            </section>
           </div>
         </div>
       </div>

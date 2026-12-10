@@ -45,8 +45,77 @@
     awaiting_inventory: 'Waiting for package inventory',
   };
 
+  function initCveCronPreview(ctx) {
+    const panel = document.getElementById('cve-cron-preview');
+    if (!panel) return () => {};
+    const field = suffix => panel.querySelector('#cve-cron-preview-' + suffix);
+    const search = field('search');
+    const summary = field('summary');
+    const table = field('rows');
+    const previous = field('prev');
+    const next = field('next');
+    const esc = ctx.escapeHtml;
+    const pageSize = 25;
+    let page = 0;
+    let plans = [];
+    let snapshot = {};
+    let timezone;
+
+    function draw() {
+      const term = search.value.trim().toLowerCase();
+      const matches = term ? plans.filter(row =>
+        [row.cve, row.hostname, row.ip_address].some(value => value.toLowerCase().includes(term))
+      ) : plans;
+      const lastPage = Math.max(0, Math.ceil(matches.length / pageSize) - 1);
+      page = Math.max(0, Math.min(page, lastPage));
+      field('pages').hidden = lastPage === 0;
+      previous.disabled = page === 0;
+      next.disabled = page === lastPage;
+
+      if (!matches.length) {
+        const message = !snapshot.generated_at ? 'Waiting for a dry-run scan. Select Scan now to refresh the plan.'
+          : term ? 'No planned patches match the filter.' : 'No confirmed fixes in the latest dry-run scan.';
+        summary.textContent = '';
+        ctx.setTableState(table, 3, 'empty', message);
+        return;
+      }
+
+      const offset = page * pageSize;
+      const batch = matches.slice(offset, offset + pageSize);
+      const total = (snapshot.counts?.immediate || 0) + (snapshot.counts?.scheduled || 0);
+      const limited = total > plans.length ? ` · Preview includes ${plans.length} of ${total} planned patches` : '';
+      summary.textContent = `${offset + 1}–${offset + batch.length} of ${matches.length} · ${timezone}${limited}`;
+      table.innerHTML = batch.map(row => `<tr>
+        <td><code>${esc(row.cve)}</code></td>
+        <td>${esc(row.hostname)}${row.ip_address ? `<div class="status-muted">${esc(row.ip_address)}</div>` : ''}</td>
+        <td><time datetime="${esc(row.run_at)}">${esc(formatInTimezone(row.run_at, timezone))}</time>
+          <div class="status-muted">${row.decision === 'immediate' ? 'Immediately on confirmation' : 'Scheduled window'}</div></td>
+      </tr>`).join('');
+    }
+
+    search.addEventListener('input', () => { page = 0; draw(); });
+    previous.addEventListener('click', () => { page--; draw(); });
+    next.addEventListener('click', () => { page++; draw(); });
+
+    return (report, hosts, config) => {
+      panel.hidden = config.mode !== 'dry-run';
+      if (panel.hidden) return;
+      timezone = config.timezone;
+      snapshot = report.mode === 'dry-run' ? report : {};
+      const inventory = new Map(hosts.map(host => [host.agent_id, host]));
+      plans = (snapshot.findings || []).filter(row =>
+        row.run_at && ['immediate', 'scheduled'].includes(row.decision)
+      ).map(row => {
+        const host = inventory.get(row.agent_id);
+        return { ...row, hostname: host?.hostname || row.agent_id, ip_address: host?.ip_address || '' };
+      }).sort((left, right) => Date.parse(left.run_at) - Date.parse(right.run_at));
+      draw();
+    };
+  }
+
   function initCvePolicy(card, ctx) {
     const byId = id => card.querySelector('#cve-policy-' + id);
+    const renderPreview = initCveCronPreview(ctx);
     const feedback = byId('feedback');
     const mode = byId('mode');
     const help = byId('mode-help');
@@ -174,6 +243,7 @@
       byId('scan').disabled = !scannerEnabled || savedMode === 'disabled';
       if (!scannerEnabled) feedback.textContent = 'Policy scanning is disabled by the server configuration.';
       renderReport(data.report, data.hosts, config.timezone);
+      renderPreview(data.report, data.hosts, config);
     };
     const showError = err => { feedback.textContent = err.message; };
     mode.addEventListener('change', updateHelp);
@@ -241,6 +311,8 @@
       const cveOption = document.getElementById('cron-cve-option');
       if (cveOption) cveOption.disabled = cveOption.hidden = !d?.can_schedule_cve_patch;
       const policyCard = document.getElementById('cve-policy-card');
+      const preview = document.getElementById('cve-cron-preview');
+      if (preview && !d?.can_schedule_cve_patch) preview.hidden = true;
       if (policyCard) {
         policyCard.hidden = !d?.can_schedule_cve_patch;
         if (!policyCard.hidden) {

@@ -797,6 +797,34 @@ body {
   resize: vertical;
 }
 
+.cve-cron-preview {
+  min-width: 0;
+  padding-top: .9rem;
+  border-top: 1px solid var(--border);
+}
+
+.cve-cron-preview h3 {
+  font-size: .95rem;
+  margin: 0;
+}
+
+.cve-cron-preview-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem .7rem;
+  margin-top: .65rem;
+}
+
+.cve-cron-preview-tools[hidden] {
+  display: none;
+}
+
+.cve-cron-preview-tools .host-search {
+  width: min(100%, 22rem);
+  box-sizing: border-box;
+}
+
 .report-history-tabs,
 .report-history-filters,
 .report-history-actions {
