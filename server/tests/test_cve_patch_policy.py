@@ -124,3 +124,53 @@ def test_apply_groups_targets_and_cancels_pending_work_on_policy_change(db, monk
     db.commit()
     assert {run.status for run in db.scalars(queued_runs)} == {"failed"}
     assert dispatch_block_reason(policy, job, now) == "CVE patch policy replaced or disabled"
+
+
+def test_cron_and_host_progress_follow_dispatched_agent_runs(db):
+    from fastapi import HTTPException
+
+    from app.models import AppUser, CronJob, CronJobRun, Host, Job, JobRun
+    from app.routers.cronjobs import list_cronjobs
+    from app.routers.hosts import host_cve_patch_progress
+    from app.services.jobs import CVE_AUTO_PATCH
+
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="policy-admin", role="admin", password_hash="fixture")
+    other = AppUser(username="other", role="operator", password_hash="fixture")
+    db.add_all([admin, other, Host(agent_id="rhel10", hostname="rhel10"), Host(agent_id="ubuntu", hostname="ubuntu")])
+    db.flush()
+    cron = CronJob(name="CVE-2026-22901", action=CVE_AUTO_PATCH, status="done", run_at=now,
+                   user_id=admin.id, payload={"cve": "CVE-2026-22901"}, selector={"agent_ids": ["rhel10", "ubuntu"]})
+    job = Job(job_key="active", job_type=CVE_AUTO_PATCH, payload={"cve": "CVE-2026-22901"}, selector={})
+    old_job = Job(job_key="old", job_type=CVE_AUTO_PATCH, payload={"cve": "CVE-2026-22900"}, selector={})
+    db.add_all([cron, job, old_job])
+    db.flush()
+    rhel_run = JobRun(job_id=job.id, agent_id="rhel10", status="running", started_at=now)
+    db.add_all([
+        CronJobRun(cron_job_id=cron.id, job_key=job.job_key, status="success"),
+        rhel_run,
+        JobRun(job_id=job.id, agent_id="ubuntu", status="queued"),
+        JobRun(job_id=old_job.id, agent_id="rhel10", status="failed", finished_at=now - timedelta(hours=2)),
+    ])
+    db.commit()
+
+    cron_item = list_cronjobs(db, admin)["items"][0]
+    assert cron_item["status"] == "done"
+    assert cron_item["target_status_counts"] == {"queued": 1, "running": 1}
+    assert cron_item["can_cancel"] is True
+    assert list_cronjobs(db, other)["items"] == []
+    with pytest.raises(HTTPException) as denied:
+        host_cve_patch_progress("rhel10", db, other)
+    assert denied.value.status_code == 404
+
+    progress = host_cve_patch_progress("rhel10", db, admin)
+    assert progress["counts"] == {"queued": 0, "running": 1, "success": 0, "failed": 0}
+    assert progress["current"] == {"job_id": "active", "cve": "CVE-2026-22901", "status": "running"}
+    rhel_run.status, rhel_run.finished_at = "success", now
+    db.commit()
+
+    assert list_cronjobs(db, admin)["items"][0]["target_status_counts"] == {"queued": 1, "success": 1}
+    progress = host_cve_patch_progress("rhel10", db, admin)
+    assert progress["counts"] == {"queued": 0, "running": 0, "success": 1, "failed": 0}
+    assert progress["current"] is None
+    assert progress["last_finished"]["job_id"] == "active"

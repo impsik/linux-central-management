@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -59,26 +59,38 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
 
     rows = db.execute(q).all()
 
+    cron_ids = [cron.id for cron, _ in rows]
+    ranked = select(
+        CronJobRun.id,
+        func.row_number().over(
+            partition_by=CronJobRun.cron_job_id,
+            order_by=(CronJobRun.created_at.desc(), CronJobRun.id.desc()),
+        ).label("position"),
+    ).where(CronJobRun.cron_job_id.in_(cron_ids)).subquery()
+    latest = {
+        run.cron_job_id: run for run in db.scalars(
+            select(CronJobRun).join(ranked, ranked.c.id == CronJobRun.id).where(ranked.c.position == 1)
+        )
+    } if cron_ids else {}
+    cve_job_keys = [
+        latest[cron.id].job_key for cron, _ in rows
+        if cron.action == CVE_AUTO_PATCH and cron.id in latest and latest[cron.id].job_key
+    ]
+    target_counts: dict[str, dict[str, int]] = {}
+    if cve_job_keys:
+        for key, status, count in db.execute(
+            select(Job.job_key, JobRun.status, func.count()).join(JobRun, JobRun.job_id == Job.id)
+            .where(Job.job_key.in_(cve_job_keys)).group_by(Job.job_key, JobRun.status)
+        ):
+            target_counts.setdefault(key, {})[status] = count
+
     items = []
     for c, owner_username in rows:
-        # one-shot for now: take most recent run
-        last_run = (
-            db.execute(
-                select(CronJobRun)
-                .where(CronJobRun.cron_job_id == c.id)
-                .order_by(CronJobRun.created_at.desc())
-                .limit(1)
-            )
-            .scalars()
-            .first()
+        last_run = latest.get(c.id)
+        counts = target_counts.get(last_run.job_key, {}) if last_run else {}
+        can_cancel = c.status == "scheduled" or (
+            c.action == CVE_AUTO_PATCH and c.status == "done" and counts.get("queued", 0) > 0
         )
-
-        can_cancel = c.status == "scheduled"
-        if c.action == CVE_AUTO_PATCH and c.status == "done" and last_run and last_run.job_key:
-            can_cancel = bool(db.scalar(
-                select(JobRun.id).join(Job, JobRun.job_id == Job.id)
-                .where(Job.job_key == last_run.job_key, JobRun.status == "queued").limit(1)
-            ))
 
         items.append(
             {
@@ -91,6 +103,7 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
                 "selector": c.selector,
                 "status": c.status,
                 "can_cancel": can_cancel,
+                "target_status_counts": counts,
                 "created_at": c.created_at.isoformat() if c.created_at else None,
                 "schedule": (c.payload or {}).get("schedule") or {"kind": "once", "timezone": "UTC"},
                 "last_error": c.last_error,

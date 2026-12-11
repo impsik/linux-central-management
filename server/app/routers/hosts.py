@@ -21,7 +21,7 @@ from ..services.distro_release import release_key_for_host
 from ..services.cve_reporting import collect_high_severity_findings
 from ..services.package_manager import package_manager_for_os, package_version_is_vulnerable
 from ..services.db_utils import transaction
-from ..services.jobs import build_agent_job_payload, create_job_with_runs, push_job_to_agents
+from ..services.jobs import CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, push_job_to_agents
 from ..services.hosts import is_host_online, join_pending_package_updates, reboot_state, record_package_update_check, seconds_since_seen
 from ..services.job_wait import wait_for_job_run
 from ..services.maintenance import assert_action_allowed_now
@@ -331,6 +331,41 @@ async def reboot_host(
             "action": "inventory-now",
         },
     }
+
+
+@router.get("/{agent_id}/cve-patch-progress")
+def host_cve_patch_progress(
+    agent_id: str,
+    db: Session = Depends(get_db),
+    user=Depends(require_ui_user),
+):
+    host = db.scalar(select(Host).where(Host.agent_id == agent_id))
+    if not host or not is_host_visible_to_user(db, user, host):
+        raise HTTPException(404, "Host not found")
+
+    recent = datetime.now(timezone.utc) - timedelta(hours=1)
+    runs = db.execute(
+        select(JobRun.status, Job.job_key, Job.payload)
+        .join(Job, JobRun.job_id == Job.id)
+        .where(
+            JobRun.agent_id == agent_id, Job.job_type == CVE_AUTO_PATCH,
+            or_(JobRun.status.in_(("queued", "running")), JobRun.finished_at >= recent),
+        )
+        .order_by(JobRun.finished_at.desc().nullslast(), JobRun.started_at.desc().nullslast(), Job.created_at)
+    )
+    counts = {status: 0 for status in ("queued", "running", "success", "failed")}
+    current = last_finished = None
+    for status, job_key, payload in runs:
+        if status not in counts:
+            continue
+        counts[status] += 1
+        item = {"job_id": job_key, "cve": (payload or {}).get("cve"), "status": status}
+        if status == "running" and current is None:
+            current = item
+        if status in ("success", "failed") and last_finished is None:
+            last_finished = item
+
+    return {"counts": counts, "current": current, "last_finished": last_finished}
 
 
 @router.get("/{agent_id}/timeline")

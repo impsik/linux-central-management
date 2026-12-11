@@ -45,14 +45,15 @@ def test_cve_policy_host_choices_are_clear_and_exclusive(open_role_portal):
         # must never change the shared test portal or start a patch.
         page.browser.execute_script("""
             const fetchOriginal = window.fetch;
+            const baseline = arguments[0];
             window.fetch = function(input, options) {
                 if (input === '/cve-patch-policy' && options?.method === 'PUT') {
                     window.cvePolicyTestDraft = JSON.parse(options.body);
-                    return Promise.resolve(Response.json({}));
+                    return Promise.resolve(Response.json(baseline));
                 }
                 return fetchOriginal.call(window, input, options);
             };
-        """)
+        """, page.get("/cve-patch-policy")["body"])
         mode = Select(page.element("cve-policy-mode"))
         mode.select_by_value("apply")
         if config["mode"] == "dry-run":
@@ -129,3 +130,119 @@ def test_cve_policy_dry_run_previews_real_host(open_role_portal):
             assert row.find_element(By.TAG_NAME, "time").get_dom_attribute("datetime") == plan["run_at"]
 
         assert {row["id"] for row in page.get("/cronjobs")["body"]["items"]} == cron_ids
+
+def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
+    from selenium.webdriver.support.ui import Select
+
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        baseline = page.get("/cve-patch-policy")["body"]
+        target = next((host for host in baseline["hosts"] if host["hostname"] == "rhel10"), None)
+        if target is None:
+            pytest.skip("This scenario uses the enrolled rhel10 host.")
+        agent_id = target["agent_id"]
+
+        # Replay asynchronous results for the real host in Brave so the test
+        # can exercise every state without changing the saved fleet policy.
+        page.browser.execute_script("""
+            const [baseline, host] = arguments;
+            const original = window.fetch.bind(window);
+            const cve = 'CVE-2026-99995';
+            const cronId = 'cve-progress-test';
+            const jobKey = 'cve-progress-test-job';
+            const mock = window.cveProgressTest = { phase: 'idle', statuses: { queued: 1 } };
+            const response = body => Promise.resolve(Response.json(body));
+            window.fetch = (input, options) => {
+                if (input === '/cve-patch-policy' && options?.method === 'PUT') {
+                    const draft = JSON.parse(options.body);
+                    mock.config = { ...draft, revision: draft.revision + 1 };
+                    mock.phase = 'waiting';
+                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report: {} });
+                }
+                if (input === '/cve-patch-policy' && mock.config) {
+                    const report = { mode: 'apply' };
+                    if (mock.phase !== 'waiting') {
+                        report.generated_at = '2026-12-11T19:00:00Z';
+                        report.hosts = [{ ...host, state: mock.phase === 'discovery' ? 'awaiting_repository_scan' : 'ready' }];
+                        report.counts = mock.phase === 'discovery' ? {} : { immediate: 1 };
+                    }
+                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report });
+                }
+                if (input === '/cronjobs' && mock.config) {
+                    const item = {
+                        id: cronId, name: cve, action: 'cve-auto-patch', cve, status: 'done',
+                        selector: { agent_ids: [host.agent_id] }, target_status_counts: mock.statuses,
+                        latest_run: { job_key: jobKey },
+                    };
+                    return response({ can_schedule_cve_patch: true, items: mock.phase === 'planned' ? [item] : [] });
+                }
+                if (input === '/hosts/' + encodeURIComponent(host.agent_id) + '/cve-patch-progress' && mock.config) {
+                    const counts = { queued: 0, running: 0, success: 0, failed: 0, ...mock.statuses };
+                    return response({
+                        counts,
+                        current: counts.running ? { cve, job_id: jobKey, status: 'running' } : null,
+                        last_finished: counts.success ? { cve, job_id: jobKey, status: 'success' } : null,
+                    });
+                }
+                return original(input, options);
+            };
+        """, baseline, target)
+
+        Select(page.element("cve-policy-mode")).select_by_value("apply")
+        checkbox = page.browser.find_element(By.CSS_SELECTOR, f'#cve-policy-hosts [name="apply_agent_ids"][value="{agent_id}"]')
+        if not checkbox.is_selected():
+            checkbox.click()
+        page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-form button[type=submit]").click()
+        page.text("cve-policy-report", "Waiting for the first policy scan")
+        page.browser.execute_script("window.cveProgressTest.phase = 'discovery'")
+        page.text("cve-policy-report", "Waiting for host scan results")
+        page.browser.execute_script("window.cveProgressTest.phase = 'planned'")
+        page.text("cve-policy-report", "1 immediate")
+        page.text("cronjobs-table", "CVE-2026-99995")
+        page.text("cronjobs-table", "Queued · 0/1 hosts finished")
+
+        page.browser.execute_script("window.cveProgressTest.statuses = { running: 1 }")
+        page.text("cronjobs-table", "Running · 0/1 hosts finished")
+        cron_bar = page.browser.find_element(By.CSS_SELECTOR, '#cronjobs-table tr[data-cron-id="cve-progress-test"] progress')
+        assert cron_bar.is_displayed()
+        assert cron_bar.get_property("value") == 0
+
+        page.host_ip = target["ip_address"]
+        page.host()
+        panel = page.visible("host-cve-patch-progress")
+        page.text("host-cve-patch-progress", "CVE-2026-99995")
+        page.text("host-cve-patch-progress", "1 running")
+        assert panel.get_dom_attribute("data-outcome") == "active"
+        assert panel.find_element(By.CSS_SELECTOR, ".job-progress-logs").get_dom_attribute("href") == "/jobs/cve-progress-test-job/logs.zip"
+        page.browser.execute_script("window.cveProgressTest.statuses = { success: 1 }")
+        page.text("host-cve-patch-progress", "1/1 jobs finished")
+        assert panel.get_dom_attribute("data-outcome") == "success"
+        assert panel.find_element(By.TAG_NAME, "progress").get_property("value") == 1
+
+
+def test_cve_progress_shows_real_rhel_host_jobs(open_role_portal):
+    hostname = os.environ.get("GUARDIAN_UI_CVE_PROGRESS_HOST")
+    if not hostname:
+        pytest.skip("Set GUARDIAN_UI_CVE_PROGRESS_HOST to a test host with active or recent CVE patch jobs.")
+
+    with open_role_portal("admin") as page:
+        config = page.get("/cve-patch-policy")["body"]
+        target = next(host for host in config["hosts"] if host["hostname"] == hostname)
+        page.host_ip = target["ip_address"]
+        page.host()
+        agent_id = target["agent_id"]
+        response = page.get(f"/hosts/{agent_id}/cve-patch-progress")
+        assert response["status"] == 200
+        assert sum(response["body"]["counts"].values()) > 0
+        panel = page.visible("host-cve-patch-progress")
+        assert panel.find_element(By.TAG_NAME, "progress").is_displayed()
+        assert panel.find_element(By.CSS_SELECTOR, ".job-progress-title").text.startswith("CVE patching")
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        crons = [
+            item for item in page.get("/cronjobs")["body"]["items"]
+            if agent_id in item["selector"]["agent_ids"] and item["target_status_counts"]
+        ]
+        assert crons
+        locator = (By.CSS_SELECTOR, f'#cronjobs-table tr[data-cron-id="{crons[0]["id"]}"] progress')
+        page.wait(ec.visibility_of_element_located(locator))

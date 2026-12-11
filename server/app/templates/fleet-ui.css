@@ -38,6 +38,12 @@ body {
 }
 
 .job-progress-title { color: var(--text); }
+.cron-target-progress {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 10rem;
+}
+
 .job-progress-status, .job-progress-details { color: var(--muted-2); }
 .job-progress-details:empty { display: none; }
 
@@ -49,17 +55,17 @@ body {
   background: var(--border);
 }
 
-.job-progress[data-outcome="active"] .job-progress-track {
+:is(.job-progress, .cron-target-progress)[data-outcome="active"] .job-progress-track {
   background-image: repeating-linear-gradient(120deg, transparent 0 7px,
     color-mix(in srgb, var(--primary) 36%, transparent) 7px 12px);
   background-size: 28px 100%;
   animation: job-progress-activity 1.2s linear infinite;
 }
 
-.job-progress[data-outcome="success"] .job-progress-track { --progress-fill: var(--success); }
-.job-progress[data-outcome="failed"] .job-progress-track { --progress-fill: var(--danger); }
+:is(.job-progress, .cron-target-progress)[data-outcome="success"] .job-progress-track { --progress-fill: var(--success); }
+:is(.job-progress, .cron-target-progress)[data-outcome="failed"] .job-progress-track { --progress-fill: var(--danger); }
 
-.job-progress progress {
+:is(.job-progress, .cron-target-progress) progress {
   appearance: none;
   display: block;
   width: 100%;
@@ -68,17 +74,17 @@ body {
   background: transparent;
 }
 
-.job-progress progress:indeterminate { opacity: 0; }
-.job-progress progress::-webkit-progress-bar { background: transparent; }
-.job-progress progress::-webkit-progress-value { background: var(--progress-fill); }
-.job-progress progress::-moz-progress-bar { background: var(--progress-fill); }
+:is(.job-progress, .cron-target-progress) progress:indeterminate { opacity: 0; }
+:is(.job-progress, .cron-target-progress) progress::-webkit-progress-bar { background: transparent; }
+:is(.job-progress, .cron-target-progress) progress::-webkit-progress-value { background: var(--progress-fill); }
+:is(.job-progress, .cron-target-progress) progress::-moz-progress-bar { background: var(--progress-fill); }
 
 @keyframes job-progress-activity {
   to { background-position: 28px 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .job-progress[data-outcome="active"] .job-progress-track { animation: none; }
+  :is(.job-progress, .cron-target-progress)[data-outcome="active"] .job-progress-track { animation: none; }
 }
 
 .header {
