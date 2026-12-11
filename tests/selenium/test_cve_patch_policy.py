@@ -131,6 +131,15 @@ def test_cve_policy_dry_run_previews_real_host(open_role_portal):
 
         assert {row["id"] for row in page.get("/cronjobs")["body"]["items"]} == cron_ids
 
+def open_target_host(page, target):
+    page.nav("nav-hosts", "hosts-table-tab")
+    agent_id = target["agent_id"]
+    page.enter("host-search", agent_id)
+    row = (By.XPATH, f'//tbody[@id="hosts-table-body"]//td[contains(@class,"host-col-name")][.//*[normalize-space()={json.dumps(agent_id)}]]')
+    page.wait(ec.element_to_be_clickable(row)).click()
+    page.text("host-overview-ip", target["ip_address"])
+
+
 def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
     from selenium.webdriver.support.ui import Select
 
@@ -208,8 +217,7 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
         assert cron_bar.is_displayed()
         assert cron_bar.get_property("value") == 0
 
-        page.host_ip = target["ip_address"]
-        page.host()
+        open_target_host(page, target)
         panel = page.visible("host-cve-patch-progress")
         page.text("host-cve-patch-progress", "CVE-2026-99995")
         page.text("host-cve-patch-progress", "1 running")
@@ -229,8 +237,7 @@ def test_cve_progress_shows_real_rhel_host_jobs(open_role_portal):
     with open_role_portal("admin") as page:
         config = page.get("/cve-patch-policy")["body"]
         target = next(host for host in config["hosts"] if host["hostname"] == hostname)
-        page.host_ip = target["ip_address"]
-        page.host()
+        open_target_host(page, target)
         agent_id = target["agent_id"]
         response = page.get(f"/hosts/{agent_id}/cve-patch-progress")
         assert response["status"] == 200
