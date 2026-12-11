@@ -2442,3 +2442,42 @@ html:has(#hosts-table-tab.active) {
   color: var(--muted-2);
   font-size: .8rem;
 }
+
+.automation-list-controls,
+.automation-list-footer,
+.automation-page-buttons:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem 1rem;
+}
+
+.automation-list-controls {
+  margin-block: 0.65rem;
+}
+
+.automation-list-controls label {
+  display: grid;
+  min-width: 0;
+  gap: 0.3rem;
+}
+
+.automation-list-controls label:has(input) {
+  flex: 1 1 16rem;
+  max-width: 28rem;
+}
+
+.automation-list-controls .host-search { width: 100%; }
+
+.automation-table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.automation-table-scroll .process-table { min-width: 38rem; }
+
+.automation-list-footer {
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 0.6rem;
+}

@@ -110,7 +110,7 @@ def test_apply_groups_targets_and_cancels_pending_work_on_policy_change(db, monk
     assert job.selector == {"agent_ids": ["a", "b"]}
     assert {row["decision"] for row in outcomes} == {"immediate", "outside_apply_scope", "excluded"}
     assert dispatch_block_reason(policy, job, now + timedelta(hours=2)) == "CVE patch window expired"
-    assert [row["decision"] for row in _plan(db, policy, candidates[:2], {"a", "b"}, now)] == ["previously_planned"] * 2
+    assert [row["decision"] for row in _plan(db, policy, candidates[:2], {"a", "b"}, now)] == ["dispatch_pending"] * 2
 
     asyncio.run(_dispatch_one(db, job))
     queued = db.scalars(select(Job).where(Job.job_type == CVE_AUTO_PATCH)).one()
@@ -193,3 +193,48 @@ def test_cron_and_host_progress_follow_dispatched_agent_runs(db):
 
     assert list_cronjobs(db, admin)["items"][0]["target_status_counts"] == {"queued": 1, "failed": 1}
     assert host_cve_patch_progress("rhel10", db, admin)["counts"]["failed"] == 1
+
+def test_live_report_only_shows_future_times_for_active_cve_plans(db):
+    from app.models import AppUser, CronJob, CVEPatchPolicy, Host
+    from app.routers.cve_patch_policy import _report
+    from app.services.cve_patch_policy import Candidate, _plan
+    from app.services.jobs import CVE_AUTO_PATCH
+
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="policy-reader", role="admin", password_hash="fixture")
+    db.add_all([admin, Host(agent_id="rhel10", hostname="rhel10")])
+    db.flush()
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id, policy.apply_agent_ids = "apply", admin.id, ["rhel10"]
+    states = {
+        "CVE-2026-22900": ("scheduled", now + timedelta(hours=4), "scheduled"),
+        "CVE-2026-22901": ("scheduled", now - timedelta(minutes=5), "dispatch_pending"),
+        "CVE-2026-22902": ("scheduled", now - timedelta(hours=3), "missed_window"),
+        "CVE-2026-22903": ("done", now - timedelta(minutes=10), "dispatched"),
+        "CVE-2026-22904": ("canceled", now - timedelta(minutes=10), "retry_held"),
+    }
+    snapshot = []
+    for cve, (status, time, _) in states.items():
+        cron = CronJob(name=cve, user_id=admin.id, status=status, action=CVE_AUTO_PATCH, run_at=time,
+                       payload={"cve": cve, "policy_revision": policy.revision}, selector={"agent_ids": ["rhel10"]})
+        db.add(cron)
+        db.flush()
+        snapshot.append({"cve": cve, "agent_id": "rhel10", "decision": "previously_planned",
+                         "run_at": time.isoformat(), "cron_id": str(cron.id)})
+    policy.report = {"mode": "apply", "findings": snapshot, "counts": {"previously_planned": len(snapshot)}}
+    db.commit()
+
+    report = _report(db, policy)
+    assert report["counts"] == {value[2]: 1 for value in states.values()}
+    assert policy.report["counts"] == {"previously_planned": len(snapshot)}
+    for finding in report["findings"]:
+        _, due, decision = states[finding["cve"]]
+        assert finding["decision"] == decision
+        assert finding["run_at"] == (due.isoformat() if decision == "scheduled" else None)
+
+    missed = "CVE-2026-22902"
+    candidate = Candidate("rhel10", missed, "repository", 8.0, packages={"expat"}, has_fix=True)
+    [replanned] = _plan(db, policy, [candidate], {"rhel10"}, now)
+    assert replanned["decision"] == "scheduled"
+    assert datetime.fromisoformat(replanned["run_at"]) > now
+    assert replanned["cron_id"] != snapshot[2]["cron_id"]

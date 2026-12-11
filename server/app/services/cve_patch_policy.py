@@ -240,6 +240,18 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
     return _find_apt_candidates(db, apt_hosts) + rpm_candidates, eligible, states, pending or any(queue.values())
 
 
+def cron_plan_state(cron: CronJob, now: datetime) -> dict:
+    run_at = utc(cron.run_at)
+    state = {"cron_status": cron.status, "run_at": None}
+    if cron.status == "scheduled":
+        if run_at > now:
+            return {**state, "decision": "scheduled", "run_at": run_at.isoformat()}
+        decision = "dispatch_pending" if now < run_at + PICKUP_WINDOW else "missed_window"
+    else:
+        decision = "dispatched" if cron.status == "done" else "retry_held"
+    return {**state, "decision": decision}
+
+
 def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime):
     by_pair = {}
     mergeable = {}
@@ -250,10 +262,16 @@ def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime)
     ).order_by(CronJob.created_at.desc(), CronJob.id))
     for cron in rows:
         cve = (cron.payload or {}).get("cve")
-        if cron.status == "scheduled":
+        state = cron_plan_state(cron, now)
+        if state["decision"] == "missed_window":
+            continue
+        if state["decision"] == "scheduled":
             mergeable.setdefault((cve, utc(cron.run_at)), cron)
         for aid in (cron.selector or {}).get("agent_ids", []):
-            by_pair.setdefault((cve, aid), cron)
+            key = (cve, aid)
+            previous = by_pair.get(key)
+            if previous is None or (cron.status == "scheduled" and previous.status != "scheduled"):
+                by_pair[key] = cron
     return by_pair, mergeable
 
 
@@ -291,10 +309,9 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
         elif policy.mode == "apply" and entry.agent_id not in allow:
             decision = "outside_apply_scope"
         elif (previous := history.get((entry.cve, entry.agent_id))) is not None:
-            decision = "previously_planned"
-            row["cron_id"] = str(previous.id)
-            row["cron_status"] = previous.status
-            row["run_at"] = utc(previous.run_at).isoformat()
+            state = cron_plan_state(previous, now)
+            decision = state["decision"]
+            row.update(state, cron_id=str(previous.id))
         else:
             row["run_at"] = due.isoformat()
             if can_schedule:
@@ -309,6 +326,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             if created >= MAX_NEW_SCHEDULES:
                 for row in planned:
                     row["decision"] = "deferred"
+                    row["run_at"] = None
                 continue
             lane = "immediate" if due <= now else "scheduled"
             cron = CronJob(

@@ -14,7 +14,7 @@
     if (!value) return '–';
     try {
       return new Intl.DateTimeFormat(undefined, {
-        dateStyle: 'short', timeStyle: 'medium', timeZone: timezone,
+        dateStyle: 'medium', timeStyle: 'medium', timeZone: timezone,
       }).format(new Date(value));
     } catch (_) {
       return new Date(value).toLocaleString();
@@ -35,10 +35,12 @@
   }
 
   const cvePolicyLabels = {
-    immediate: 'Immediate', scheduled: 'Nightly or maintenance window', excluded: 'Excluded',
+    immediate: 'Immediate', scheduled: 'Scheduled', excluded: 'Excluded',
+    dispatch_pending: 'Awaiting dispatch', missed_window: 'Dispatch window missed',
+    dispatched: 'Dispatched', retry_held: 'Retry deferred',
     awaiting_fix: 'Waiting for an available fix', review: 'Risk rating needs review',
     awaiting_fresh_metadata: 'Waiting for current package metadata', owner_unavailable: 'Policy owner unavailable',
-    outside_apply_scope: 'Host outside apply scope', previously_planned: 'Already planned',
+    outside_apply_scope: 'Host outside apply scope',
     deferred: 'Waiting for next planning pass', ready: 'Ready', offline: 'Offline', unsupported: 'Unsupported OS',
     discovery_failed: 'Repository check failed', awaiting_repository_scan: 'Waiting for repository scan',
     awaiting_package_metadata: 'Waiting for package metadata', awaiting_advisory_feed: 'Waiting for advisory data',
@@ -113,9 +115,118 @@
     };
   }
 
+  function initCveDecisions(ctx) {
+    const root = document.getElementById('cve-policy-report');
+    if (!root) return () => {};
+    root.insertAdjacentHTML('afterend', `<section class="cve-cron-preview" id="cve-policy-decisions" aria-labelledby="cve-policy-decisions-title" hidden>
+        <h3 id="cve-policy-decisions-title">Scan findings</h3>
+        <div class="automation-list-controls">
+          <label>Show
+            <select class="host-search" id="cve-policy-decision-filter">
+              <option value="upcoming">Upcoming and due</option>
+              <option value="attention">Needs attention</option>
+              <option value="history">Recently processed</option>
+              <option value="all">All findings</option>
+            </select>
+          </label>
+          <label>Find CVE or host
+            <input class="host-search" id="cve-policy-decision-search" type="search" placeholder="CVE ID, host or IP address">
+          </label>
+        </div>
+        <div class="automation-table-scroll">
+          <table class="process-table" aria-labelledby="cve-policy-decisions-title">
+            <thead><tr><th scope="col">CVE</th><th scope="col">Host</th><th scope="col">Risk</th><th scope="col">Packages</th><th scope="col">Decision</th><th scope="col">Planned time</th></tr></thead>
+            <tbody id="cve-policy-decision-rows"></tbody>
+          </table>
+        </div>
+        <div class="automation-list-footer">
+          <span class="status-muted" id="cve-policy-decision-summary" role="status"></span>
+          <div class="automation-page-buttons" id="cve-policy-decision-pages" hidden>
+            <button class="btn" id="cve-policy-decision-prev" type="button">Previous</button>
+            <button class="btn" id="cve-policy-decision-next" type="button">Next</button>
+          </div>
+        </div>
+      </section>`);
+    const panel = document.getElementById('cve-policy-decisions');
+    const field = suffix => panel.querySelector('#cve-policy-decision-' + suffix);
+    const filter = field('filter');
+    const search = field('search');
+    const previous = field('prev');
+    const next = field('next');
+    const upcoming = new Set(['scheduled', 'immediate', 'dispatch_pending']);
+    const history = new Set(['dispatched', 'retry_held']);
+    const attention = new Set(['review', 'awaiting_fix', 'awaiting_fresh_metadata', 'owner_unavailable', 'missed_window', 'deferred']);
+    const groups = { upcoming, history, attention };
+    const esc = ctx.escapeHtml;
+    const pageSize = 10;
+    let page = 0;
+    let report = {};
+    let hosts = new Map();
+    let timezone;
+    let signature;
+
+    function draw() {
+      const term = search.value.trim().toLowerCase();
+      const group = groups[filter.value];
+      const rows = (report.findings || []).filter(row => {
+        if (group && !group.has(row.decision)) return false;
+        const host = hosts.get(row.agent_id);
+        return !term || [row.cve, host?.hostname, host?.ip_address, row.agent_id]
+          .some(value => String(value || '').toLowerCase().includes(term));
+      });
+      if (filter.value === 'upcoming') {
+        rows.sort((a, b) => (Date.parse(a.run_at) || 0) - (Date.parse(b.run_at) || 0));
+      }
+      const lastPage = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
+      page = Math.min(page, lastPage);
+      const offset = page * pageSize;
+      const batch = rows.slice(offset, offset + pageSize);
+      field('pages').hidden = lastPage === 0;
+      previous.disabled = page === 0;
+      next.disabled = page === lastPage;
+      const loaded = (report.findings || []).length;
+      const truncated = report.total > loaded ? ` · ${loaded} of ${report.total} findings loaded` : '';
+      field('summary').textContent = rows.length ? `${offset + 1}–${offset + batch.length} of ${rows.length} · ${timezone}${truncated}`
+        : `0 matching findings${truncated}`;
+      if (!batch.length) {
+        ctx.setTableState(field('rows'), 6, 'empty', 'No findings match these filters.');
+        return;
+      }
+      field('rows').innerHTML = batch.map(row => {
+        const host = hosts.get(row.agent_id);
+        const decision = cvePolicyLabels[row.decision] || row.decision;
+        const time = upcoming.has(row.decision) && row.run_at
+          ? `<time datetime="${esc(row.run_at)}">${esc(formatInTimezone(row.run_at, timezone))}</time>` : '—';
+        return `<tr data-decision="${esc(row.decision)}">
+          <td><code>${esc(row.cve)}</code></td><td>${esc(host?.hostname || row.agent_id)}</td>
+          <td>${esc(String(row.vendor_severity || (row.severity ?? 'Unrated')))}</td>
+          <td>${esc((row.packages || []).join(', '))}</td><td>${esc(decision)}</td><td>${time}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    filter.addEventListener('change', () => { page = 0; draw(); });
+    search.addEventListener('input', () => { page = 0; draw(); });
+    previous.addEventListener('click', () => { if (page > 0) page--; draw(); });
+    next.addEventListener('click', () => { page++; draw(); });
+
+    return (nextReport, nextHosts, nextTimezone) => {
+      panel.hidden = !nextReport.generated_at || !nextReport.findings?.length;
+      if (panel.hidden) return;
+      const nextSignature = JSON.stringify([nextReport.findings, nextReport.total, nextHosts, nextTimezone]);
+      if (nextSignature === signature) return;
+      signature = nextSignature;
+      report = nextReport;
+      hosts = new Map(nextHosts.map(host => [host.agent_id, host]));
+      timezone = nextTimezone;
+      draw();
+    };
+  }
+
   function initCvePolicy(card, ctx) {
     const byId = id => card.querySelector('#cve-policy-' + id);
     const renderPreview = initCveCronPreview(ctx);
+    const renderDecisions = initCveDecisions(ctx);
     const feedback = byId('feedback');
     const mode = byId('mode');
     const help = byId('mode-help');
@@ -201,7 +312,6 @@
       const esc = ctx.escapeHtml;
       const label = value => cvePolicyLabels[value] || value;
       const counts = Object.entries(report.counts || {}).map(([key, count]) => `${count} ${label(key).toLowerCase()}`);
-      const rows = (report.findings || []).slice(0, 25);
       const issues = (report.hosts || []).filter(host => host.state !== 'ready');
       const waiting = issues.some(host => host.state.startsWith('awaiting_'));
       const reboots = report.reboot_required || [];
@@ -213,19 +323,7 @@
         ${reboots.length ? `<p><b>${reboots.length} hosts need a manual reboot</b> · ${esc(reboots.map(host => host.hostname).join(', '))}</p>` : ''}
         ${issues.length ? `<details id="cve-policy-coverage"><summary>Host coverage (${issues.length} need attention)</summary><ul>${issues.map(host =>
           `<li>${esc(host.hostname)} · ${esc(label(host.state))}${host.detail ? ` · ${esc(host.detail)}` : ''}</li>`).join('')}</ul></details>` : ''}
-        ${rows.length ? `<div style="overflow:auto;margin-top:0.75rem;">
-          <table class="process-table">
-            <caption>Latest decisions · showing ${rows.length} of ${esc(String(report.total))}</caption>
-            <thead><tr><th>CVE</th><th>Host</th><th>Risk</th><th>Packages</th><th>Decision</th><th>Planned time</th></tr></thead>
-            <tbody>${rows.map(row => `<tr>
-              <td><code>${esc(row.cve)}</code></td><td>${esc(hostnames.get(row.agent_id) || row.agent_id)}</td>
-              <td>${esc(String(row.vendor_severity || (row.severity ?? 'Unrated')))}</td>
-              <td>${esc((row.packages || []).join(', '))}</td><td>${esc(label(row.decision))}</td>
-              <td>${esc(formatInTimezone(row.run_at, timezone))}</td>
-            </tr>`).join('')}</tbody>
-          </table>
-        </div>` : ''}
-        ${recent.length ? `<details id="cve-policy-recent" style="margin-top:0.75rem;"><summary>Recent patch results (${recent.length})</summary><ul>${recent.map(run =>
+        ${recent.length ? `<details id="cve-policy-recent" style="margin-top:0.75rem;"><summary>Recent patch results</summary><ul>${recent.slice(0, 5).map(run =>
           `<li>${esc(run.cve)} · ${esc(hostnames.get(run.agent_id) || run.agent_id)} · ${esc(run.result?.outcome || run.status)}
             · <a href="/jobs/${encodeURIComponent(run.job_id)}/logs.zip">Logs</a>
             ${run.result?.reboot_check?.reboot_required ? ' · manual reboot required' : ''}
@@ -257,6 +355,7 @@
       byId('scan').disabled = !scannerEnabled || savedMode === 'disabled';
       if (!scannerEnabled) feedback.textContent = 'Policy scanning is disabled by the server configuration.';
       renderReport(data.report, data.hosts, config.timezone);
+      renderDecisions(data.report, data.hosts, config.timezone);
       renderPreview(data.report, data.hosts, config);
       if (pendingScan && generatedAt && generatedAt !== pendingScan.previous) {
         feedback.textContent = 'Scan report updated.';
@@ -353,6 +452,174 @@
     </div>`;
   }
 
+  const cronListPageSize = 15;
+  let cronItems = [];
+  let cronPage = 0;
+
+  function cronListGroup(item) {
+    const counts = item.target_status_counts || {};
+    if (item.status === 'running' || counts.queued || counts.running) return 'active';
+    return item.status === 'scheduled' ? 'scheduled' : 'history';
+  }
+
+  function initCronList(ctx, tbody) {
+    if (document.getElementById('cron-filter-status')) return;
+    const table = tbody.closest('.automation-table-scroll');
+    table.insertAdjacentHTML('beforebegin', `<div class="automation-list-controls">
+        <label>Show
+          <select class="host-search" id="cron-filter-status">
+            <option value="all">All cronjobs</option>
+            <option value="scheduled">Upcoming and due</option>
+            <option value="active">In progress</option>
+            <option value="history">Completed</option>
+          </select>
+        </label>
+        <label>Find cronjob
+          <input class="host-search" id="cron-filter-search" type="search" placeholder="Name, CVE ID, owner or host">
+        </label>
+      </div>`);
+    table.insertAdjacentHTML('afterend', `<div class="automation-list-footer">
+        <span class="status-muted" id="cron-list-summary" role="status"></span>
+        <div class="automation-page-buttons" id="cron-list-pages" hidden>
+          <button class="btn" id="cron-list-prev" type="button">Previous</button>
+          <button class="btn" id="cron-list-next" type="button">Next</button>
+        </div>
+      </div>`);
+    const resetCronPage = () => { cronPage = 0; drawCronjobs(ctx); };
+    document.getElementById('cron-filter-status').addEventListener('change', resetCronPage);
+    document.getElementById('cron-filter-search').addEventListener('input', resetCronPage);
+    document.getElementById('cron-list-prev').addEventListener('click', () => {
+      if (cronPage > 0) cronPage--;
+      drawCronjobs(ctx);
+    });
+    document.getElementById('cron-list-next').addEventListener('click', () => {
+      cronPage++;
+      drawCronjobs(ctx);
+    });
+  }
+
+  function drawCronjobs(ctx) {
+    const tbody = document.getElementById('cronjobs-table');
+    initCronList(ctx, tbody);
+    const status = document.getElementById('cron-filter-status').value;
+    const term = document.getElementById('cron-filter-search').value.trim().toLowerCase();
+    const hosts = new Map((ctx.getAllHosts() || []).map(host => [host.agent_id, host]));
+    const matching = cronItems.filter(item => {
+      if (status !== 'all' && status !== cronListGroup(item)) return false;
+      const targets = (item.selector?.agent_ids || []).flatMap(id => [id, hosts.get(id)?.hostname, hosts.get(id)?.ip_address]);
+      return !term || [item.name, item.cve, item.owner_username, ...targets]
+        .some(value => String(value || '').toLowerCase().includes(term));
+    });
+    if (status === 'scheduled') matching.sort((a, b) => Date.parse(a.run_at) - Date.parse(b.run_at));
+    const lastPage = Math.max(0, Math.ceil(matching.length / cronListPageSize) - 1);
+    cronPage = Math.min(cronPage, lastPage);
+    const offset = cronPage * cronListPageSize;
+    const items = matching.slice(offset, offset + cronListPageSize);
+    const summary = document.getElementById('cron-list-summary');
+    const cap = cronItems.length === 200 ? ' · Last 200 scheduled records loaded' : '';
+    summary.textContent = items.length ? `${offset + 1}–${offset + items.length} of ${matching.length}${cap}`
+      : `0 matching cronjobs${cap}`;
+    document.getElementById('cron-list-pages').hidden = lastPage === 0;
+    document.getElementById('cron-list-prev').disabled = cronPage === 0;
+    document.getElementById('cron-list-next').disabled = cronPage === lastPage;
+    const signature = JSON.stringify({ items, length: cronItems.length });
+    if (signature === tbody.dataset.cronSignature) return;
+    tbody.dataset.cronSignature = signature;
+    if (!items.length) {
+      ctx.setTableState(tbody, 8, 'empty', cronItems.length ? 'No cronjobs match these filters.' : 'No cronjobs yet');
+      return;
+    }
+    const historyRows = new Map(Array.from(tbody.querySelectorAll('[data-cron-history-for]'),
+      row => [row.dataset.cronHistoryFor, row]));
+    tbody.replaceChildren();
+    for (const it of items) {
+      const tr = document.createElement('tr');
+      tr.dataset.cronId = it.id;
+      const when = scheduleLabel(it);
+      const owner = String(it.owner_username || '').trim();
+      const targets = Array.isArray(it.selector?.agent_ids) ? it.selector.agent_ids.length : '–';
+      const status = it.status || '–';
+      tr.innerHTML = `
+        <td class="status-muted" title="${ctx.escapeHtml(when.utc)}">${ctx.escapeHtml(when.primary)}${when.secondary ? `<div style="font-size:0.78rem;">Local: ${ctx.escapeHtml(when.secondary)}</div>` : ''}</td>
+        <td>${ctx.escapeHtml(it.name || '')}</td>
+        <td>${owner ? `<code>${ctx.escapeHtml(owner)}</code>` : '<span class="status-muted">—</span>'}</td>
+        <td class="status-muted">${ctx.escapeHtml(ctx.formatShortTime(it.created_at))}</td>
+        <td>${it.cve ? `Patch <code>${ctx.escapeHtml(it.cve)}</code>` : `<code>${ctx.escapeHtml(it.action || '')}</code>`}</td>
+        <td>${ctx.escapeHtml(String(targets))}</td>
+        <td>${cronTargetProgress(it) || ctx.escapeHtml(status)}</td>
+        <td style="text-align:right;">
+          ${(() => {
+            const jk = it.latest_run?.job_key || '';
+            if (jk && !jk.startsWith('patch-campaign:')) {
+              return `<a class="btn" href="/jobs/${encodeURIComponent(jk)}/logs.zip" target="_blank" rel="noopener">Download logs</a>`;
+            }
+            return '';
+          })()}
+          ${(it.can_cancel ?? status === 'scheduled') ? ` <button class="btn" data-cancel-id="${ctx.escapeHtml(it.id)}">Cancel</button>` : ''}
+          <button class="btn" data-history-id="${ctx.escapeHtml(it.id)}">History</button>
+        </td>
+      `;
+      tbody.appendChild(tr);
+      if (historyRows.has(it.id)) tbody.appendChild(historyRows.get(it.id));
+    }
+    tbody.querySelectorAll('button[data-cancel-id]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        const id = btn.getAttribute('data-cancel-id');
+        if (!id) return;
+        const r2 = await fetch(`/cronjobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', credentials: 'include' });
+        if (!r2.ok) return ctx.showToast('Cancel failed', 'error');
+        ctx.showToast('Cronjob canceled', 'success');
+        loadCronjobs(ctx);
+      });
+    });
+    tbody.querySelectorAll('button[data-history-id]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        const id = btn.getAttribute('data-history-id');
+        const parent = btn.closest('tr');
+        if (!id || !parent) return;
+        const existing = parent.nextElementSibling;
+        if (existing?.dataset?.cronHistoryFor === id) {
+          existing.remove();
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const [runsResponse, auditResponse] = await Promise.all([
+            fetch(`/cronjobs/${encodeURIComponent(id)}/runs`, { credentials: 'include' }),
+            fetch(`/cronjobs/${encodeURIComponent(id)}/audit`, { credentials: 'include' }),
+          ]);
+          if (!runsResponse.ok || !auditResponse.ok) throw new Error('Cronjob history failed to load');
+          const runs = (await runsResponse.json())?.items || [];
+          const audit = (await auditResponse.json())?.items || [];
+          const detail = document.createElement('tr');
+          detail.dataset.cronHistoryFor = id;
+          const resultLabels = {
+            applied: 'patched', applied_with_warnings: 'patched with warnings', awaiting_fix: 'waiting for fix',
+            no_change: 'no applicable upgrade', queued: 'queued', running: 'running',
+            failed: 'failed', reboot_required: 'manual reboot required',
+          };
+          const runLines = runs.length ? runs.map(run => {
+            const summary = Object.entries(resultLabels).filter(([key]) => run.targets?.[key])
+              .map(([key, label]) => `${run.targets[key]} ${label}`).join(' · ');
+            const status = summary || run.status || '–';
+            return `<div><b>${ctx.escapeHtml(status)}</b> · ${ctx.escapeHtml(ctx.formatShortTime(run.started_at || run.finished_at))}${run.error ? ` · ${ctx.escapeHtml(run.error)}` : ''}</div>`;
+          }).join('') : '<div class="status-muted">No runs yet</div>';
+          const auditLines = audit.length ? audit.map(event => `<div><b>${ctx.escapeHtml(event.action || '–')}</b> · ${ctx.escapeHtml(event.actor_username || 'system')} · ${ctx.escapeHtml(ctx.formatShortTime(event.created_at))}${event.ip_address ? ` · ${ctx.escapeHtml(event.ip_address)}` : ''}</div>`).join('') : '<div class="status-muted">No lifecycle audit events (older cronjob)</div>';
+          detail.innerHTML = `<td colspan="8"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem;padding:0.5rem;"><div><b>Runs</b>${runLines}</div><div><b>Audit</b>${auditLines}</div></div></td>`;
+          const currentRow = Array.from(tbody.querySelectorAll('[data-cron-id]'))
+            .find(row => row.dataset.cronId === id);
+          if (currentRow && currentRow.nextElementSibling?.dataset.cronHistoryFor !== id) currentRow.after(detail);
+        } catch (err) {
+          ctx.showToast(err.message || String(err), 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
   async function refreshCronjobs(ctx, showToastOnManual, background) {
     const tbody = document.getElementById('cronjobs-table');
     if (!tbody) return;
@@ -372,106 +639,8 @@
           else policyCard.reloadPolicy = initCvePolicy(policyCard, ctx);
         }
       }
-      const items = d?.items || [];
-      const signature = JSON.stringify(items);
-      if (signature === tbody.dataset.cronSignature) {
-        if (showToastOnManual) ctx.showToast('Cronjobs refreshed', 'success');
-        return;
-      }
-      tbody.dataset.cronSignature = signature;
-      if (!items.length) {
-        ctx.setTableState(tbody, 8, 'empty', 'No cronjobs yet');
-        return;
-      }
-      const historyRows = new Map(Array.from(tbody.querySelectorAll('[data-cron-history-for]'),
-        row => [row.dataset.cronHistoryFor, row]));
-      tbody.replaceChildren();
-      for (const it of items) {
-        const tr = document.createElement('tr');
-        tr.dataset.cronId = it.id;
-        const when = scheduleLabel(it);
-        const owner = String(it.owner_username || '').trim();
-        const targets = Array.isArray(it.selector?.agent_ids) ? it.selector.agent_ids.length : '–';
-        const status = it.status || '–';
-        tr.innerHTML = `
-          <td class="status-muted" title="${ctx.escapeHtml(when.utc)}">${ctx.escapeHtml(when.primary)}${when.secondary ? `<div style="font-size:0.78rem;">Local: ${ctx.escapeHtml(when.secondary)}</div>` : ''}</td>
-          <td>${ctx.escapeHtml(it.name || '')}</td>
-          <td>${owner ? `<code>${ctx.escapeHtml(owner)}</code>` : '<span class="status-muted">—</span>'}</td>
-          <td class="status-muted">${ctx.escapeHtml(ctx.formatShortTime(it.created_at))}</td>
-          <td>${it.cve ? `Patch <code>${ctx.escapeHtml(it.cve)}</code>` : `<code>${ctx.escapeHtml(it.action || '')}</code>`}</td>
-          <td>${ctx.escapeHtml(String(targets))}</td>
-          <td>${cronTargetProgress(it) || ctx.escapeHtml(status)}</td>
-          <td style="text-align:right;">
-            ${(() => {
-              const jk = it.latest_run?.job_key || '';
-              if (jk && !jk.startsWith('patch-campaign:')) {
-                return `<a class="btn" href="/jobs/${encodeURIComponent(jk)}/logs.zip" target="_blank" rel="noopener">Download logs</a>`;
-              }
-              return '';
-            })()}
-            ${(it.can_cancel ?? status === 'scheduled') ? ` <button class="btn" data-cancel-id="${ctx.escapeHtml(it.id)}">Cancel</button>` : ''}
-            <button class="btn" data-history-id="${ctx.escapeHtml(it.id)}">History</button>
-          </td>
-        `;
-        tbody.appendChild(tr);
-        if (historyRows.has(it.id)) tbody.appendChild(historyRows.get(it.id));
-      }
-      tbody.querySelectorAll('button[data-cancel-id]').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
-          e.preventDefault();
-          const id = btn.getAttribute('data-cancel-id');
-          if (!id) return;
-          const r2 = await fetch(`/cronjobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', credentials: 'include' });
-          if (!r2.ok) return ctx.showToast('Cancel failed', 'error');
-          ctx.showToast('Cronjob canceled', 'success');
-          loadCronjobs(ctx);
-        });
-      });
-      tbody.querySelectorAll('button[data-history-id]').forEach(btn => {
-        btn.addEventListener('click', async (e) => {
-          e.preventDefault();
-          const id = btn.getAttribute('data-history-id');
-          const parent = btn.closest('tr');
-          if (!id || !parent) return;
-          const existing = parent.nextElementSibling;
-          if (existing?.dataset?.cronHistoryFor === id) {
-            existing.remove();
-            return;
-          }
-          btn.disabled = true;
-          try {
-            const [runsResponse, auditResponse] = await Promise.all([
-              fetch(`/cronjobs/${encodeURIComponent(id)}/runs`, { credentials: 'include' }),
-              fetch(`/cronjobs/${encodeURIComponent(id)}/audit`, { credentials: 'include' }),
-            ]);
-            if (!runsResponse.ok || !auditResponse.ok) throw new Error('Cronjob history failed to load');
-            const runs = (await runsResponse.json())?.items || [];
-            const audit = (await auditResponse.json())?.items || [];
-            const detail = document.createElement('tr');
-            detail.dataset.cronHistoryFor = id;
-            const resultLabels = {
-              applied: 'patched', applied_with_warnings: 'patched with warnings', awaiting_fix: 'waiting for fix',
-              no_change: 'no applicable upgrade', queued: 'queued', running: 'running',
-              failed: 'failed', reboot_required: 'manual reboot required',
-            };
-            const runLines = runs.length ? runs.map(run => {
-              const summary = Object.entries(resultLabels).filter(([key]) => run.targets?.[key])
-                .map(([key, label]) => `${run.targets[key]} ${label}`).join(' · ');
-              const status = summary || run.status || '–';
-              return `<div><b>${ctx.escapeHtml(status)}</b> · ${ctx.escapeHtml(ctx.formatShortTime(run.started_at || run.finished_at))}${run.error ? ` · ${ctx.escapeHtml(run.error)}` : ''}</div>`;
-            }).join('') : '<div class="status-muted">No runs yet</div>';
-            const auditLines = audit.length ? audit.map(event => `<div><b>${ctx.escapeHtml(event.action || '–')}</b> · ${ctx.escapeHtml(event.actor_username || 'system')} · ${ctx.escapeHtml(ctx.formatShortTime(event.created_at))}${event.ip_address ? ` · ${ctx.escapeHtml(event.ip_address)}` : ''}</div>`).join('') : '<div class="status-muted">No lifecycle audit events (older cronjob)</div>';
-            detail.innerHTML = `<td colspan="8"><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem;padding:0.5rem;"><div><b>Runs</b>${runLines}</div><div><b>Audit</b>${auditLines}</div></div></td>`;
-            const currentRow = Array.from(tbody.querySelectorAll('[data-cron-id]'))
-              .find(row => row.dataset.cronId === id);
-            if (currentRow && currentRow.nextElementSibling?.dataset.cronHistoryFor !== id) currentRow.after(detail);
-          } catch (err) {
-            ctx.showToast(err.message || String(err), 'error');
-          } finally {
-            btn.disabled = false;
-          }
-        });
-      });
+      cronItems = d?.items || [];
+      drawCronjobs(ctx);
       if (showToastOnManual) ctx.showToast('Cronjobs refreshed', 'success');
     } catch (e) {
       if (!background || tbody.dataset.cronSignature === undefined) {
@@ -683,6 +852,7 @@
     // Do this first so an unrelated control-wiring error cannot leave the
     // server-rendered Loading row in place indefinitely.
     void loadCronjobs(ctx);
+
 
     setupCronScheduleUiLocal();
     setupCronHostPickerControlsLocal(ctx);

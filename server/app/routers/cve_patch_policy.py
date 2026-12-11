@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Annotated, Literal
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -13,10 +14,10 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..deps import require_ui_user
-from ..models import AppUser, CVEPatchPolicy, Host, Job, JobRun
+from ..models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun
 from ..services.audit import log_event
 from ..services.cve_patch_history import CVE_ID
-from ..services.cve_patch_policy import POLICY_ID, cancel_policy_work, lock_policy, utc
+from ..services.cve_patch_policy import POLICY_ID, cancel_policy_work, cron_plan_state, lock_policy, utc
 from ..services.db_utils import transaction
 from ..services.jobs import CVE_AUTO_PATCH
 from ..services.rbac import require_admin
@@ -42,11 +43,36 @@ def _require_policy_admin(user: AppUser = Depends(require_ui_user)) -> AppUser:
 
 
 def _report(db: Session, policy: CVEPatchPolicy) -> dict:
+    report = dict(policy.report or {})
+    if report.get("mode") == "apply":
+        # The planner stores a snapshot. Use live cron states when serving it
+        # so a dispatched or expired appointment never appears as upcoming.
+        findings = report.get("findings", [])
+        cron_ids = {UUID(row["cron_id"]) for row in findings if row.get("cron_id")}
+        if cron_ids:
+            crons = {str(cron.id): cron for cron in db.scalars(select(CronJob).where(CronJob.id.in_(cron_ids)))}
+            now = datetime.now(timezone.utc)
+            counts = dict(report.get("counts", {}))
+            updated = []
+            for row in findings:
+                old = row["decision"]
+                cron = crons.get(row.get("cron_id"))
+                if not row.get("cron_id"):
+                    updated.append(row)
+                    continue
+                state = cron_plan_state(cron, now) if cron else {
+                    "decision": "retry_held", "run_at": None, "cron_status": None,
+                }
+                updated.append({**row, **state})
+                if old != state["decision"]:
+                    counts[old] = counts.get(old, 0) - 1
+                    counts[state["decision"]] = counts.get(state["decision"], 0) + 1
+            report.update(findings=updated, counts={key: count for key, count in counts.items() if count > 0})
     runs = db.execute(select(Job, JobRun).join(JobRun, Job.id == JobRun.job_id).where(
         Job.job_type == CVE_AUTO_PATCH,
         Job.payload["policy_revision"].as_integer().is_not(None),
     ).order_by(Job.created_at.desc(), JobRun.agent_id).limit(50))
-    return {**policy.report, "recent_runs": [
+    return {**report, "recent_runs": [
         {
             "agent_id": run.agent_id,
             "cve": job.payload.get("cve"),

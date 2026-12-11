@@ -251,6 +251,7 @@ def test_cve_progress_shows_real_rhel_host_jobs(open_role_portal):
             if agent_id in item["selector"]["agent_ids"] and item["target_status_counts"]
         ]
         assert crons
+        page.enter("cron-filter-search", crons[0]["name"])
         locator = (By.CSS_SELECTOR, f'#cronjobs-table tr[data-cron-id="{crons[0]["id"]}"] progress')
         page.wait(ec.visibility_of_element_located(locator))
 
@@ -274,6 +275,7 @@ def test_cve_progress_shows_real_install_with_warnings(open_role_portal):
 
         page.nav("nav-cronjobs", "cronjobs-tab")
         cron_id = job["payload"]["cronjob_id"]
+        page.enter("cron-filter-search", job["payload"]["cve"])
         locator = (By.CSS_SELECTOR, f'#cronjobs-table tr[data-cron-id="{cron_id}"] .cron-target-progress')
         row = page.wait(ec.visibility_of_element_located(locator))
         assert "Installed with warnings" in row.text
@@ -288,3 +290,62 @@ def test_cve_progress_shows_real_install_with_warnings(open_role_portal):
         assert stderr["status"] == 200
         assert stderr["text"].startswith(f'CVE fix installed with warnings: {job["runs"][0]["error"]}\n')
         assert "Package manager output" in stderr["text"] and "Complete!" in stderr["text"]
+
+def test_cve_policy_and_cronjob_lists_filter_and_page_real_schedules(open_role_portal):
+    from datetime import datetime, timezone
+
+    from selenium.webdriver.support.ui import Select
+
+    hostname = os.environ.get("GUARDIAN_UI_CVE_REVIEW_HOST")
+    if not hostname:
+        pytest.skip("Set GUARDIAN_UI_CVE_REVIEW_HOST to a test host with scheduled CVE work.")
+
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        report = page.get("/cve-patch-policy")["body"]
+        assert report["config"]["mode"] == "apply"
+        target = next(host for host in report["hosts"] if host["hostname"] == hostname)
+        schedules = [row for row in report["report"]["findings"]
+                     if row["agent_id"] == target["agent_id"] and row["decision"] == "scheduled"]
+        assert len(schedules) > 10
+        page.visible("cve-policy-decisions")
+        page.enter("cve-policy-decision-search", hostname)
+        page.text("cve-policy-decision-summary", "1–10 of")
+        page.click("cve-policy-decision-next")
+        page.text("cve-policy-decision-summary", "11–")
+        rows = page.browser.find_elements(By.CSS_SELECTOR, "#cve-policy-decision-rows tr[data-decision]")
+        assert len(rows) <= 10
+        for row in rows:
+            time = row.find_element(By.TAG_NAME, "time").get_dom_attribute("datetime")
+            assert datetime.fromisoformat(time) > datetime.now(timezone.utc)
+            assert "Already planned" not in row.text
+
+        cve = schedules[0]["cve"]
+        page.enter("cve-policy-decision-search", cve)
+        page.text("cve-policy-decision-summary", "1–1 of 1")
+        page.text("cve-policy-decision-rows", cve)
+        Select(page.element("cve-policy-decision-filter")).select_by_value("history")
+        page.text("cve-policy-decision-summary", "0 matching findings")
+
+        Select(page.element("cron-filter-status")).select_by_value("scheduled")
+        page.enter("cron-filter-search", hostname)
+        page.text("cron-list-summary", "1–15 of")
+        page.click("cron-list-next")
+        page.text("cron-list-summary", "16–")
+        page.enter("cron-filter-search", cve)
+        page.text("cronjobs-table", cve)
+        assert len(page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table tr[data-cron-id]")) <= 15
+
+        for width in (320, 1280):
+            page.browser.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": 800, "deviceScaleFactor": 1, "mobile": False,
+            })
+            assert page.browser.execute_script("""
+                return Array.from(document.querySelectorAll('#cronjobs-tab .automation-list-controls label')).every(label => {
+                  const panel = label.closest('.admin-card');
+                  if (!panel) return true;
+                  const bounds = panel.getBoundingClientRect();
+                  const rect = label.getBoundingClientRect();
+                  return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+                });
+            """), f"Search controls overflowed their cards at {width}px"

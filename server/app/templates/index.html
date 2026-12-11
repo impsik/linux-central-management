@@ -1338,11 +1338,11 @@
             <button class="btn" id="cron-refresh" type="button">Reload</button>
           </div>
           <div class="admin-card-body">
-            <div style="overflow-x:auto;">
+            <div class="automation-table-scroll">
               <table class="process-table" style="min-width:900px;">
                 <thead>
                   <tr>
-                    <th>Next run</th>
+                    <th>Scheduled time</th>
                     <th>Name</th>
                     <th>Owner</th>
                     <th>Created</th>
@@ -1357,6 +1357,7 @@
                 </tbody>
               </table>
             </div>
+
             <section class="cve-cron-preview" id="cve-cron-preview" aria-labelledby="cve-cron-preview-title" hidden>
               <h3 id="cve-cron-preview-title">CVE patch schedule preview</h3>
               <p class="status-muted">Dry run shows when fixes would be applied. These plans stay in the preview.</p>
