@@ -240,14 +240,19 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
             })
 
         def claim_job(job_type):
-            # The periodic metrics refresh can get in front of the requested job.
-            for _ in range(5):
+            # Metrics and CVE policy metadata refreshes share the test agent queue.
+            background_results = {
+                "query-metrics": "",
+                "query-pkg-updates": json.dumps({"updates": []}),
+                "query-rpm-cves": "[]",
+            }
+            for _ in range(10):
                 job = agent_request("GET", "/agent/next-job?" + agent_query)["job"]
-                assert job is not None
-                if job["type"] != "query-metrics":
-                    assert job["type"] == job_type
+                assert job is not None, f"The test agent queue emptied before {job_type}"
+                if job["type"] == job_type:
                     return job
-                complete_job(job)
+                assert job["type"] in background_results, job["type"]
+                complete_job(job, background_results[job["type"]])
             pytest.fail(f"The test agent did not receive the {job_type} job")
 
         job = claim_job("cve-check")

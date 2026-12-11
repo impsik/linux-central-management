@@ -14,6 +14,7 @@ from app.models import AppUser, AppUserScope, CVEDefinition, CVEPackage, CVEPack
 from app.routers.auth import pwd_context
 from app.schemas import PackageHistoryInventory, RebootCheck
 from app.services.hosts import record_reboot_check
+from app.services.jobs import create_job_with_runs
 from app.services.mfa import encrypt_secret
 from app.services.package_history import record_package_history
 
@@ -210,6 +211,11 @@ def main():
                 labels={"qa_scope": prefix}, agent_token_hash=token_hash,
                 last_seen=datetime.now(timezone.utc),
             ))
+            create_job_with_runs(
+                db=db, job_type="query-rpm-cves" if distro == "rhel" else "query-pkg-updates",
+                agent_ids=[agent_id], created_by="cve-policy",
+                payload={"refresh": True, "policy_discovery": True}, commit=False,
+            )
         elif action == "inventory":
             seed_inventory(db, prefix)
         elif action == "urgent-packages":
