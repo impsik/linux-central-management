@@ -220,6 +220,7 @@
 
     function clearCurrentHostSelection() {
       currentAgentId = null;
+      resetHostPatchProgress();
       currentHostOverview = null;
       pendingInteractivePackageCmd = null;
       updateTerminalPendingCmdButton();
@@ -257,7 +258,10 @@
 
     function selectHost(agentId, hostname, tableHost) {
       const prevActiveTabId = document.querySelector('.tab-content-custom.active')?.id || 'server-info-tab';
-      if (currentAgentId !== agentId) pendingInteractivePackageCmd = null;
+      if (currentAgentId !== agentId) {
+        pendingInteractivePackageCmd = null;
+        resetHostPatchProgress();
+      }
 
       currentAgentId = agentId;
       updateTerminalPendingCmdButton();
@@ -379,6 +383,7 @@
           }
         }, TOP_PROCS_POLL_MS));
       }
+      void loadHostPatchProgress();
     }
 
     async function loadTopProcesses(agentId, silent = true) {
@@ -604,6 +609,75 @@
       a.remove();
       URL.revokeObjectURL(url);
       showToast(`Exported ${items.length} timeline entr${items.length === 1 ? 'y' : 'ies'}`, 'success', 2000);
+    }
+
+    let hostPatchRequest;
+    let hostPatchLastProgress;
+    const hostPatchCard = document.getElementById('host-cve-patch-progress');
+
+    function resetHostPatchProgress() {
+      hostPatchRequest?.abort();
+      hostPatchRequest = null;
+      hostPatchLastProgress = null;
+      window.renderJobProgress(hostPatchCard, null);
+    }
+
+    async function loadHostPatchProgress() {
+      if (!currentAgentId || !hostPatchCard || hostPatchRequest || document.hidden
+          || !hostPatchCard.closest('#server-info-tab')?.classList.contains('active')) return;
+      const request = new AbortController();
+      hostPatchRequest = request;
+      try {
+        const response = await fetch(`/hosts/${encodeURIComponent(currentAgentId)}/cve-patch-progress`, {
+          credentials: 'include', signal: request.signal,
+        });
+        if (!response.ok) throw new Error(`CVE patch progress failed (${response.status})`);
+        const { counts, current, last_finished: last } = await response.json();
+        if (request.signal.aborted) return;
+        const { queued, running, success, failed, applied_with_warnings: warnings = 0 } = counts;
+        const done = success + warnings + failed;
+        const total = queued + running + done;
+        const active = queued + running > 0;
+        const status = [
+          `${done}/${total} jobs finished`, running && `${running} running`, queued && `${queued} queued`,
+          success && `${success} succeeded`, warnings && `${warnings} installed with warnings`,
+          failed && `${failed} failed`,
+        ].filter(Boolean).join(' · ');
+        const selectedRun = current || (!active ? last : null);
+        const cve = selectedRun?.cve;
+        const reboot = selectedRun?.maintenance_reboot;
+        const rebootStatus = {
+          pending: 'Waiting for the maintenance reboot',
+          queued: 'Waiting for reboot confirmation',
+          verified: 'Reboot and service health verified',
+          failed: 'Reboot verification failed',
+          expired: 'Maintenance window ended before reboot',
+          canceled: 'Maintenance reboot canceled',
+          agent_update_required: 'Agent update required for automatic reboot',
+        }[reboot?.status];
+        const warning = rebootStatus ? ` · ${rebootStatus}${reboot.error ? ` · ${reboot.error}` : ''}`
+          : selectedRun?.warning ? ` · ${selectedRun.warning}` : '';
+        const waitingForReboot = ['pending', 'queued'].includes(reboot?.status);
+        const progress = total ? {
+          title: cve ? `CVE patching · ${cve}` : 'CVE patching',
+          status: `${status}${warning} · Includes jobs finished in the past hour`,
+          outcome: active || waitingForReboot ? 'active' : failed || reboot?.status === 'failed' ? 'failed' : warnings ? 'warning' : 'success',
+          summary: { total, done: waitingForReboot ? Math.max(0, done - 1) : done },
+          jobId: selectedRun?.job_id,
+        } : null;
+        hostPatchLastProgress = progress;
+        window.renderJobProgress(hostPatchCard, progress);
+      } catch (error) {
+        if (request.signal.aborted) return;
+        if (hostPatchLastProgress) {
+          window.renderJobProgress(hostPatchCard, {
+            ...hostPatchLastProgress,
+            status: `${hostPatchLastProgress.status} · Reconnecting`,
+          });
+        }
+      } finally {
+        if (hostPatchRequest === request) hostPatchRequest = null;
+      }
     }
 
     async function loadHostTimeline(agentId) {
@@ -2397,7 +2471,10 @@
 
     function startHostRefresh() {
       if (hostsRefreshTimer) return;
-      hostsRefreshTimer = setInterval(() => { void loadHosts(true); }, HOSTS_REFRESH_MS);
+      hostsRefreshTimer = setInterval(() => {
+        void loadHosts(true);
+        void loadHostPatchProgress();
+      }, HOSTS_REFRESH_MS);
     }
 
     void loadHosts(true).catch((e) => {

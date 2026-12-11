@@ -1,3 +1,6 @@
+import base64
+import hashlib
+import hmac
 import os
 from contextlib import contextmanager
 import json
@@ -162,8 +165,28 @@ def verify_session(page):
     return identity["body"]
 
 
-def sign_in(page, username, password, backend, path="/login"):
+def totp_code(secret):
+    remaining = 30 - time.time() % 30
+    if remaining < 5:
+        time.sleep(remaining + 0.2)
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    counter = int(time.time()) // 30
+    digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
+    offset = digest[-1] & 15
+    number = int.from_bytes(digest[offset:offset + 4], "big") & 0x7fffffff
+    return f"{number % 1_000_000:06d}"
+
+
+def sign_in(page, username, password, backend, path="/login", *, totp_secret=None):
     page.click(prepare_login(page, username, password, backend, path))
+    if totp_secret:
+        page.wait(lambda driver: driver.execute_script("return window.__mfa !== undefined"))
+        mfa = page.browser.execute_script("return window.__mfa")
+        if mfa and mfa.get("verify_required"):
+            page.visible("mfa-verify-code")
+            page.enter("mfa-verify-code", totp_code(totp_secret))
+            page.click("mfa-verify")
+            page.wait(ec.invisibility_of_element_located((By.ID, "mfa-modal")))
     return verify_session(page)
 
 
@@ -172,7 +195,9 @@ def portal(browser, config):
     url, username, password, host_ip = config
     driver, downloads = browser
     page = Portal(driver, url, host_ip, downloads)
-    sign_in(page, username, password, os.environ.get("GUARDIAN_UI_LOGIN", "ad"))
+    totp_file = os.environ.get("GUARDIAN_UI_TOTP_FILE")
+    totp_secret = Path(totp_file).read_text().strip() if totp_file else None
+    sign_in(page, username, password, os.environ.get("GUARDIAN_UI_LOGIN", "ad"), totp_secret=totp_secret)
     return page
 
 
@@ -197,7 +222,12 @@ def portal_ssh(config):
 
 
 @pytest.fixture(scope="module")
-def portal_fixtures(portal_ssh):
+def role_totp_secrets():
+    return {role: base64.b32encode(secrets.token_bytes(20)).decode() for role in ("admin", "operator")}
+
+
+@pytest.fixture(scope="module")
+def portal_fixtures(portal_ssh, role_totp_secrets):
     ssh, directory = portal_ssh
     script = Path(__file__).with_name("portal_fixtures.py").read_text()
     command = f"cd {directory} && sudo -n docker compose exec -T server python -c {shlex.quote(script)}"
@@ -209,7 +239,7 @@ def portal_fixtures(portal_ssh):
         data = json.dumps({"prefix": prefix, "action": action, **values})
         subprocess.run(ssh + [command], input=data, text=True, check=True, timeout=30)
 
-    apply("seed", passwords=passwords)
+    apply("seed", passwords=passwords, totp_secrets=role_totp_secrets)
     try:
         yield prefix, passwords, apply
     finally:
@@ -217,7 +247,7 @@ def portal_fixtures(portal_ssh):
 
 
 @pytest.fixture
-def open_role_portal(config, portal_fixtures):
+def open_role_portal(config, portal_fixtures, role_totp_secrets):
     url, _, _, host_ip = config
     prefix, passwords, _ = portal_fixtures
 
@@ -225,7 +255,7 @@ def open_role_portal(config, portal_fixtures):
     def open_portal(role, path="/login"):
         with brave() as (driver, downloads):
             page = Portal(driver, url, host_ip, downloads)
-            identity = sign_in(page, f"{prefix}-{role}", passwords[role], "local", path)
+            identity = sign_in(page, f"{prefix}-{role}", passwords[role], "local", path, totp_secret=role_totp_secrets.get(role))
             assert identity["role"] == role
             yield page
 

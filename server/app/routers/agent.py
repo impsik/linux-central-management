@@ -13,7 +13,7 @@ from ..config import settings
 from ..db import SessionLocal, get_db
 from ..dispatcher import dispatcher
 from ..models import HostUser, Host, HostCVEStatus, HostLoadMetric, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun
-from ..schemas import AgentRegister, CVEAutoPatchResult, JobEvent, PackageHistoryInventory, PackageUpdatesInventory, PackagesInventory, PatchHistoryInventory, RebootCheck
+from ..schemas import AgentRegister, CVEAutoPatchResult, CVEMaintenanceRebootResult, JobEvent, PackageHistoryInventory, PackageUpdatesInventory, PackagesInventory, PatchHistoryInventory, RebootCheck
 from ..services.agents import get_client_ip
 from ..services.package_patch_evidence import record_cve_patch_evidence
 from ..services.package_history import record_package_history
@@ -21,7 +21,8 @@ from ..services.agent_auth import hash_agent_token, require_agent_token_dep
 from ..services.audit import log_event
 from ..services.background import run_blocking
 from ..services.hosts import record_package_update_check, record_reboot_check
-from ..services.jobs import CVE_AUTO_PATCH, claim_queued_job_for_agent, create_job_with_runs
+from ..services.jobs import CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT, claim_queued_job_for_agent, create_job_with_runs
+from ..services.cve_maintenance import finish_cve_reboot, stage_cve_reboot
 from ..services.package_manager import inventory_package_manager, package_version_comparator
 
 router = APIRouter(prefix="/agent", tags=["agent"], dependencies=[Depends(require_agent_token_dep)])
@@ -235,7 +236,7 @@ def agent_inventory_packages(payload: PackagesInventory, request: Request, db: S
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     compare_versions = package_version_comparator(manager)
-    packages: dict[tuple[str, str], str] = {}
+    packages: dict[tuple[str, str], tuple[str, str | None, str | None]] = {}
     for package in payload.packages:
         name = package.get("name")
         version = package.get("version")
@@ -247,16 +248,21 @@ def agent_inventory_packages(payload: PackagesInventory, request: Request, db: S
         key = (name, arch)
         previous = packages.get(key)
         # Inventory has one row per package and architecture; RPM can retain several versions.
-        if previous is None or compare_versions(version, previous) > 0:
-            packages[key] = version
+        if previous is None or compare_versions(version, previous[0]) > 0:
+            source, source_version = package.get("source_name"), package.get("source_version")
+            if manager != "dpkg" or not all(isinstance(value, str) and 0 < len(value) <= 255
+                                            for value in (source, source_version)):
+                source, source_version = None, None
+            packages[key] = (version, source, source_version)
 
     db.execute(delete(HostPackage).where(HostPackage.host_id == host.id))
     db.execute(delete(HostCVEStatus).where(HostCVEStatus.host_id == host.id))
     db.add_all(
         HostPackage(
             host_id=host.id, name=name, arch=arch, version=version, manager=manager, collected_at=collected_at,
+            source_name=source, source_version=source_version,
         )
-        for (name, arch), version in packages.items()
+        for (name, arch), (version, source, source_version) in packages.items()
     )
 
     host.last_seen = datetime.now(timezone.utc)
@@ -505,16 +511,46 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
             pass  # An older agent may not support this job type.
         else:
             run.result = auto_patch_result.model_dump(mode="json")
+            stage_cve_reboot(job, run, auto_patch_result)
             if auto_patch_result.reboot_check:
                 db.flush()
                 db.refresh(host, with_for_update=True)
                 record_reboot_check(host, auto_patch_result.reboot_check)
 
+    if (job.job_type == "dist-upgrade" and (job.payload or {}).get("reboot_if_needed")
+            and payload.status in ("success", "failed") and payload.patch_maintenance):
+        result = payload.patch_maintenance
+        run.result = result.model_dump(mode="json")
+        stage_cve_reboot(job, run, result)
+        if host is not None and result.reboot_check:
+            db.flush()
+            db.refresh(host, with_for_update=True)
+            record_reboot_check(host, result.reboot_check)
+
+    if job.job_type == CVE_MAINTENANCE_REBOOT and payload.status in ("success", "failed"):
+        confirmation = None
+        if payload.stdout:
+            try:
+                confirmation = CVEMaintenanceRebootResult.model_validate_json(payload.stdout)
+            except ValueError:
+                pass
+        if run.status == "success" and (
+            confirmation is None or confirmation.boot_id == job.payload["previous_boot_id"]
+            or confirmation.unavailable_services or confirmation.reboot_check.reboot_required is True
+        ):
+            run.status, run.error = "failed", "The agent did not confirm a healthy boot"
+        finish_cve_reboot(db, job, run, confirmation.model_dump(mode="json") if confirmation else None)
+        if host is not None and confirmation is not None and confirmation.boot_id != job.payload["previous_boot_id"]:
+            db.flush()
+            db.refresh(host, with_for_update=True)
+            record_reboot_check(host, confirmation.reboot_check)
+
     # Package upgrades change installed versions and may resolve CVEs. Invalidate stale
     # host CVE results immediately and queue inventory so package snapshots catch up.
     if (payload.status == "success" and job.job_type in (
         "pkg-upgrade", "cve-upgrade", "pkg-install", "pkg-reinstall", "dist-upgrade", "pkg-autoremove",
-    )) or (auto_patch_result and auto_patch_result.outcome == "applied"):
+        CVE_MAINTENANCE_REBOOT,
+    ) and run.status == "success") or (auto_patch_result and auto_patch_result.outcome == "applied"):
         try:
             with db.begin_nested():
                 host = db.execute(select(Host).where(Host.agent_id == payload.agent_id)).scalar_one_or_none()

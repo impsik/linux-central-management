@@ -27,8 +27,11 @@ func TestScheduledCVEAutoPatch(t *testing.T) {
 				}
 			}
 			writeCommand("systemctl", `
-[ "$#" = 3 ] && [ "$1" = try-restart ] && [ "$2" = -- ] && [ "$3" = nginx.service ]
-printf '%s\n' "$3" >> "$FIXTURE_INSTALLED.restarts"
+case "$*" in
+  "try-restart -- nginx.service"|"is-active --quiet -- nginx.service")
+    printf '%s\n' "$*" >> "$FIXTURE_INSTALLED.restarts";;
+  *) exit 3;;
+esac
 `)
 			nativeManager := "dpkg"
 			fix := 2
@@ -51,7 +54,10 @@ case "$*" in
      printf 'Upgraded:\n  qa-target-2-1.el9.x86_64\n';;
   *"needs-restarting --services")
      printf 'old.service\n'
-     if [ -e "$FIXTURE_INSTALLED" ]; then printf 'nginx.service\ndocker.service\nreboot.target\n'; fi;;
+     if [ -e "$FIXTURE_INSTALLED" ]; then
+        [ -e "$FIXTURE_INSTALLED.restarts" ] || printf 'nginx.service\n'
+        printf 'docker.service\nreboot.target\n'
+     fi;;
   *"needs-restarting -r") printf 'Reboot is required\n'; exit 1;;
   *) exit 3;;
 esac
@@ -91,7 +97,8 @@ printf 'NEEDRESTART-VER: 3.6\nNEEDRESTART-KSTA: 3\n'
 if [ "$*" = "-b -k" ]; then exit 0; fi
 printf 'NEEDRESTART-SVC: old.service\n'
 if [ -e "$FIXTURE_INSTALLED" ]; then
-  printf 'NEEDRESTART-SVC: nginx.service\nNEEDRESTART-SVC: docker.service\nNEEDRESTART-SVC: reboot.target\n'
+  [ -e "$FIXTURE_INSTALLED.restarts" ] || printf 'NEEDRESTART-SVC: nginx.service\n'
+  printf 'NEEDRESTART-SVC: docker.service\nNEEDRESTART-SVC: reboot.target\n'
 fi
 `)
 				if manager == "apt-unavailable" {
@@ -135,7 +142,7 @@ fi
 				t.Fatalf("missing reboot hint: %+v", result.RebootCheck)
 			}
 			restarts, err := os.ReadFile(state + ".restarts")
-			if err != nil || string(restarts) != "nginx.service\n" {
+			if err != nil || string(restarts) != "try-restart -- nginx.service\nis-active --quiet -- nginx.service\n" {
 				t.Fatalf("unexpected systemctl calls: %q, %v", restarts, err)
 			}
 

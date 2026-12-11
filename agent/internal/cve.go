@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -246,6 +248,84 @@ func parseRpmCVEAdvisories(output string) ([]string, []string) {
 func RPMSecurityUpdatePackages(output string) []string {
 	packages, _ := parseRpmCVEAdvisories(output)
 	return packages
+}
+
+type RPMCVECandidate struct {
+	CVE      string   `json:"cve"`
+	Severity string   `json:"severity"`
+	Packages []string `json:"packages"`
+}
+
+func parseRPMCVECandidates(output string) []RPMCVECandidate {
+	rank := map[string]int{"low": 1, "moderate": 2, "important": 3, "critical": 4}
+	byCVE := make(map[string]*RPMCVECandidate)
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || !cveIDPattern.MatchString(fields[0]) {
+			continue
+		}
+		severity, _, _ := strings.Cut(strings.ToLower(fields[1]), "/")
+		start := 2
+		if severity == "security" { // DNF5 has separate Type and Severity columns.
+			severity, start = strings.ToLower(fields[2]), 3
+		}
+		for _, field := range fields[start:] {
+			nevra := rpmAdvisoryNEVRA.FindStringSubmatch(field)
+			if len(nevra) != 3 {
+				continue
+			}
+			candidate := byCVE[fields[0]]
+			if candidate == nil {
+				candidate = &RPMCVECandidate{CVE: fields[0]}
+				byCVE[fields[0]] = candidate
+			}
+			if rank[severity] > rank[candidate.Severity] {
+				candidate.Severity = severity
+			}
+			candidate.Packages = append(candidate.Packages, nevra[1]+"."+nevra[2])
+			break
+		}
+	}
+	candidates := make([]RPMCVECandidate, 0, len(byCVE))
+	for _, candidate := range byCVE {
+		sort.Strings(candidate.Packages)
+		candidate.Packages = slices.Compact(candidate.Packages)
+		candidates = append(candidates, *candidate)
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].CVE < candidates[j].CVE })
+	return candidates
+}
+
+// DiscoverRPMCVEs lists fixes available in the host's enabled repositories.
+func DiscoverRPMCVEs(ctx context.Context) (string, string, int, string) {
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	frontend, dnf5, err := rpmCVEFrontend(ctx)
+	if err != nil {
+		return "", "", 1, err.Error()
+	}
+	args := []string{"-q", "--refresh", "--setopt=*.skip_if_unavailable=False", "updateinfo", "list", "updates", "--security", "--with-cve"}
+	if dnf5 {
+		args = []string{"-q", "--refresh", "--setopt=*.skip_if_unavailable=False", "advisory", "list", "--updates", "--security", "--with-cve"}
+	}
+	// RPMFrontend selects a known executable and all discovery arguments are fixed.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
+	cmd := exec.CommandContext(ctx, frontend, args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		detail := ""
+		if errors.As(err, &exit) {
+			detail = string(exit.Stderr)
+		}
+		return "", detail, 1, fmt.Sprintf("%s CVE discovery failed: %v", frontend, err)
+	}
+	data, err := json.Marshal(parseRPMCVECandidates(string(out)))
+	if err != nil || len(data) > 1024*1024 {
+		return "", "", 1, "CVEs could not be encoded within the discovery output limit"
+	}
+	return string(data), "", 0, ""
 }
 
 func checkRpmCVEViaUpdateinfo(ctx context.Context, cve string) (string, string, int, string) {

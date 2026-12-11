@@ -15,6 +15,9 @@ from ..models import AppUser, CronJob, CronJobRun, Host, Job, JobRun
 from .backup_verification_policy import run_policy_tick_once
 from .db_utils import transaction
 from .cve_patch_history import snapshot_cve_targets
+from .cve_maintenance import queue_cve_maintenance_reboots
+from .cve_patch_policy import PICKUP_WINDOW, dispatch_block_reason, lock_policy, utc
+from .hosts import is_host_online
 from .jobs import CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, fail_queued_cve_patches, push_job_to_agents
 from .rbac import is_admin
 from .user_scopes import filter_agent_ids_for_user
@@ -22,7 +25,6 @@ from .user_scopes import filter_agent_ids_for_user
 logger = logging.getLogger(__name__)
 
 MISSED_RECURRING_GRACE = timedelta(minutes=15)
-CVE_PICKUP_WINDOW = timedelta(hours=2)
 
 
 async def cronjob_loop(stop_event: asyncio.Event, *, tick_s: float = 2.0) -> None:
@@ -60,6 +62,12 @@ async def _run_tick() -> None:
 
         for cj in due:
             await _dispatch_one(db, cj)
+        for agent_id, reboot in queue_cve_maintenance_reboots(db, now):
+            await push_job_to_agents(
+                agent_ids=[agent_id],
+                job_payload_builder=lambda aid: build_agent_job_payload(reboot.job, aid),
+            )
+
 
 
 async def _dispatch_one(db: Session, cj: CronJob) -> None:
@@ -68,6 +76,8 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
     # Serialize claiming a due run across server workers. Refresh the identity
     # map as another worker may have completed/rescheduled the row since tick.
     with transaction(db):
+        policy_revision = (cj.payload or {}).get("policy_revision")
+        policy = lock_policy(db) if policy_revision is not None else None
         cj = db.execute(
             select(CronJob).where(CronJob.id == cj.id)
             .with_for_update().execution_options(populate_existing=True)
@@ -77,6 +87,14 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
             run_at = run_at.replace(tzinfo=timezone.utc)
         if cj.status != "scheduled" or run_at > now:
             return
+
+        if policy_revision is not None:
+            reason = dispatch_block_reason(policy, cj, now)
+            if reason:
+                db.add(CronJobRun(cron_job_id=cj.id, status="skipped", started_at=now,
+                                 finished_at=now, error=reason))
+                cj.status, cj.finished_at, cj.last_error = "canceled", now, reason
+                return
 
         if _is_missed_recurring_run(cj, now):
             next_run_at = _next_recurring_run_at(cj, after=now)
@@ -97,6 +115,16 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
                 cj.status = "done"
                 cj.finished_at = now
             logger.warning("Skipped missed recurring cronjob %s; next_run_at=%s", cj.id, next_run_at)
+            return
+
+        patch_window = {
+            CVE_AUTO_PATCH: PICKUP_WINDOW, "dist-upgrade": PICKUP_WINDOW,
+            "security-campaign": timedelta(hours=1),
+        }.get(cj.action)
+        if patch_window and now >= run_at + patch_window:
+            reason = "The scheduled maintenance window ended before the patch could start"
+            db.add(CronJobRun(cron_job_id=cj.id, status="skipped", started_at=now, finished_at=now, error=reason))
+            cj.status, cj.finished_at, cj.last_error = "done", now, reason
             return
 
         if cj.action == CVE_AUTO_PATCH:
@@ -122,11 +150,16 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
 
     try:
         if action == "dist-upgrade":
+            owner = db.get(AppUser, cj.user_id)
+            adaptive = bool(owner and owner.is_active and is_admin(owner))
             with transaction(db):
                 created = create_job_with_runs(
                     db=db,
                     job_type="dist-upgrade",
-                    payload={},
+                    payload={
+                        "cronjob_id": str(cj.id), "reboot_if_needed": adaptive,
+                        "run_before_unix": int((run_at + PICKUP_WINDOW).timestamp()),
+                    },
                     agent_ids=agent_ids,
                     commit=False,
                 )
@@ -134,7 +167,7 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
 
             await push_job_to_agents(
                 agent_ids=agent_ids,
-                job_payload_builder=lambda aid: {"job_id": created.job_key, "type": "dist-upgrade"},
+                job_payload_builder=lambda aid: build_agent_job_payload(created.job, aid),
             )
 
         elif action == "inventory-now":
@@ -169,11 +202,11 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
             )
 
         elif action == "security-campaign":
-            # Use the existing patching API semantics: 1h window starting now.
+            # The scheduled hour is the approved window even if dispatch was delayed.
             from ..services.patching import create_patch_campaign
 
-            window_start = now
-            window_end = now + timedelta(hours=1)
+            window_start = run_at
+            window_end = run_at + timedelta(hours=1)
 
             with transaction(db):
                 campaign = create_patch_campaign(
@@ -246,10 +279,12 @@ def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
     scoped = filter_agent_ids_for_user(db, owner, selected)
     # Lock hosts in a consistent order so two schedules for the same CVE
     # cannot both queue unfinished work on the same host.
-    hosts = list(db.scalars(
-        select(Host.agent_id).where(Host.agent_id.in_(scoped)).order_by(Host.agent_id)
+    policy_revision = (cron.payload or {}).get("policy_revision")
+    hosts = db.scalars(
+        select(Host).where(Host.agent_id.in_(scoped)).order_by(Host.agent_id)
         .with_for_update()
-    ))
+    )
+    host_ids = [host.agent_id for host in hosts if policy_revision is None or is_host_online(host, now)]
     matching = select(Job.id).where(Job.payload["cve"].as_string() == cve)
     fail_queued_cve_patches(
         db, matching.where(Job.payload["run_before_unix"].as_integer() <= int(now.timestamp())),
@@ -258,16 +293,21 @@ def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
     busy = set(db.scalars(
         select(JobRun.agent_id).join(Job, JobRun.job_id == Job.id).where(
             Job.job_type == CVE_AUTO_PATCH, Job.payload["cve"].as_string() == cve,
-            JobRun.agent_id.in_(hosts), JobRun.status.in_(("queued", "running")),
+            JobRun.agent_id.in_(host_ids), JobRun.status.in_(("queued", "running")),
         )
     ))
-    targets = [agent_id for agent_id in hosts if agent_id not in busy]
+    targets = [agent_id for agent_id in host_ids if agent_id not in busy]
     if targets:
+        expires = utc(cron.run_at) + PICKUP_WINDOW
+        policy_payload = {}
+        if policy_revision is not None:
+            policy_payload["policy_revision"] = policy_revision
         created = create_job_with_runs(
             db=db, job_type=CVE_AUTO_PATCH, agent_ids=targets, created_by=owner.username, commit=False,
             payload={
                 "cve": cve, "cronjob_id": str(cron.id),
-                "run_before_unix": int((now + CVE_PICKUP_WINDOW).timestamp()),
+                "run_before_unix": int(expires.timestamp()), "reboot_if_needed": True,
+                **policy_payload,
                 "host_snapshots": snapshot_cve_targets(db, targets),
             },
         )

@@ -1,0 +1,240 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+
+@pytest.fixture
+def db():
+    from app.models import Base, CVEPatchPolicy
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(CVEPatchPolicy(id=1))
+        session.commit()
+        yield session
+    engine.dispose()
+
+
+@pytest.mark.parametrize(("day", "expected"), [
+    ("2026-01-15T00:01:00+00:00", "2026-01-16T00:00:00+00:00"),
+    ("2026-07-14T20:01:00+00:00", "2026-07-14T23:00:00+00:00"),
+])
+def test_nightly_uses_tallinn_wall_clock(day, expected):
+    from app.services.cve_patch_policy import next_nightly_run
+
+    assert next_nightly_run(datetime.fromisoformat(day), "Europe/Tallinn", "02:00").isoformat() == expected
+
+
+def test_read_only_discovery_and_dry_run_from_native_sources(db):
+    from app.models import CronJob, CVEDefinition, CVEPackage, CVEPatchPolicy, Host, HostPackage, HostPackageUpdate, Job, JobRun
+    from app.services.cve_patch_policy import APT_REFRESH, RPM_DISCOVERY, scan_policy
+
+    now = datetime.now(timezone.utc)
+    apt = Host(agent_id="debian-1", hostname="debian", os_id="debian", os_version="sid", last_seen=now,
+               package_updates_checked_at=now)
+    rpm = Host(agent_id="rhel-1", hostname="rhel", os_id="rhel", os_version="9.9", last_seen=now,
+               reboot_required=True)
+    excluded = Host(agent_id="ignored", hostname="ignored", os_id="ubuntu", os_version="24.04", last_seen=now)
+    db.add_all([apt, rpm, excluded])
+    db.get(CVEPatchPolicy, 1).excluded_agent_ids = ["ignored"]
+    db.flush()
+    db.add(HostPackage(host_id=apt.id, manager="dpkg", name="ffplay", arch="amd64", version="7:9.0.2-6+b1",
+                       source_name="ffmpeg", source_version="7:9.0.2-6", collected_at=now))
+    db.add(HostPackageUpdate(host_id=apt.id, name="ffplay", candidate_version="7:9.1-3",
+                             update_available=True, checked_at=now))
+    db.add(CVEDefinition(cve_id="CVE-2026-120243", definition_data={}))
+    db.add(CVEPackage(cve_id="CVE-2026-120243", release="sid", package_name="ffmpeg",
+                      status="released", fixed_version="7:9.1-3", severity="9.0"))
+    db.commit()
+
+    report = scan_policy(db, now, 300, force=True).report
+    assert {host["agent_id"]: host["state"] for host in report["hosts"]} == {
+        "debian-1": "awaiting_package_metadata", "rhel-1": "awaiting_repository_scan", "ignored": "excluded",
+    }
+    assert set(db.scalars(select(Job.job_type))) == {APT_REFRESH, RPM_DISCOVERY}
+    assert sorted(db.scalars(select(JobRun.agent_id))) == ["debian-1", "rhel-1"]
+
+    for run in db.scalars(select(JobRun)):
+        run.status, run.finished_at = "success", now
+        if run.agent_id == "rhel-1":
+            run.stdout = """[
+              {"cve": "CVE-2026-22900", "severity": "critical", "packages": ["kernel.x86_64"]},
+              {"cve": "CVE-2026-22901", "severity": "important", "packages": ["openssl.x86_64"]},
+              {"cve": "CVE-2026-22902", "severity": "", "packages": ["curl.x86_64"]}
+            ]"""
+    db.commit()
+    report = scan_policy(db, now, 300, force=True).report
+    findings = {row["cve"]: row for row in report["findings"]}
+    assert report["mode"] == "dry-run"
+    assert report["reboot_required"] == [{"agent_id": "rhel-1", "hostname": "rhel"}]
+    assert findings["CVE-2026-120243"]["packages"] == ["ffplay"]
+    assert findings["CVE-2026-120243"]["decision"] == "immediate"
+    assert findings["CVE-2026-22900"]["decision"] == "immediate"
+    assert findings["CVE-2026-22900"]["severity"] is None
+    assert findings["CVE-2026-22901"]["decision"] == "scheduled"
+    assert findings["CVE-2026-22902"]["decision"] == "review"
+    assert db.scalars(select(CronJob)).first() is None
+    assert set(db.scalars(select(Job.job_type))) == {APT_REFRESH, RPM_DISCOVERY}
+
+
+def test_apply_groups_targets_and_cancels_pending_work_on_policy_change(db, monkeypatch):
+    from app.config import settings
+    from app.models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun
+    from app.services.cronjobs import _dispatch_one
+    from app.services.cve_patch_policy import Candidate, _plan, cancel_policy_work, dispatch_block_reason
+    from app.services.jobs import CVE_AUTO_PATCH
+
+    monkeypatch.setattr(settings, "cve_patch_policy_scan_seconds", 300)
+    now = datetime.now(timezone.utc)
+    owner = AppUser(username="policy-admin", role="admin", password_hash="fixture")
+    db.add(owner)
+    db.flush()
+    db.add_all([Host(agent_id=aid, hostname=aid, last_seen=now) for aid in ("a", "b", "c")])
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id = "apply", owner.id
+    policy.apply_agent_ids = ["a", "b"]
+    policy.excluded_cves = ["CVE-2026-22902"]
+    candidates = [
+        Candidate(aid, "CVE-2026-22901", "repository", 9.0, packages={"bash"}, has_fix=True)
+        for aid in ("a", "b", "c")
+    ] + [Candidate("a", "CVE-2026-22902", "repository", 10.0, packages={"bash"}, has_fix=True)]
+    outcomes = _plan(db, policy, candidates, {"a", "b", "c"}, now)
+    db.commit()
+
+    job = db.scalars(select(CronJob)).one()
+    assert job.name == "CVE-2026-22901"
+    assert job.selector == {"agent_ids": ["a", "b"]}
+    assert {row["decision"] for row in outcomes} == {"immediate", "outside_apply_scope", "excluded"}
+    assert dispatch_block_reason(policy, job, now + timedelta(hours=2)) == "CVE patch window expired"
+    assert [row["decision"] for row in _plan(db, policy, candidates[:2], {"a", "b"}, now)] == ["dispatch_pending"] * 2
+
+    asyncio.run(_dispatch_one(db, job))
+    queued = db.scalars(select(Job).where(Job.job_type == CVE_AUTO_PATCH)).one()
+    assert queued.payload["policy_revision"] == policy.revision
+    assert queued.selector["agent_ids"] == ["a", "b"]
+    queued_runs = select(JobRun).where(JobRun.job_id == queued.id)
+    assert {run.status for run in db.scalars(queued_runs)} == {"queued"}
+
+    cancel_policy_work(db, now)
+    policy.mode, policy.revision = "dry-run", 2
+    db.commit()
+    assert {run.status for run in db.scalars(queued_runs)} == {"failed"}
+    assert dispatch_block_reason(policy, job, now) == "CVE patch policy replaced or disabled"
+
+
+def test_cron_and_host_progress_follow_dispatched_agent_runs(db):
+    from fastapi import HTTPException
+
+    from app.models import AppUser, CronJob, CronJobRun, Host, Job, JobRun
+    from app.routers.cronjobs import list_cronjobs
+    from app.routers.hosts import host_cve_patch_progress
+    from app.services.jobs import CVE_AUTO_PATCH
+
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="policy-admin", role="admin", password_hash="fixture")
+    other = AppUser(username="other", role="operator", password_hash="fixture")
+    db.add_all([admin, other, Host(agent_id="rhel10", hostname="rhel10"), Host(agent_id="ubuntu", hostname="ubuntu")])
+    db.flush()
+    cron = CronJob(name="CVE-2026-22901", action=CVE_AUTO_PATCH, status="done", run_at=now,
+                   user_id=admin.id, payload={"cve": "CVE-2026-22901"}, selector={"agent_ids": ["rhel10", "ubuntu"]})
+    job = Job(job_key="active", job_type=CVE_AUTO_PATCH, payload={"cve": "CVE-2026-22901"}, selector={})
+    old_job = Job(job_key="old", job_type=CVE_AUTO_PATCH, payload={"cve": "CVE-2026-22900"}, selector={})
+    db.add_all([cron, job, old_job])
+    db.flush()
+    rhel_run = JobRun(job_id=job.id, agent_id="rhel10", status="running", started_at=now)
+    db.add_all([
+        CronJobRun(cron_job_id=cron.id, job_key=job.job_key, status="success"),
+        rhel_run,
+        JobRun(job_id=job.id, agent_id="ubuntu", status="queued"),
+        JobRun(job_id=old_job.id, agent_id="rhel10", status="failed", finished_at=now - timedelta(hours=2)),
+    ])
+    db.commit()
+
+    cron_item = list_cronjobs(db, admin)["items"][0]
+    assert cron_item["status"] == "done"
+    assert cron_item["target_status_counts"] == {"queued": 1, "running": 1}
+    assert cron_item["can_cancel"] is True
+    assert list_cronjobs(db, other)["items"] == []
+    with pytest.raises(HTTPException) as denied:
+        host_cve_patch_progress("rhel10", db, other)
+    assert denied.value.status_code == 404
+
+    progress = host_cve_patch_progress("rhel10", db, admin)
+    assert progress["counts"] == {"queued": 0, "running": 1, "success": 0, "failed": 0, "applied_with_warnings": 0}
+    assert progress["current"] == {"job_id": "active", "cve": "CVE-2026-22901", "status": "running"}
+    rhel_run.status, rhel_run.finished_at = "success", now
+    db.commit()
+
+    assert list_cronjobs(db, admin)["items"][0]["target_status_counts"] == {"queued": 1, "success": 1}
+    progress = host_cve_patch_progress("rhel10", db, admin)
+    assert progress["counts"] == {"queued": 0, "running": 0, "success": 1, "failed": 0, "applied_with_warnings": 0}
+    assert progress["current"] is None
+    assert progress["last_finished"]["job_id"] == "active"
+
+
+    rhel_run.status = "failed"
+    rhel_run.result = {"outcome": "applied"}
+    rhel_run.error = "manual service restart required: dbus-broker.service"
+    db.commit()
+
+    cron_item = list_cronjobs(db, admin)["items"][0]
+    assert cron_item["target_status_counts"] == {"queued": 1, "applied_with_warnings": 1}
+    progress = host_cve_patch_progress("rhel10", db, admin)
+    assert progress["counts"] == {"queued": 0, "running": 0, "success": 0, "failed": 0, "applied_with_warnings": 1}
+    assert progress["last_finished"]["status"] == "applied_with_warnings"
+    assert progress["last_finished"]["warning"] == rhel_run.error
+
+    rhel_run.result = {"outcome": "unconfirmed"}
+    db.commit()
+
+    assert list_cronjobs(db, admin)["items"][0]["target_status_counts"] == {"queued": 1, "failed": 1}
+    assert host_cve_patch_progress("rhel10", db, admin)["counts"]["failed"] == 1
+
+def test_live_report_only_shows_future_times_for_active_cve_plans(db):
+    from app.models import AppUser, CronJob, CVEPatchPolicy, Host
+    from app.routers.cve_patch_policy import _report
+    from app.services.cve_patch_policy import Candidate, _plan
+    from app.services.jobs import CVE_AUTO_PATCH
+
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="policy-reader", role="admin", password_hash="fixture")
+    db.add_all([admin, Host(agent_id="rhel10", hostname="rhel10")])
+    db.flush()
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id, policy.apply_agent_ids = "apply", admin.id, ["rhel10"]
+    states = {
+        "CVE-2026-22900": ("scheduled", now + timedelta(hours=4), "scheduled"),
+        "CVE-2026-22901": ("scheduled", now - timedelta(minutes=5), "dispatch_pending"),
+        "CVE-2026-22902": ("scheduled", now - timedelta(hours=3), "missed_window"),
+        "CVE-2026-22903": ("done", now - timedelta(minutes=10), "dispatched"),
+        "CVE-2026-22904": ("canceled", now - timedelta(minutes=10), "retry_held"),
+    }
+    snapshot = []
+    for cve, (status, time, _) in states.items():
+        cron = CronJob(name=cve, user_id=admin.id, status=status, action=CVE_AUTO_PATCH, run_at=time,
+                       payload={"cve": cve, "policy_revision": policy.revision}, selector={"agent_ids": ["rhel10"]})
+        db.add(cron)
+        db.flush()
+        snapshot.append({"cve": cve, "agent_id": "rhel10", "decision": "previously_planned",
+                         "run_at": time.isoformat(), "cron_id": str(cron.id)})
+    policy.report = {"mode": "apply", "findings": snapshot, "counts": {"previously_planned": len(snapshot)}}
+    db.commit()
+
+    report = _report(db, policy)
+    assert report["counts"] == {value[2]: 1 for value in states.values()}
+    assert policy.report["counts"] == {"previously_planned": len(snapshot)}
+    for finding in report["findings"]:
+        _, due, decision = states[finding["cve"]]
+        assert finding["decision"] == decision
+        assert finding["run_at"] == (due.isoformat() if decision == "scheduled" else None)
+
+    missed = "CVE-2026-22902"
+    candidate = Candidate("rhel10", missed, "repository", 8.0, packages={"expat"}, has_fix=True)
+    [replanned] = _plan(db, policy, [candidate], {"rhel10"}, now)
+    assert replanned["decision"] == "scheduled"
+    assert datetime.fromisoformat(replanned["run_at"]) > now
+    assert replanned["cron_id"] != snapshot[2]["cron_id"]

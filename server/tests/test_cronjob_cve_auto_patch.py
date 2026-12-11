@@ -3,7 +3,9 @@ import importlib
 import json
 import sys
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from uuid import UUID
+from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -87,6 +89,8 @@ def test_cve_schedule_dispatches_targeted_work_and_surfaces_reboot_and_history(m
                 "agent_id": aid, "job_id": job_key, "job_nonce": job["job_nonce"],
                 "status": "failed" if applied else "success", "stdout": json.dumps(result),
             }
+            if applied:
+                event.update(error="manual service restart required: docker.service", stderr="Complete!\n")
             response = client.post("/agent/job-event", json=event)
             assert response.status_code == 200, response.text
 
@@ -97,6 +101,14 @@ def test_cve_schedule_dispatches_targeted_work_and_surfaces_reboot_and_history(m
         assert client.get("/dashboard/notifications", params={"limit": 1}).json()["items"][0]["id"] == notice["id"]
         runs = client.get(f"/cronjobs/{cron_key}/runs").json()["items"]
         assert runs[0]["targets"] == {"applied_with_warnings": 1, "awaiting_fix": 1, "queued": 1, "reboot_required": 1}
+        expected_stderr = ("CVE fix installed with warnings: manual service restart required: docker.service"
+                           "\n\nPackage manager output:\nComplete!\n")
+        stderr = client.get(f"/jobs/{job_key}/runs/qa-apt/stderr.txt")
+        assert stderr.status_code == 200 and stderr.text == expected_stderr
+        archive = client.get(f"/jobs/{job_key}/logs.zip")
+        assert archive.status_code == 200
+        with ZipFile(BytesIO(archive.content)) as logs:
+            assert logs.read("qa-apt/stderr.txt").decode() == expected_stderr
         history = client.get("/reports/cve-patch-history", params={"cve": cve}).json()["items"]
         assert [record["agent_id"] for record in history] == ["qa-apt"]
         assert history[0]["outcome"] == "applied"

@@ -126,6 +126,15 @@
               </details>
             </div>
 
+            <div class="job-progress" id="host-cve-patch-progress" hidden>
+              <div class="job-progress-header">
+                <strong class="job-progress-title"></strong>
+                <a class="job-progress-logs" download hidden>Download logs.zip</a>
+              </div>
+              <div class="job-progress-track"><progress></progress></div>
+              <div class="job-progress-status" role="status"></div>
+            </div>
+
             <div class="host-metrics-heading">
               <h3>Metrics</h3>
               <button class="btn" id="metrics-debug-toggle" type="button" aria-controls="metrics-debug-panel" aria-pressed="false">Metrics debug</button>
@@ -1176,6 +1185,69 @@
 
     <div class="tab-content-custom" id="cronjobs-tab">
       <div class="admin-content">
+        <div class="section-title">Automation</div>
+        <section class="admin-card" id="cve-policy-card" hidden>
+          <div class="admin-card-title">CVE patch policy</div>
+          <div class="admin-card-body">
+            <form id="cve-policy-form">
+              <fieldset id="cve-policy-fields" disabled style="border:0;padding:0;min-width:0;margin:0;">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:0.75rem;">
+                  <label>Mode
+                    <select class="host-search" id="cve-policy-mode">
+                      <option value="dry-run">Dry run</option>
+                      <option value="apply">Apply to selected hosts</option>
+                      <option value="disabled">Disabled</option>
+                    </select>
+                  </label>
+                  <label>Immediate CVSS threshold
+                    <input class="host-search" id="cve-policy-threshold" type="number" min="1" max="10" step="1" required>
+                  </label>
+                  <label>Nightly start
+                    <input class="host-search" id="cve-policy-time" type="time" required>
+                  </label>
+                  <label>Time zone
+                    <input class="host-search" id="cve-policy-zone" maxlength="64" required>
+                  </label>
+                </div>
+                <p class="status-muted" id="cve-policy-mode-help"></p>
+                <p class="status-warn" id="cve-policy-active-mode" hidden></p>
+                <div class="cve-policy-scope">
+                  <section aria-labelledby="cve-policy-hosts-title">
+                    <h3 id="cve-policy-hosts-title">Hosts</h3>
+                    <p class="status-muted">Excluded hosts are skipped in both Dry run and Apply mode.</p>
+                    <ul id="cve-policy-hosts" class="cve-policy-hosts"></ul>
+                    <p class="status-muted" id="cve-policy-host-count" aria-live="polite"></p>
+                    <template id="cve-policy-host-row">
+                      <li class="cve-policy-host-row">
+                        <div class="cve-policy-host-identity">
+                          <strong></strong>
+                          <span class="status-muted"></span>
+                        </div>
+                        <div class="cve-policy-host-options">
+                          <label><input type="checkbox" name="apply_agent_ids"> Allow patching</label>
+                          <label><input type="checkbox" name="excluded_agent_ids"> Exclude</label>
+                        </div>
+                      </li>
+                    </template>
+                  </section>
+                  <label class="cve-policy-cve-exclusions">
+                    <span>Excluded CVE IDs (one per line)</span>
+                    <textarea id="cve-policy-excluded-cves" class="host-search" rows="4" placeholder="CVE-2026-1234"></textarea>
+                  </label>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:0.5rem;">
+                  <button class="btn btn-primary" type="submit">Save policy</button>
+                  <button class="btn" type="button" id="cve-policy-scan">Scan now</button>
+                  <button class="btn" type="button" id="cve-policy-refresh">Refresh report</button>
+                  <a class="btn" href="/cve-patch-policy/report">Download JSON report</a>
+                </div>
+              </fieldset>
+            </form>
+            <p class="status-muted" id="cve-policy-feedback" role="status" aria-live="polite"></p>
+            <div id="cve-policy-report"></div>
+          </div>
+        </section>
+
         <div class="section-title">Cronjobs</div>
         <div class="admin-note" style="margin-bottom:0.75rem;">Scheduled actions run in the timezone shown below. Missed recurring runs are skipped instead of being started later.</div>
 
@@ -1230,7 +1302,7 @@
                 <input id="cron-cve" class="host-search" maxlength="64" placeholder="CVE-2026-66046" aria-describedby="cron-cve-help" />
               </div>
               <div id="cron-cve-help" class="status-muted" style="flex-basis:100%;" hidden>
-                Installs available fixes and restarts affected services. Server reboots require an administrator.
+                Installs available fixes and restarts affected services. Required host reboots run during the maintenance window.
               </div>
               <button class="btn" id="cron-hosts-open" type="button">Choose hosts…</button>
               <button class="btn btn-primary" id="cron-create" type="button">Create (selected hosts)</button>
@@ -1266,11 +1338,11 @@
             <button class="btn" id="cron-refresh" type="button">Reload</button>
           </div>
           <div class="admin-card-body">
-            <div style="overflow-x:auto;">
+            <div class="automation-table-scroll">
               <table class="process-table" style="min-width:900px;">
                 <thead>
                   <tr>
-                    <th>Next run</th>
+                    <th>Scheduled time</th>
                     <th>Name</th>
                     <th>Owner</th>
                     <th>Created</th>
@@ -1285,6 +1357,26 @@
                 </tbody>
               </table>
             </div>
+
+            <section class="cve-cron-preview" id="cve-cron-preview" aria-labelledby="cve-cron-preview-title" hidden>
+              <h3 id="cve-cron-preview-title">CVE patch schedule preview</h3>
+              <p class="status-muted">Dry run shows when fixes would be applied. These plans stay in the preview.</p>
+              <div class="cve-cron-preview-tools">
+                <label for="cve-cron-preview-search">Filter by CVE or host</label>
+                <input class="host-search" id="cve-cron-preview-search" type="search" placeholder="e.g. CVE-2026-1234">
+              </div>
+              <p class="status-muted" id="cve-cron-preview-summary" aria-live="polite"></p>
+              <div style="overflow-x:auto;">
+                <table class="process-table" aria-labelledby="cve-cron-preview-title">
+                  <thead><tr><th scope="col">CVE</th><th scope="col">Host</th><th scope="col">Planned time</th></tr></thead>
+                  <tbody id="cve-cron-preview-rows"></tbody>
+                </table>
+              </div>
+              <div class="cve-cron-preview-tools" id="cve-cron-preview-pages" hidden>
+                <button class="btn" id="cve-cron-preview-prev" type="button">Previous</button>
+                <button class="btn" id="cve-cron-preview-next" type="button">Next</button>
+              </div>
+            </section>
           </div>
         </div>
       </div>

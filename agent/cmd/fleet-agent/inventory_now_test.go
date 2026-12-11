@@ -13,7 +13,7 @@ import (
 
 func TestInventoryNowRequiresServerAcknowledgment(t *testing.T) {
 	path := t.TempDir()
-	dpkgQuery := "#!/bin/sh\nprintf '%s\\n' 'expat|1.0|amd64|installed' 'expat|1.0|i686|installed' 'apache2|2.4.63-1|amd64|config-files' 'apache2-bin|||not-installed'\n"
+	dpkgQuery := "#!/bin/sh\nprintf '%s\\n' 'expat|1.0|amd64|installed|expat|1.0' 'expat|1.0|i686|installed|expat|1.0' 'apache2|2.4.63-1|amd64|config-files' 'apache2-bin|||not-installed'\n"
 	if err := os.WriteFile(filepath.Join(path, "dpkg-query"), []byte(dpkgQuery), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestInventoryNowRequiresServerAcknowledgment(t *testing.T) {
 				}
 				if err := json.NewDecoder(r.Body).Decode(&inventory); err != nil {
 					t.Errorf("decode inventory: %v", err)
-				} else if len(inventory.Packages) != 2 || inventory.Packages[0].Name != "expat" || inventory.Packages[1].Name != "expat" {
+				} else if len(inventory.Packages) != 2 || inventory.Packages[0].Name != "expat" || inventory.Packages[1].Name != "expat" || inventory.Packages[0].SourceName != "expat" {
 					t.Errorf("inventory must include only installed packages: %+v", inventory.Packages)
 				}
 				w.WriteHeader(status)

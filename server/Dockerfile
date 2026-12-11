@@ -1,4 +1,4 @@
-FROM golang:1.27.4 AS enrollment-agent
+FROM golang:1.27.5 AS enrollment-agent
 WORKDIR /src
 COPY agent/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/fleet-agent-amd64 ./cmd/fleet-agent \

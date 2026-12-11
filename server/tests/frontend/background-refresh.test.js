@@ -59,7 +59,10 @@ it('coalesces host inventory refreshes, skips hidden polling, and preserves expl
   vi.useFakeTimers();
   const pending = deferred();
   const load = vi.fn(() => pending.promise);
-  const browser = { document: { hidden: false }, console, getHostListCtx: () => ({}), phase3HostList: { loadHosts: load }, setInterval };
+  const browser = {
+    document: { hidden: false }, console, getHostListCtx: () => ({}),
+    phase3HostList: { loadHosts: load }, loadHostPatchProgress: vi.fn(), setInterval,
+  };
   browser.window = browser;
   vm.createContext(browser);
   vm.runInContext(app.slice(app.indexOf('    let hostsLoadPromise = null;'), app.indexOf('    function initHostFilters()')), browser);

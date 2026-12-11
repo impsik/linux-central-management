@@ -118,7 +118,7 @@ async def _replace_release_lookup(db: AsyncSession, codename: str, cve_map: dict
                 "release": codename,
                 "fixed_version": pkg_info.get("fixed_version", "0"),
                 "status": pkg_info.get("status", "unknown"),
-                "severity": data.get("severity"),
+                "severity": pkg_info.get("severity", rel_data.get("severity", data.get("severity"))),
             })
 
             if len(lookup_rows) >= 5000:
@@ -152,8 +152,12 @@ def _parse_debian_tracker(encoded: bytes, releases: tuple[str, ...]) -> dict:
                 else:
                     continue
                 cve_data = result[release].setdefault(cve, {release: {"packages": {}}})
-                cve_data[release]["packages"][package] = {"fixed_version": fixed, "status": status}
-                if severity := parse_ubuntu_severity(info.get("urgency")):
+                urgency = str(info.get("urgency") or "").strip().lower().removesuffix("**")
+                package_data = {"fixed_version": fixed, "status": status}
+                if urgency:
+                    package_data["severity"] = urgency
+                cve_data[release]["packages"][package] = package_data
+                if severity := parse_ubuntu_severity(urgency):
                     cve_data["severity"] = max(severity, cve_data.get("severity", 0))
     return result
 
@@ -323,6 +327,7 @@ def _parse_definition(elem, codename: str, tests: dict, objects: dict, states: d
         return False
 
     severity = None
+    vendor_rating = None
     if metadata_node is not None:
         for meta_child in metadata_node.iter():
             tag_name = _local_tag(meta_child.tag).lower()
@@ -332,8 +337,14 @@ def _parse_definition(elem, codename: str, tests: dict, objects: dict, states: d
             if tag_name.endswith("severity") or ("cvss" in tag_name and "score" in tag_name):
                 parsed_severity = parse_ubuntu_severity(text)
                 if parsed_severity is not None:
-                    severity = parsed_severity
-                    break
+                    if text.lower() in UBUNTU_PRIORITY_SCORES:
+                        vendor_rating = text.lower()
+                        if severity is None:
+                            severity = parsed_severity
+                    else:
+                        severity = parsed_severity
+                        vendor_rating = None
+                        break
 
     pkgs_for_cve = {}
     nodes_to_visit = [criteria_node]
@@ -377,6 +388,7 @@ def _parse_definition(elem, codename: str, tests: dict, objects: dict, states: d
         master_cve_map[cve_id][codename] = {}
     if severity is not None:
         master_cve_map[cve_id]["severity"] = severity
+        master_cve_map[cve_id][codename]["severity"] = vendor_rating or severity
 
     if "packages" not in master_cve_map[cve_id][codename]:
         master_cve_map[cve_id][codename]["packages"] = {}

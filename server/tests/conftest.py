@@ -28,9 +28,11 @@ def disable_automatic_cve_jobs(monkeypatch):
     # SQLite StaticPool's single connection for background report transactions.
     monkeypatch.setenv("CVE_SYNC_ENABLED", "false")
     monkeypatch.setenv("CVE_REPORTING_ENABLED", "false")
+    monkeypatch.setenv("CVE_PATCH_POLICY_SCAN_SECONDS", "0")
     # Some test modules import app.config during collection; others reload app.*
     # after setting their environment. Cover both without importing the app here.
     config = sys.modules.get("app.config")
     if config is not None:
         monkeypatch.setattr(config.settings, "cve_sync_enabled", False)
         monkeypatch.setattr(config.settings, "cve_reporting_enabled", False)
+        monkeypatch.setattr(config.settings, "cve_patch_policy_scan_seconds", 0)

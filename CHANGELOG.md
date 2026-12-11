@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.0.2] - 2026-12-11
+
+- Add a CVE patch policy with dry-run previews, host and CVE exclusions, and
+  immediate or nightly scheduling based on severity.
+- Restart affected services when safe and reboot selected hosts when required
+  during maintenance windows. Verify the new boot and affected services before
+  marking the maintenance work complete.
+- Show live patching and reboot progress in Cronjobs and on each host. Report
+  installed fixes with follow-up warnings and distinguish upcoming schedules
+  from past decisions.
+
 ## [1.0.1] - 2026-12-05
 
 - Enable daily usage reporting by default. The HTTPS collector receives only a

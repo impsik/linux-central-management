@@ -8,18 +8,25 @@ from hashlib import sha256
 
 from sqlalchemy import delete, select
 
+from app.config import settings
 from app.db import SessionLocal
 from app.models import AppUser, AppUserScope, CVEDefinition, CVEPackage, CVEPackageHistory, Host, HostCVEStatus, HostMetricsSnapshot, HostPackage, HostPackageEvent, HostPackageUpdate, Job, JobRun
 from app.routers.auth import pwd_context
 from app.schemas import PackageHistoryInventory, RebootCheck
 from app.services.hosts import record_reboot_check
+from app.services.jobs import create_job_with_runs
+from app.services.mfa import encrypt_secret
 from app.services.package_history import record_package_history
 
 
-def seed(db, prefix, passwords):
+def seed(db, prefix, passwords, totp_secrets):
     now = datetime.now(timezone.utc)
     for role in ("admin", "operator", "readonly"):
         user = AppUser(username=f"{prefix}-{role}", role=role, password_hash=pwd_context.hash(passwords[role]))
+        if settings.mfa_require_for_privileged and role in totp_secrets:
+            user.mfa_enabled = True
+            user.totp_secret_enc = encrypt_secret(totp_secrets[role])
+            user.mfa_enrolled_at = now
         db.add(user)
         db.flush()
         if role != "admin":
@@ -188,7 +195,7 @@ def main():
     with SessionLocal() as db:
         action = request["action"]
         if action == "seed":
-            seed(db, prefix, request["passwords"])
+            seed(db, prefix, request["passwords"], request.get("totp_secrets", {}))
         elif action == "cve-search":
             token_hash = request["token_hash"]
             if not re.fullmatch(r"[0-9a-f]{64}", token_hash):
@@ -204,6 +211,11 @@ def main():
                 labels={"qa_scope": prefix}, agent_token_hash=token_hash,
                 last_seen=datetime.now(timezone.utc),
             ))
+            create_job_with_runs(
+                db=db, job_type="query-rpm-cves" if distro == "rhel" else "query-pkg-updates",
+                agent_ids=[agent_id], created_by="cve-policy",
+                payload={"refresh": True, "policy_discovery": True}, commit=False,
+            )
         elif action == "inventory":
             seed_inventory(db, prefix)
         elif action == "urgent-packages":

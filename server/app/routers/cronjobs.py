@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -19,7 +19,7 @@ from ..services.db_utils import transaction
 from ..services.user_scopes import filter_agent_ids_for_user
 from ..services.rbac import is_admin, require_admin
 from ..services.cve_patch_history import CVE_ID
-from ..services.jobs import CVE_AUTO_PATCH, fail_queued_cve_patches
+from ..services.jobs import CVE_APPLIED_WITH_WARNINGS, CVE_AUTO_PATCH, cve_patch_outcome, fail_queued_cve_patches
 
 router = APIRouter(prefix="/cronjobs", tags=["cronjobs"])
 
@@ -59,26 +59,47 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
 
     rows = db.execute(q).all()
 
+    cron_ids = [cron.id for cron, _ in rows]
+    ranked = select(
+        CronJobRun.id,
+        func.row_number().over(
+            partition_by=CronJobRun.cron_job_id,
+            order_by=(CronJobRun.created_at.desc(), CronJobRun.id.desc()),
+        ).label("position"),
+    ).where(CronJobRun.cron_job_id.in_(cron_ids)).subquery()
+    latest = {
+        run.cron_job_id: run for run in db.scalars(
+            select(CronJobRun).join(ranked, ranked.c.id == CronJobRun.id).where(ranked.c.position == 1)
+        )
+    } if cron_ids else {}
+    cve_job_keys = [
+        latest[cron.id].job_key for cron, _ in rows
+        if cron.action in (CVE_AUTO_PATCH, "dist-upgrade") and cron.id in latest and latest[cron.id].job_key
+    ]
+    target_counts: dict[str, dict[str, int]] = {}
+    maintenance_counts: dict[str, dict[str, int]] = {}
+    if cve_job_keys:
+        outcome = JobRun.result["outcome"].as_string()
+        maintenance = JobRun.result["maintenance_reboot"]["status"].as_string()
+        for key, status, reported_outcome, reboot_status, count in db.execute(
+            select(Job.job_key, JobRun.status, outcome, maintenance, func.count()).join(JobRun, JobRun.job_id == Job.id)
+            .where(Job.job_key.in_(cve_job_keys)).group_by(Job.job_key, JobRun.status, outcome, maintenance)
+        ):
+            if cve_patch_outcome(status, reported_outcome) == CVE_APPLIED_WITH_WARNINGS:
+                status = CVE_APPLIED_WITH_WARNINGS
+            counts = target_counts.setdefault(key, {})
+            counts[status] = counts.get(status, 0) + count
+            if reboot_status:
+                reboots = maintenance_counts.setdefault(key, {})
+                reboots[reboot_status] = reboots.get(reboot_status, 0) + count
+
     items = []
     for c, owner_username in rows:
-        # one-shot for now: take most recent run
-        last_run = (
-            db.execute(
-                select(CronJobRun)
-                .where(CronJobRun.cron_job_id == c.id)
-                .order_by(CronJobRun.created_at.desc())
-                .limit(1)
-            )
-            .scalars()
-            .first()
+        last_run = latest.get(c.id)
+        counts = target_counts.get(last_run.job_key, {}) if last_run else {}
+        can_cancel = c.status == "scheduled" or (
+            c.action == CVE_AUTO_PATCH and c.status == "done" and counts.get("queued", 0) > 0
         )
-
-        can_cancel = c.status == "scheduled"
-        if c.action == CVE_AUTO_PATCH and c.status == "done" and last_run and last_run.job_key:
-            can_cancel = bool(db.scalar(
-                select(JobRun.id).join(Job, JobRun.job_id == Job.id)
-                .where(Job.job_key == last_run.job_key, JobRun.status == "queued").limit(1)
-            ))
 
         items.append(
             {
@@ -91,6 +112,8 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
                 "selector": c.selector,
                 "status": c.status,
                 "can_cancel": can_cancel,
+                "target_status_counts": counts,
+                "maintenance_status_counts": maintenance_counts.get(last_run.job_key, {}) if last_run else {},
                 "created_at": c.created_at.isoformat() if c.created_at else None,
                 "schedule": (c.payload or {}).get("schedule") or {"kind": "once", "timezone": "UTC"},
                 "last_error": c.last_error,
@@ -321,11 +344,7 @@ def cronjob_runs(cron_id: str, db: Session = Depends(get_db), user=Depends(requi
             counts = summaries.setdefault(key, {})
             if result and (result.get("reboot_check") or {}).get("reboot_required") is True:
                 counts["reboot_required"] = counts.get("reboot_required", 0) + 1
-            outcome = (result or {}).get("outcome")
-            if status == "failed" and outcome == "applied":
-                outcome = "applied_with_warnings"
-            elif status == "failed" or not outcome:
-                outcome = status
+            outcome = cve_patch_outcome(status, (result or {}).get("outcome"))
             counts[outcome] = counts.get(outcome, 0) + 1
 
     return {

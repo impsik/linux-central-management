@@ -3,14 +3,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import secrets
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..db import SessionLocal
 from ..models import (
     AuditLog,
@@ -21,7 +23,8 @@ from ..models import (
     PatchCampaign,
     PatchCampaignHost,
 )
-from ..services.jobs import create_job_with_runs, push_job_to_agents
+from ..services.jobs import CVE_MAINTENANCE_REBOOT, build_agent_job_payload, create_job_with_runs, push_job_to_agents
+from ..services.maintenance import maintenance_window_end
 from ..services.package_manager import package_manager_for_os
 from ..services.targets import resolve_agent_ids
 
@@ -338,10 +341,11 @@ async def _run_campaign_tick() -> None:
                 .where(
                     PatchCampaign.status.in_(["scheduled", "running"]),
                     PatchCampaign.window_start <= now,
-                    PatchCampaign.window_end >= now,
+                    or_(PatchCampaign.window_end >= now, PatchCampaign.created_by == "cron"),
                 )
                 .order_by(PatchCampaign.created_at.asc())
                 .limit(20)
+                .with_for_update(skip_locked=True)
             )
             .scalars()
             .all()
@@ -353,6 +357,10 @@ async def _run_campaign_tick() -> None:
         db.commit()
     finally:
         db.close()
+
+
+def _campaign_end(c: PatchCampaign) -> datetime:
+    return c.window_end.replace(tzinfo=timezone.utc) if c.window_end.tzinfo is None else c.window_end
 
 
 async def _advance_campaign(db: Session, c: PatchCampaign) -> None:
@@ -438,9 +446,16 @@ async def _advance_campaign(db: Session, c: PatchCampaign) -> None:
         or 0
     )
 
-    # Fill free slots (unless rollout paused)
+    # Scheduled campaigns reconcile existing work after the window, but never start another upgrade.
+    window_ended = c.created_by == "cron" and now >= _campaign_end(c)
+    if window_ended:
+        for host in db.scalars(select(PatchCampaignHost).where(
+            PatchCampaignHost.campaign_id == c.id, PatchCampaignHost.status == "queued",
+        )):
+            host.status, host.finished_at = "failed", now
+            host.error = "The maintenance window ended before the package job started"
     free = max(0, int(c.concurrency or 1) - running)
-    if free > 0 and not bool(meta.get("paused")):
+    if free > 0 and not bool(meta.get("paused")) and not window_ended:
         q = select(PatchCampaignHost).where(PatchCampaignHost.campaign_id == c.id, PatchCampaignHost.status == "queued")
         if bool(meta.get("progressive")):
             q = q.where(PatchCampaignHost.ring <= int(meta.get("approved_through_ring") or 0))
@@ -534,7 +549,9 @@ async def _dispatch_host_upgrade(db: Session, c: PatchCampaign, h: PatchCampaign
     job = create_job_with_runs(
         db=db,
         job_type=job_type,
-        payload={"packages": packages, "campaign_id": c.campaign_key},
+        payload={"packages": packages, "campaign_id": c.campaign_key,
+                 **({"scheduled_campaign": True, "run_before_unix": int(_campaign_end(c).timestamp())}
+                    if c.created_by == "cron" else {})},
         agent_ids=[h.agent_id],
         commit=False,
         created_by=c.created_by,
@@ -556,7 +573,7 @@ async def _dispatch_host_upgrade(db: Session, c: PatchCampaign, h: PatchCampaign
     # NOTE: this is synchronous here; safe because it only enqueues in memory.
     await push_job_to_agents(
         agent_ids=[h.agent_id],
-        job_payload_builder=lambda aid: {"job_id": job.job_key, "type": job_type, "packages": packages},
+        job_payload_builder=lambda aid: build_agent_job_payload(job.job, aid),
     )
 
 
@@ -580,6 +597,10 @@ async def _reconcile_host(db: Session, c: PatchCampaign, h: PatchCampaignHost) -
     if not run:
         return
 
+    if c.created_by == "cron" and run.status == "queued" and now >= _campaign_end(c):
+        db.execute(update(JobRun).where(JobRun.id == run.id, JobRun.status == "queued")
+                   .values(status="failed", finished_at=now, error="The maintenance window ended before installation"))
+        db.refresh(run)
     if run.status in ("queued", "running"):
         return
 
@@ -608,7 +629,8 @@ async def _reconcile_host(db: Session, c: PatchCampaign, h: PatchCampaignHost) -
         check_job = create_job_with_runs(
             db=db,
             job_type="check-reboot",
-            payload={"campaign_id": c.campaign_key},
+            payload={"campaign_id": c.campaign_key, "scheduled_maintenance": c.created_by == "cron",
+                     "run_before_unix": int(_campaign_end(c).timestamp())},
             agent_ids=[h.agent_id],
             commit=False,
             created_by=c.created_by,
@@ -617,7 +639,7 @@ async def _reconcile_host(db: Session, c: PatchCampaign, h: PatchCampaignHost) -
 
         await push_job_to_agents(
             agent_ids=[h.agent_id],
-            job_payload_builder=lambda aid: {"job_id": check_job.job_key, "type": "check-reboot"},
+            job_payload_builder=lambda aid: build_agent_job_payload(check_job.job, aid),
         )
         return
 
@@ -632,6 +654,7 @@ async def _reconcile_host(db: Session, c: PatchCampaign, h: PatchCampaignHost) -
         return
 
     reboot_required = None
+    data = {}
     if check_run.status == "success" and (check_run.stdout or "").strip():
         with suppress(Exception):
             data = json.loads(check_run.stdout or "{}")
@@ -645,16 +668,45 @@ async def _reconcile_host(db: Session, c: PatchCampaign, h: PatchCampaignHost) -
         return
 
     if not reboot_required:
-        h.status = "success"
+        h.status = "failed" if data.get("service_check_error") else "success"
+        h.error = data.get("service_check_error")
         h.finished_at = now
         return
 
-    # Dispatch reboot job if required and not yet dispatched
     if not h.job_key_reboot:
+        reboot_type = "reboot"
+        payload = {"campaign_id": c.campaign_key}
+        if c.created_by == "cron":
+            end = _campaign_end(c)
+            if settings.maintenance_window_enabled:
+                configured_end = maintenance_window_end(now)
+                if configured_end is None and now < end:
+                    return
+                if configured_end:
+                    end = min(end, configured_end)
+            if end < now + timedelta(seconds=90):
+                h.status, h.finished_at = "failed", now
+                h.error = "No time remains in the approved maintenance window for reboot"
+                return
+            boot_id = data.get("boot_id")
+            if not isinstance(boot_id, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", boot_id):
+                h.status, h.finished_at = "failed", now
+                h.error = "The agent must be updated before it can verify a scheduled reboot"
+                return
+            reboot_type = CVE_MAINTENANCE_REBOOT
+            services = data.get("verify_services", [])
+            if (not isinstance(services, list) or len(services) > 100
+                    or any(not isinstance(service, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:@-]*\.service", service)
+                           for service in services)):
+                h.status, h.finished_at = "failed", now
+                h.error = "Agent returned invalid services to verify after the reboot"
+                return
+            payload.update(previous_boot_id=boot_id, verify_services=services,
+                           run_before_unix=int(end.timestamp()))
         reboot_job = create_job_with_runs(
             db=db,
-            job_type="reboot",
-            payload={"campaign_id": c.campaign_key},
+            job_type=reboot_type,
+            payload=payload,
             agent_ids=[h.agent_id],
             commit=False,
             created_by=c.created_by,
@@ -663,7 +715,7 @@ async def _reconcile_host(db: Session, c: PatchCampaign, h: PatchCampaignHost) -
 
         await push_job_to_agents(
             agent_ids=[h.agent_id],
-            job_payload_builder=lambda aid: {"job_id": reboot_job.job_key, "type": "reboot"},
+            job_payload_builder=lambda aid: build_agent_job_payload(reboot_job.job, aid),
         )
         return
 

@@ -1,0 +1,351 @@
+import json
+import os
+
+import pytest
+
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as ec
+
+
+def test_cve_policy_is_admin_only_and_exports_report(open_role_portal):
+    with open_role_portal("admin") as page:
+        page.click("nav-cronjobs")
+        page.visible("cve-policy-card")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        config = page.get("/cve-patch-policy")
+        assert config["status"] == 200
+        assert page.element("cve-policy-mode").get_attribute("value") == config["body"]["config"]["mode"]
+        assert page.element("cve-policy-zone").get_attribute("value") == config["body"]["config"]["timezone"]
+        report = page.get("/cve-patch-policy/report")
+        assert report["status"] == 200
+        assert report["body"]["policy"] == config["body"]["config"]
+        page.browser.find_element(By.LINK_TEXT, "Download JSON report").click()
+        downloaded = page.downloads / "cve-patch-report.json"
+        page.wait(lambda driver: downloaded.is_file(), message="The CVE policy report was not downloaded")
+        assert json.loads(downloaded.read_text())["policy"] == config["body"]["config"]
+
+    with open_role_portal("operator") as page:
+        assert page.get("/cve-patch-policy")["status"] == 403
+        assert page.get("/cve-patch-policy/report")["status"] == 403
+        assert not page.element("cve-policy-card").is_displayed()
+        assert not page.element("cve-cron-preview").is_displayed()
+
+
+def test_cve_policy_host_choices_are_clear_and_exclusive(open_role_portal):
+    from selenium.webdriver.common.keys import Keys
+    from selenium.webdriver.support.ui import Select
+
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        rows = page.wait(ec.visibility_of_any_elements_located((By.CSS_SELECTOR, "#cve-policy-hosts .cve-policy-host-row")))
+        assert len(rows) >= 2
+        config = page.get("/cve-patch-policy")["body"]["config"]
+
+        # Capture the proposed settings in Brave. Applying a draft in this test
+        # must never change the shared test portal or start a patch.
+        page.browser.execute_script("""
+            const fetchOriginal = window.fetch;
+            const baseline = arguments[0];
+            window.fetch = function(input, options) {
+                if (input === '/cve-patch-policy' && options?.method === 'PUT') {
+                    window.cvePolicyTestDraft = JSON.parse(options.body);
+                    return Promise.resolve(Response.json(baseline));
+                }
+                return fetchOriginal.call(window, input, options);
+            };
+        """, page.get("/cve-patch-policy")["body"])
+        mode = Select(page.element("cve-policy-mode"))
+        mode.select_by_value("apply")
+        if config["mode"] == "dry-run":
+            assert "Dry run is still active" in page.visible("cve-policy-active-mode").text
+
+        slave, other = rows[:2]
+        allow = slave.find_element(By.NAME, "apply_agent_ids")
+        exclude = slave.find_element(By.NAME, "excluded_agent_ids")
+        other_allow = other.find_element(By.NAME, "apply_agent_ids")
+        if not allow.is_selected():
+            allow.click()
+        if not other_allow.is_selected():
+            other_allow.send_keys(Keys.SPACE)
+        assert allow.is_selected() and other_allow.is_selected()
+        exclude.click()
+        assert exclude.is_selected() and not allow.is_selected()
+        assert other_allow.is_selected()
+
+        for width in (320, 1280):
+            page.browser.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": 800, "deviceScaleFactor": 1, "mobile": False,
+            })
+            assert page.browser.execute_script("""
+                const list = document.getElementById('cve-policy-hosts');
+                const bounds = list.getBoundingClientRect();
+                return Array.from(list.querySelectorAll('label')).every(label => {
+                    const rect = label.getBoundingClientRect();
+                    return rect.left >= bounds.left && rect.right <= bounds.right;
+                });
+            """), f"Host choices must fit inside the list at {width}px"
+        page.browser.execute_cdp_cmd("Emulation.clearDeviceMetricsOverride", {})
+
+        page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-form button[type=submit]").click()
+        draft = page.wait(lambda driver: driver.execute_script("return window.cvePolicyTestDraft"))
+        excluded_id = exclude.get_attribute("value")
+        assert excluded_id in draft["excluded_agent_ids"]
+        assert excluded_id not in draft["apply_agent_ids"]
+        assert other_allow.get_attribute("value") in draft["apply_agent_ids"]
+        assert page.get("/cve-patch-policy")["body"]["config"] == config
+
+
+def test_cve_policy_dry_run_previews_real_host(open_role_portal):
+    hostname = os.environ.get("GUARDIAN_UI_CVE_PREVIEW_HOST")
+    if not hostname:
+        pytest.skip("Set GUARDIAN_UI_CVE_PREVIEW_HOST to a test host with known available fixes.")
+
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.visible("cve-cron-preview")
+        baseline = page.get("/cve-patch-policy")["body"]
+        assert baseline["config"]["mode"] == "dry-run"
+        target = next(host for host in baseline["hosts"] if host["hostname"] == hostname)
+        cron_ids = {row["id"] for row in page.get("/cronjobs")["body"]["items"]}
+
+        page.click("cve-policy-scan")
+        page.text("cve-policy-feedback", "Scan report updated.", timeout=40)
+        report = page.get("/cve-patch-policy")["body"]["report"]
+        assert report["mode"] == "dry-run"
+        assert report["generated_at"] != baseline["report"].get("generated_at")
+        plans = [row for row in report["findings"] if row["agent_id"] == target["agent_id"] and row["run_at"]]
+        immediately = next(row for row in plans if row["decision"] == "immediate")
+        nightly = next(row for row in plans if row["decision"] == "scheduled")
+
+        page.enter("cve-cron-preview-search", hostname)
+        page.text("cve-cron-preview-rows", hostname)
+        page.text("cve-cron-preview-summary", baseline["config"]["timezone"])
+        for plan, timing in ((immediately, "Immediately on confirmation"), (nightly, "Scheduled window")):
+            page.enter("cve-cron-preview-search", plan["cve"])
+            cve_literal = json.dumps(plan["cve"])
+            xpath = f'//*[@id="cve-cron-preview-rows"]//tr[td/code[normalize-space()={cve_literal}]]'
+            rows = page.wait(ec.visibility_of_any_elements_located((By.XPATH, xpath)))
+            row = next(item for item in rows if hostname == item.find_elements(By.TAG_NAME, "td")[1].text.splitlines()[0])
+            assert timing in row.text
+            assert row.find_element(By.TAG_NAME, "time").get_dom_attribute("datetime") == plan["run_at"]
+
+        assert {row["id"] for row in page.get("/cronjobs")["body"]["items"]} == cron_ids
+
+def open_target_host(page, target):
+    page.nav("nav-hosts", "hosts-table-tab")
+    agent_id = target["agent_id"]
+    page.enter("host-search", agent_id)
+    row = (By.XPATH, f'//tbody[@id="hosts-table-body"]//td[contains(@class,"host-col-name")][.//*[normalize-space()={json.dumps(agent_id)}]]')
+    page.wait(ec.element_to_be_clickable(row)).click()
+    page.text("host-overview-ip", target["ip_address"])
+
+
+def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
+    from selenium.webdriver.support.ui import Select
+
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        baseline = page.get("/cve-patch-policy")["body"]
+        target = next((host for host in baseline["hosts"] if host["hostname"] == "rhel10"), None)
+        if target is None:
+            pytest.skip("This scenario uses the enrolled rhel10 host.")
+        agent_id = target["agent_id"]
+
+        # Replay asynchronous results for the real host in Brave so the test
+        # can exercise every state without changing the saved fleet policy.
+        page.browser.execute_script("""
+            const [baseline, host] = arguments;
+            const original = window.fetch.bind(window);
+            const cve = 'CVE-2026-99995';
+            const cronId = 'cve-progress-test';
+            const jobKey = 'cve-progress-test-job';
+            const mock = window.cveProgressTest = { phase: 'idle', statuses: { queued: 1 } };
+            const response = body => Promise.resolve(Response.json(body));
+            window.fetch = (input, options) => {
+                if (input === '/cve-patch-policy' && options?.method === 'PUT') {
+                    const draft = JSON.parse(options.body);
+                    mock.config = { ...draft, revision: draft.revision + 1 };
+                    mock.phase = 'waiting';
+                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report: {} });
+                }
+                if (input === '/cve-patch-policy' && mock.config) {
+                    const report = { mode: 'apply' };
+                    if (mock.phase !== 'waiting') {
+                        report.generated_at = '2026-12-11T19:00:00Z';
+                        report.hosts = [{ ...host, state: mock.phase === 'discovery' ? 'awaiting_repository_scan' : 'ready' }];
+                        report.counts = mock.phase === 'discovery' ? {} : { immediate: 1 };
+                    }
+                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report });
+                }
+                if (input === '/cronjobs' && mock.config) {
+                    const item = {
+                        id: cronId, name: cve, action: 'cve-auto-patch', cve, status: 'done',
+                        selector: { agent_ids: [host.agent_id] }, target_status_counts: mock.statuses,
+                        latest_run: { job_key: jobKey },
+                    };
+                    return response({ can_schedule_cve_patch: true, items: mock.phase === 'planned' ? [item] : [] });
+                }
+                if (input === '/hosts/' + encodeURIComponent(host.agent_id) + '/cve-patch-progress' && mock.config) {
+                    const counts = { queued: 0, running: 0, success: 0, failed: 0, ...mock.statuses };
+                    return response({
+                        counts,
+                        current: counts.running ? { cve, job_id: jobKey, status: 'running' } : null,
+                        last_finished: counts.success ? { cve, job_id: jobKey, status: 'success' } : null,
+                    });
+                }
+                return original(input, options);
+            };
+        """, baseline, target)
+
+        Select(page.element("cve-policy-mode")).select_by_value("apply")
+        checkbox = page.browser.find_element(By.CSS_SELECTOR, f'#cve-policy-hosts [name="apply_agent_ids"][value="{agent_id}"]')
+        if not checkbox.is_selected():
+            checkbox.click()
+        page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-form button[type=submit]").click()
+        page.text("cve-policy-report", "Waiting for the first policy scan")
+        page.browser.execute_script("window.cveProgressTest.phase = 'discovery'")
+        page.text("cve-policy-report", "Waiting for host scan results")
+        page.browser.execute_script("window.cveProgressTest.phase = 'planned'")
+        page.text("cve-policy-report", "1 immediate")
+        page.text("cronjobs-table", "CVE-2026-99995")
+        page.text("cronjobs-table", "Queued · 0/1 hosts finished")
+
+        page.browser.execute_script("window.cveProgressTest.statuses = { running: 1 }")
+        page.text("cronjobs-table", "Running · 0/1 hosts finished")
+        cron_bar = page.browser.find_element(By.CSS_SELECTOR, '#cronjobs-table tr[data-cron-id="cve-progress-test"] progress')
+        assert cron_bar.is_displayed()
+        assert cron_bar.get_property("value") == 0
+
+        open_target_host(page, target)
+        panel = page.visible("host-cve-patch-progress")
+        page.text("host-cve-patch-progress", "CVE-2026-99995")
+        page.text("host-cve-patch-progress", "1 running")
+        assert panel.get_dom_attribute("data-outcome") == "active"
+        assert panel.find_element(By.CSS_SELECTOR, ".job-progress-logs").get_dom_attribute("href") == "/jobs/cve-progress-test-job/logs.zip"
+        page.browser.execute_script("window.cveProgressTest.statuses = { success: 1 }")
+        page.text("host-cve-patch-progress", "1/1 jobs finished")
+        assert panel.get_dom_attribute("data-outcome") == "success"
+        assert panel.find_element(By.TAG_NAME, "progress").get_property("value") == 1
+
+
+def test_cve_progress_shows_real_rhel_host_jobs(open_role_portal):
+    hostname = os.environ.get("GUARDIAN_UI_CVE_PROGRESS_HOST")
+    if not hostname:
+        pytest.skip("Set GUARDIAN_UI_CVE_PROGRESS_HOST to a test host with active or recent CVE patch jobs.")
+
+    with open_role_portal("admin") as page:
+        config = page.get("/cve-patch-policy")["body"]
+        target = next(host for host in config["hosts"] if host["hostname"] == hostname)
+        open_target_host(page, target)
+        agent_id = target["agent_id"]
+        response = page.get(f"/hosts/{agent_id}/cve-patch-progress")
+        assert response["status"] == 200
+        assert sum(response["body"]["counts"].values()) > 0
+        panel = page.visible("host-cve-patch-progress")
+        assert panel.find_element(By.TAG_NAME, "progress").is_displayed()
+        assert panel.find_element(By.CSS_SELECTOR, ".job-progress-title").text.startswith("CVE patching")
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        crons = [
+            item for item in page.get("/cronjobs")["body"]["items"]
+            if agent_id in item["selector"]["agent_ids"] and item["target_status_counts"]
+        ]
+        assert crons
+        page.enter("cron-filter-search", crons[0]["name"])
+        locator = (By.CSS_SELECTOR, f'#cronjobs-table tr[data-cron-id="{crons[0]["id"]}"] progress')
+        page.wait(ec.visibility_of_element_located(locator))
+
+
+def test_cve_progress_shows_real_install_with_warnings(open_role_portal):
+    job_id = os.environ.get("GUARDIAN_UI_CVE_WARNING_JOB")
+    if not job_id:
+        pytest.skip("Set GUARDIAN_UI_CVE_WARNING_JOB to a recent patch installed with a post-install warning.")
+
+    with open_role_portal("admin") as page:
+        job = page.get(f"/jobs/{job_id}")["body"]
+        agent_id = job["runs"][0]["agent_id"]
+        target = next(host for host in page.get("/cve-patch-policy")["body"]["hosts"] if host["agent_id"] == agent_id)
+        open_target_host(page, target)
+        panel = page.visible("host-cve-patch-progress")
+        page.text("host-cve-patch-progress", "installed with warnings")
+        page.text("host-cve-patch-progress", job["runs"][0]["error"])
+        assert panel.get_dom_attribute("data-outcome") == "warning"
+        meter = panel.find_element(By.TAG_NAME, "progress")
+        assert meter.get_property("value") == meter.get_property("max")
+
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        cron_id = job["payload"]["cronjob_id"]
+        page.enter("cron-filter-search", job["payload"]["cve"])
+        locator = (By.CSS_SELECTOR, f'#cronjobs-table tr[data-cron-id="{cron_id}"] .cron-target-progress')
+        row = page.wait(ec.visibility_of_element_located(locator))
+        assert "Installed with warnings" in row.text
+        assert row.get_dom_attribute("data-outcome") == "warning"
+        assert not any("failed" in line for line in row.text.splitlines())
+
+        stderr = page.browser.execute_async_script("""
+            const [path, done] = arguments;
+            fetch(path).then(async response => done({ status: response.status, text: await response.text() }))
+              .catch(error => done({ error: String(error) }));
+        """, f"/jobs/{job_id}/runs/{agent_id}/stderr.txt")
+        assert stderr["status"] == 200
+        assert stderr["text"].startswith(f'CVE fix installed with warnings: {job["runs"][0]["error"]}\n')
+        assert "Package manager output" in stderr["text"] and "Complete!" in stderr["text"]
+
+def test_cve_policy_and_cronjob_lists_filter_and_page_real_schedules(open_role_portal):
+    from datetime import datetime, timezone
+
+    from selenium.webdriver.support.ui import Select
+
+    hostname = os.environ.get("GUARDIAN_UI_CVE_REVIEW_HOST")
+    if not hostname:
+        pytest.skip("Set GUARDIAN_UI_CVE_REVIEW_HOST to a test host with scheduled CVE work.")
+
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        report = page.get("/cve-patch-policy")["body"]
+        assert report["config"]["mode"] == "apply"
+        target = next(host for host in report["hosts"] if host["hostname"] == hostname)
+        schedules = [row for row in report["report"]["findings"]
+                     if row["agent_id"] == target["agent_id"] and row["decision"] == "scheduled"]
+        assert len(schedules) > 10
+        page.visible("cve-policy-decisions")
+        page.enter("cve-policy-decision-search", hostname)
+        page.text("cve-policy-decision-summary", "1–10 of")
+        page.click("cve-policy-decision-next")
+        page.text("cve-policy-decision-summary", "11–")
+        rows = page.browser.find_elements(By.CSS_SELECTOR, "#cve-policy-decision-rows tr[data-decision]")
+        assert len(rows) <= 10
+        for row in rows:
+            time = row.find_element(By.TAG_NAME, "time").get_dom_attribute("datetime")
+            assert datetime.fromisoformat(time) > datetime.now(timezone.utc)
+            assert "Already planned" not in row.text
+
+        cve = schedules[0]["cve"]
+        page.enter("cve-policy-decision-search", cve)
+        page.text("cve-policy-decision-summary", "1–1 of 1")
+        page.text("cve-policy-decision-rows", cve)
+        Select(page.element("cve-policy-decision-filter")).select_by_value("history")
+        page.text("cve-policy-decision-summary", "0 matching findings")
+
+        Select(page.element("cron-filter-status")).select_by_value("scheduled")
+        page.enter("cron-filter-search", hostname)
+        page.text("cron-list-summary", "1–15 of")
+        page.click("cron-list-next")
+        page.text("cron-list-summary", "16–")
+        page.enter("cron-filter-search", cve)
+        page.text("cronjobs-table", cve)
+        assert len(page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table tr[data-cron-id]")) <= 15
+
+        for width in (320, 1280):
+            page.browser.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": 800, "deviceScaleFactor": 1, "mobile": False,
+            })
+            assert page.browser.execute_script("""
+                return Array.from(document.querySelectorAll('#cronjobs-tab .automation-list-controls label')).every(label => {
+                  const panel = label.closest('.admin-card');
+                  if (!panel) return true;
+                  const bounds = panel.getBoundingClientRect();
+                  const rect = label.getBoundingClientRect();
+                  return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+                });
+            """), f"Search controls overflowed their cards at {width}px"
