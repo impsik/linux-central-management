@@ -17,7 +17,9 @@ from ..deps import require_ui_user
 from ..models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun
 from ..services.audit import log_event
 from ..services.cve_patch_history import CVE_ID
-from ..services.cve_patch_policy import POLICY_ID, cancel_policy_work, cron_plan_state, lock_policy, utc
+from ..services.cve_patch_policy import (
+    POLICY_ID, cancel_policy_work, cron_plan_state, lock_policy, next_policy_nightly_run, utc,
+)
 from ..services.db_utils import transaction
 from ..services.jobs import CVE_AUTO_PATCH
 from ..services.rbac import require_admin
@@ -94,9 +96,15 @@ def get_policy(db: Session = Depends(get_db), user: AppUser = Depends(_require_p
     hosts = [{"agent_id": aid, "hostname": name, "ip_address": address} for aid, name, address in db.execute(
         select(Host.agent_id, Host.hostname, Host.ip_address).order_by(Host.hostname, Host.agent_id)
     )]
+    scanner_enabled = settings.cve_patch_policy_scan_seconds > 0
+    next_nightly = (
+        utc(next_policy_nightly_run(datetime.now(timezone.utc), policy)).isoformat()
+        if scanner_enabled and policy.mode != "disabled" else None
+    )
     return {
         "config": PolicyConfig.model_validate(policy, from_attributes=True),
-        "scanner_enabled": settings.cve_patch_policy_scan_seconds > 0,
+        "scanner_enabled": scanner_enabled,
+        "next_nightly_run_at": next_nightly,
         "hosts": hosts,
         "report": _report(db, policy),
     }

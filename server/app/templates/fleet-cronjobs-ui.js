@@ -367,6 +367,14 @@
       byId('fields').disabled = saving;
       byId('scan').disabled = !scannerEnabled || savedMode === 'disabled';
       if (!scannerEnabled) feedback.textContent = 'Policy scanning is disabled by the server configuration.';
+      const nightlyHint = byId('next-nightly');
+      const nextNightly = data.next_nightly_run_at;
+      nightlyHint.hidden = !nextNightly;
+      if (nextNightly) {
+        const time = nightlyHint.querySelector('time');
+        time.dateTime = nextNightly;
+        time.textContent = `${formatInTimezone(nextNightly, config.timezone)} ${config.timezone}`;
+      }
       renderReport(data.report, data.hosts, config.timezone);
       renderDecisions(data.report, data.hosts, config.timezone);
       renderPreview(data.report, data.hosts, config);
@@ -688,7 +696,15 @@
     const nameEl = document.getElementById('cron-name');
     const timezoneHint = document.getElementById('cron-timezone-hint');
     if (timezoneHint) timezoneHint.textContent = `Timezone: ${browserTimezone()}`;
-    if (runAtEl) runAtEl.min = localDatetimeValue(new Date(Date.now() + 60 * 1000));
+    if (runAtEl) {
+      const updateMin = () => {
+        const minute = 60 * 1000;
+        const firstValidMinute = Math.ceil((Date.now() + minute) / minute) * minute;
+        runAtEl.min = localDatetimeValue(new Date(firstValidMinute));
+      };
+      updateMin();
+      runAtEl.addEventListener('focus', updateMin);
+    }
 
     function apply() {
       const kind = kindEl?.value || 'once';

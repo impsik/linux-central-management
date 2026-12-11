@@ -257,6 +257,18 @@ def test_automation_host_picker_and_schedule(page):
     Select(page.element("cron-action")).select_by_value("inventory-now")
     name = "qa-inventory-" + secrets.token_hex(6)
     page.enter("cron-name", name)
+    assert page.browser.execute_script("""
+        const time = new Date(Date.now() - 3600000);
+        time.setMinutes(time.getMinutes() - time.getTimezoneOffset());
+        const field = document.getElementById('cron-run-at');
+        field.focus();
+        field.value = time.toISOString().slice(0, 16);
+        return field.validity.rangeUnderflow;
+    """)
+    page.click("cron-create")
+    page.text("toast-container", "Scheduled time must be at least 1 minute in the future")
+    assert not any(item["name"] == name for item in page.get("/cronjobs")["body"]["items"])
+
     page.browser.execute_script(
         """
         const time = new Date(Date.now() + 7 * 86400000);

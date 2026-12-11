@@ -1203,13 +1203,14 @@
                     <input class="host-search" id="cve-policy-threshold" type="number" min="1" max="10" step="1" required>
                   </label>
                   <label>Nightly start
-                    <input class="host-search" id="cve-policy-time" type="time" required>
+                    <input class="host-search" id="cve-policy-time" type="time" aria-describedby="cve-policy-next-nightly" required>
                   </label>
                   <label>Time zone
                     <input class="host-search" id="cve-policy-zone" maxlength="64" required>
                   </label>
                 </div>
                 <p class="status-muted" id="cve-policy-mode-help"></p>
+                <p class="status-muted" id="cve-policy-next-nightly" hidden>Next nightly start under the saved policy <time></time></p>
                 <p class="status-warn" id="cve-policy-active-mode" hidden></p>
                 <div class="cve-policy-scope">
                   <section aria-labelledby="cve-policy-hosts-title">

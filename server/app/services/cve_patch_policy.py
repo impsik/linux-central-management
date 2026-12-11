@@ -57,6 +57,13 @@ def next_nightly_run(now: datetime, timezone_name: str, night_time: str) -> date
     return candidate
 
 
+def next_policy_nightly_run(now: datetime, policy: CVEPatchPolicy) -> datetime:
+    start = next_nightly_run(now, policy.timezone, policy.night_time)
+    if is_action_guarded(CVE_AUTO_PATCH):
+        return next_maintenance_window_start(start) or start
+    return start
+
+
 def lock_policy(db: Session) -> CVEPatchPolicy | None:
     return db.scalar(
         select(CVEPatchPolicy).where(CVEPatchPolicy.id == POLICY_ID)
@@ -276,7 +283,7 @@ def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime)
 
 
 def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], eligible: set[str], now: datetime) -> list[dict]:
-    night = next_nightly_run(now, policy.timezone, policy.night_time)
+    night = next_policy_nightly_run(now, policy)
     allow = set(policy.apply_agent_ids)
     excluded = set(policy.excluded_cves)
     owner = db.get(AppUser, policy.owner_id) if policy.mode == "apply" and policy.owner_id is not None else None
@@ -291,7 +298,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             else entry.score is not None and entry.score >= policy.immediate_score
         )
         due = now if immediate else night
-        if guard and not is_within_maintenance_window(due):
+        if immediate and guard and not is_within_maintenance_window(due):
             due = next_maintenance_window_start(due) or due
         decision = "immediate" if immediate and due <= now else "scheduled"
         row = dict(cve=entry.cve, agent_id=entry.agent_id, source=entry.source, severity=None if entry.vendor_severity else entry.score,

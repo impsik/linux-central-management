@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime, timezone
 
 import pytest
 
@@ -16,6 +17,12 @@ def test_cve_policy_is_admin_only_and_exports_report(open_role_portal):
         assert config["status"] == 200
         assert page.element("cve-policy-mode").get_attribute("value") == config["body"]["config"]["mode"]
         assert page.element("cve-policy-zone").get_attribute("value") == config["body"]["config"]["timezone"]
+        next_nightly = config["body"]["next_nightly_run_at"]
+        if next_nightly:
+            hint = page.visible("cve-policy-next-nightly")
+            assert hint.find_element(By.TAG_NAME, "time").get_dom_attribute("datetime") == next_nightly
+            assert datetime.fromisoformat(next_nightly) > datetime.now(timezone.utc)
+            assert config["body"]["config"]["timezone"] in hint.text
         report = page.get("/cve-patch-policy/report")
         assert report["status"] == 200
         assert report["body"]["policy"] == config["body"]["config"]

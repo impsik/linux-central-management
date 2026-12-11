@@ -29,6 +29,35 @@ def test_nightly_uses_tallinn_wall_clock(day, expected):
     assert next_nightly_run(datetime.fromisoformat(day), "Europe/Tallinn", "02:00").isoformat() == expected
 
 
+def test_policy_reports_next_nightly_start_after_today_has_passed(db, monkeypatch):
+    from app.config import settings
+    from app.models import CVEPatchPolicy
+    from app.routers import cve_patch_policy
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 11, 20, 9, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(cve_patch_policy, "datetime", FrozenDatetime)
+    monkeypatch.setattr(settings, "cve_patch_policy_scan_seconds", 300)
+    monkeypatch.setattr(settings, "maintenance_window_enabled", False)
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.night_time, policy.timezone = "19:13", "Europe/Tallinn"
+
+    assert cve_patch_policy.get_policy(db, None)["next_nightly_run_at"] == "2026-12-12T17:13:00+00:00"
+
+    monkeypatch.setattr(settings, "maintenance_window_enabled", True)
+    monkeypatch.setattr(settings, "maintenance_window_guarded_actions", "cve-auto-patch")
+    monkeypatch.setattr(settings, "maintenance_window_start_hhmm", "20:00")
+    monkeypatch.setattr(settings, "maintenance_window_end_hhmm", "21:00")
+    monkeypatch.setattr(settings, "maintenance_window_timezone", "Europe/Tallinn")
+    assert cve_patch_policy.get_policy(db, None)["next_nightly_run_at"] == "2026-12-12T18:00:00+00:00"
+
+    policy.mode = "disabled"
+    assert cve_patch_policy.get_policy(db, None)["next_nightly_run_at"] is None
+
+
 def test_read_only_discovery_and_dry_run_from_native_sources(db):
     from app.models import CronJob, CVEDefinition, CVEPackage, CVEPatchPolicy, Host, HostPackage, HostPackageUpdate, Job, JobRun
     from app.services.cve_patch_policy import APT_REFRESH, RPM_DISCOVERY, scan_policy

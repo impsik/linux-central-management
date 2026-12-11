@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta, time
+from datetime import date, datetime, time, timedelta, timezone
 
 import calendar
 import uuid
@@ -185,14 +185,14 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
         except Exception:
             raise HTTPException(400, "invalid time_hhmm")
 
-        def _candidate_for_date(d):
-            return datetime(d.year, d.month, d.day, tod.hour, tod.minute, 0, tzinfo=tz)
+        def _candidate_for_date(d: date) -> datetime:
+            return datetime.combine(d, tod, tzinfo=tz).astimezone(timezone.utc)
 
         if schedule_kind == "daily":
             cand = _candidate_for_date(now_local.date())
-            if cand <= now_local:
+            if cand <= now_utc:
                 cand = _candidate_for_date(now_local.date() + timedelta(days=1))
-            run_at = cand.astimezone(timezone.utc)
+            run_at = cand
 
         elif schedule_kind == "weekly":
             if payload.weekday is None:
@@ -202,9 +202,9 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
             delta = (target_wd - now_local.weekday()) % 7
             cand_date = now_local.date() + timedelta(days=delta)
             cand = _candidate_for_date(cand_date)
-            if cand <= now_local:
+            if cand <= now_utc:
                 cand = _candidate_for_date(cand_date + timedelta(days=7))
-            run_at = cand.astimezone(timezone.utc)
+            run_at = cand
 
         elif schedule_kind == "monthly":
             if payload.day_of_month is None:
@@ -215,8 +215,8 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
             m = now_local.month
             last_day = calendar.monthrange(y, m)[1]
             day = min(dom, last_day)
-            cand = datetime(y, m, day, tod.hour, tod.minute, 0, tzinfo=tz)
-            if cand <= now_local:
+            cand = _candidate_for_date(date(y, m, day))
+            if cand <= now_utc:
                 # next month
                 m += 1
                 if m == 13:
@@ -224,8 +224,8 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
                     y += 1
                 last_day = calendar.monthrange(y, m)[1]
                 day = min(dom, last_day)
-                cand = datetime(y, m, day, tod.hour, tod.minute, 0, tzinfo=tz)
-            run_at = cand.astimezone(timezone.utc)
+                cand = _candidate_for_date(date(y, m, day))
+            run_at = cand
 
         else:
             raise HTTPException(400, "invalid schedule_kind")
