@@ -34,6 +34,17 @@
     };
   }
 
+  const maintenanceRebootLabels = {
+    pending: 'Waiting for the maintenance reboot',
+    queued: 'Waiting for reboot confirmation',
+    verified: 'Reboot and service health verified',
+    agent_update_required: 'Agent update required for automatic reboot',
+    expired: 'Maintenance window ended before reboot',
+    canceled: 'Maintenance reboot canceled',
+    failed: 'Reboot verification failed',
+    superseded: 'Covered by a newer maintenance check',
+  };
+
   const cvePolicyLabels = {
     immediate: 'Immediate', scheduled: 'Scheduled', excluded: 'Excluded',
     dispatch_pending: 'Awaiting dispatch', missed_window: 'Dispatch window missed',
@@ -244,7 +255,7 @@
     const updateHelp = () => {
       help.textContent = {
         'dry-run': 'Plans patches for all supported hosts except exclusions. Only package metadata is refreshed.',
-        apply: 'Tick Allow patching for each host to update automatically. Checks affected services and flags required reboots.',
+        apply: 'Tick Allow patching for each host to update automatically. Restarts affected services and verifies required host reboots during maintenance.',
         disabled: 'Pauses policy scans and cancels pending automatic patch jobs.',
       }[mode.value];
       activeModeNote.hidden = mode.value === savedMode;
@@ -320,13 +331,15 @@
         <p>${report.generated_at ? `Last scan ${esc(formatInTimezone(report.generated_at, timezone))} ${esc(timezone)}` : 'Waiting for the first policy scan'}
           ${counts.length ? ` · ${esc(counts.join(' · '))}` : report.generated_at && !waiting ? ' · No confirmed matching CVEs' : ''}
           ${waiting ? ' · Waiting for host scan results' : ''}</p>
-        ${reboots.length ? `<p><b>${reboots.length} hosts need a manual reboot</b> · ${esc(reboots.map(host => host.hostname).join(', '))}</p>` : ''}
+        ${reboots.length ? `<p><b>${reboots.length} hosts require a reboot</b> · ${esc(reboots.map(host => host.hostname).join(', '))}</p>` : ''}
         ${issues.length ? `<details id="cve-policy-coverage"><summary>Host coverage (${issues.length} need attention)</summary><ul>${issues.map(host =>
           `<li>${esc(host.hostname)} · ${esc(label(host.state))}${host.detail ? ` · ${esc(host.detail)}` : ''}</li>`).join('')}</ul></details>` : ''}
         ${recent.length ? `<details id="cve-policy-recent" style="margin-top:0.75rem;"><summary>Recent patch results</summary><ul>${recent.slice(0, 5).map(run =>
           `<li>${esc(run.cve)} · ${esc(hostnames.get(run.agent_id) || run.agent_id)} · ${esc(run.result?.outcome || run.status)}
             · <a href="/jobs/${encodeURIComponent(run.job_id)}/logs.zip">Logs</a>
-            ${run.result?.reboot_check?.reboot_required ? ' · manual reboot required' : ''}
+            ${run.result?.maintenance_reboot?.status
+              ? ` · ${esc(maintenanceRebootLabels[run.result.maintenance_reboot.status] || '')}`
+              : run.result?.reboot_check?.reboot_required ? ' · reboot required' : ''}
             ${run.result?.manual_services?.length ? ` · check ${esc(run.result.manual_services.join(', '))}` : ''}</li>`).join('')}</ul></details>` : ''}
       `;
       root.querySelectorAll('details').forEach(section => {
@@ -430,25 +443,31 @@
   }
 
   function cronTargetProgress(item) {
-    if (item.action !== 'cve-auto-patch') return '';
+    if (!['cve-auto-patch', 'dist-upgrade'].includes(item.action)) return '';
     const counts = item.target_status_counts || {};
     const [queued, running, success, failed, warnings] = [
       'queued', 'running', 'success', 'failed', 'applied_with_warnings',
     ].map(key => Number(counts[key]) || 0);
+    const reboots = item.maintenance_status_counts || {};
+    const pendingReboots = (reboots.pending || 0) + (reboots.queued || 0);
     const finished = success + warnings + failed;
     const total = queued + running + finished;
     if (!total) return '';
-    const status = running ? 'Running' : queued ? 'Queued' : failed ? 'Finished with failures'
+    const active = running || queued || pendingReboots;
+    const status = running ? 'Running' : queued ? 'Queued' : reboots.queued ? 'Waiting for reboot confirmation'
+      : reboots.pending ? 'Waiting for the maintenance reboot' : failed ? 'Finished with failures'
       : warnings ? 'Installed with warnings' : 'Finished';
-    const prefix = item.status === 'scheduled' && !running && !queued ? 'Scheduled · Last run: ' : '';
+    const prefix = item.status === 'scheduled' && !active ? 'Scheduled · Last run: ' : '';
     const label = [
-      prefix + status, `${finished}/${total} hosts finished`, warnings && `${warnings} with warnings`,
-      failed && `${failed} failed`,
+      prefix + status, `${Math.max(0, finished - pendingReboots)}/${total} hosts finished`,
+      warnings && `${warnings} with warnings`, failed && `${failed} failed`,
+      ...Object.entries(reboots).filter(([key]) => !['pending', 'queued'].includes(key))
+        .map(([key, count]) => `${count} ${String(maintenanceRebootLabels[key] || '').toLowerCase()}`),
     ].filter(Boolean).join(' · ');
-    const outcome = running || queued ? 'active' : failed ? 'failed' : warnings ? 'warning' : 'success';
+    const outcome = active ? 'active' : failed || reboots.failed ? 'failed' : warnings ? 'warning' : 'success';
     return `<div class="cron-target-progress" data-outcome="${outcome}">
       <span>${label}</span>
-      <div class="job-progress-track"><progress aria-label="CVE patch host progress" aria-valuetext="${label}" max="${total}" value="${finished}"></progress></div>
+      <div class="job-progress-track"><progress aria-label="CVE patch host progress" aria-valuetext="${label}" max="${total}" value="${Math.max(0, finished - pendingReboots)}"></progress></div>
     </div>`;
   }
 
@@ -458,7 +477,8 @@
 
   function cronListGroup(item) {
     const counts = item.target_status_counts || {};
-    if (item.status === 'running' || counts.queued || counts.running) return 'active';
+    if (item.status === 'running' || counts.queued || counts.running
+        || item.maintenance_status_counts?.pending || item.maintenance_status_counts?.queued) return 'active';
     return item.status === 'scheduled' ? 'scheduled' : 'history';
   }
 
@@ -598,7 +618,7 @@
           const resultLabels = {
             applied: 'patched', applied_with_warnings: 'patched with warnings', awaiting_fix: 'waiting for fix',
             no_change: 'no applicable upgrade', queued: 'queued', running: 'running',
-            failed: 'failed', reboot_required: 'manual reboot required',
+            failed: 'failed', reboot_required: 'reboot required',
           };
           const runLines = runs.length ? runs.map(run => {
             const summary = Object.entries(resultLabels).filter(([key]) => run.targets?.[key])

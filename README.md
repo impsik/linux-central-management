@@ -111,8 +111,8 @@ and troubleshooting.
 Open **Automation → CVE patch policy** as a portal administrator. The policy
 starts in **Dry run** and plans fixes for all supported hosts, with host and CVE
 exceptions. The report lists each decision, its evidence, the planned time,
-hosts awaiting scan data, and reboots that require an administrator. Download
-the latest report as JSON.
+hosts awaiting scan data, and the status of required reboots. Download the
+latest report as JSON.
 
 The defaults are CVSS 9.0–10.0 or a vendor-only **Critical** rating as soon as
 a fix is confirmed. Other rated CVEs are scheduled by CVE ID for 02:00
@@ -124,8 +124,15 @@ and Debian also depend on the portal's distribution advisory sync.
 To enable installation, select **Apply to selected hosts**, explicitly approve
 hosts and save. Each agent rechecks the fix with its native package manager,
 verifies the installed fix and checks affected services after safe restarts.
-The portal reports pending reboots for manual maintenance. Use **Dry run** or
-**Disabled** to cancel pending automatic patch jobs.
+When a whole-host reboot is required, the portal waits for the selected host's
+pending patch work to finish. It reboots the host within the configured
+maintenance window, or within the two-hour window beginning at the policy's
+nightly start when no other window is configured. An administrator's one-off
+CVE schedule or distribution upgrade uses a two-hour window from its scheduled
+time. A scheduled security campaign uses its one-hour window. The agent confirms
+a new boot and checks the affected services before reporting completion.
+Automatic reboot verification requires an updated agent. Use **Dry run** or
+**Disabled** to cancel pending work created by the automatic policy.
 
 ## How it works
 

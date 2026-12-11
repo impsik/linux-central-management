@@ -17,7 +17,7 @@ from ..services.db_utils import transaction
 from ..services.audit import log_event
 from ..services.high_risk_approval import is_approval_required
 from ..services.jobs import (
-    CVE_APPLIED_WITH_WARNINGS, CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, cve_patch_outcome,
+    CVE_APPLIED_WITH_WARNINGS, CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT, build_agent_job_payload, create_job_with_runs, cve_patch_outcome,
     job_run_observability, push_job_to_agents,
 )
 from ..services.maintenance import assert_action_allowed_now
@@ -82,7 +82,7 @@ def _require_job_write_access(user) -> None:
 
 def _may_retry_job(user, job: Job) -> bool:
     permissions = permissions_for(user)
-    if job.job_type in {"pkg-autoremove", CVE_AUTO_PATCH}:
+    if job.job_type in {"pkg-autoremove", CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT}:
         return False
     if job.job_type in {"agent-update", "pkg-remove"}:
         return permissions["role"] == "admin"

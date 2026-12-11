@@ -82,6 +82,14 @@ class CVEAutoPatchResult(BaseModel):
     manual_services: list[str] = Field(default_factory=list)
     installed_at: AwareDatetime | None = None
     reboot_check: RebootCheck | None = None
+    reboot_boot_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+
+
+class CVEMaintenanceRebootResult(BaseModel):
+    boot_id: str = Field(pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+    unavailable_services: list[str] = Field(default_factory=list, max_length=100)
+    reboot_check: RebootCheck
+
 
 
 class PackageUpdatesInventory(BaseModel):
@@ -135,6 +143,7 @@ class JobEvent(BaseModel):
     stdout: Optional[str] = None
     stderr: Optional[str] = None
     error: Optional[str] = None
+    patch_maintenance: CVEAutoPatchResult | None = None
 
 class JobCreateCVECheck(BaseModel):
     agent_ids: Optional[List[str]] = None

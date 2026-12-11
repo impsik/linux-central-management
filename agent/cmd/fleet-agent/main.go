@@ -91,37 +91,41 @@ type NextJobResponse struct {
 }
 
 type Job struct {
-	Rules             []FirewallRule      `json:"rules,omitempty"`
-	JobID             string              `json:"job_id"`
-	JobNonce          string              `json:"job_nonce,omitempty"`
-	Type              string              `json:"type"`
-	Packages          []string            `json:"packages,omitempty"`
-	ServiceName       string              `json:"service_name,omitempty"`
-	Action            string              `json:"action,omitempty"`
-	PackageName       string              `json:"package_name,omitempty"`
-	Refresh           bool                `json:"refresh,omitempty"`
-	CVE               string              `json:"cve,omitempty"`
-	Port              int                 `json:"port,omitempty"`
-	Protocol          string              `json:"protocol,omitempty"`
-	Source            string              `json:"source,omitempty"`
-	Service           string              `json:"service,omitempty"`
-	DryRun            bool                `json:"dry_run,omitempty"`
-	CleanupActions    []string            `json:"cleanup_actions,omitempty"`
-	PlanFingerprint   string              `json:"plan_fingerprint,omitempty"`
-	RunBeforeUnix     int64               `json:"run_before_unix,omitempty"`
-	ConfirmBeforeUnix int64               `json:"confirm_before_unix,omitempty"`
-	Release           *signedAgentRelease `json:"release,omitempty"`
+	Rules                []FirewallRule      `json:"rules,omitempty"`
+	JobID                string              `json:"job_id"`
+	JobNonce             string              `json:"job_nonce,omitempty"`
+	Type                 string              `json:"type"`
+	Packages             []string            `json:"packages,omitempty"`
+	ServiceName          string              `json:"service_name,omitempty"`
+	Action               string              `json:"action,omitempty"`
+	PackageName          string              `json:"package_name,omitempty"`
+	Refresh              bool                `json:"refresh,omitempty"`
+	CVE                  string              `json:"cve,omitempty"`
+	Port                 int                 `json:"port,omitempty"`
+	Protocol             string              `json:"protocol,omitempty"`
+	Source               string              `json:"source,omitempty"`
+	Service              string              `json:"service,omitempty"`
+	DryRun               bool                `json:"dry_run,omitempty"`
+	CleanupActions       []string            `json:"cleanup_actions,omitempty"`
+	PlanFingerprint      string              `json:"plan_fingerprint,omitempty"`
+	RunBeforeUnix        int64               `json:"run_before_unix,omitempty"`
+	ScheduledMaintenance bool                `json:"scheduled_maintenance,omitempty"`
+	PreviousBootID       string              `json:"previous_boot_id,omitempty"`
+	VerifyServices       []string            `json:"verify_services,omitempty"`
+	ConfirmBeforeUnix    int64               `json:"confirm_before_unix,omitempty"`
+	Release              *signedAgentRelease `json:"release,omitempty"`
 }
 
 type JobEvent struct {
-	AgentID  string `json:"agent_id"`
-	JobID    string `json:"job_id"`
-	JobNonce string `json:"job_nonce,omitempty"`
-	Status   string `json:"status"`
-	ExitCode *int   `json:"exit_code,omitempty"`
-	Stdout   string `json:"stdout,omitempty"`
-	Stderr   string `json:"stderr,omitempty"`
-	Error    string `json:"error,omitempty"`
+	AgentID          string              `json:"agent_id"`
+	JobID            string              `json:"job_id"`
+	JobNonce         string              `json:"job_nonce,omitempty"`
+	Status           string              `json:"status"`
+	ExitCode         *int                `json:"exit_code,omitempty"`
+	Stdout           string              `json:"stdout,omitempty"`
+	Stderr           string              `json:"stderr,omitempty"`
+	Error            string              `json:"error,omitempty"`
+	PatchMaintenance *cveAutoPatchResult `json:"patch_maintenance,omitempty"`
 }
 
 func main() {
@@ -308,6 +312,10 @@ func main() {
 		}
 
 		token := getToken()
+		if resumeCVEReboot(ctx, client, cfg.ServerURL, token, cfg.AgentID) {
+			time.Sleep(cfg.PollEvery)
+			continue
+		}
 		job := pollNextJob(client, cfg.ServerURL, cfg.AgentID, registerAgent, token)
 		if job != nil {
 			handleJob(ctx, client, cfg.ServerURL, cfg.AgentID, job, token)
@@ -616,7 +624,34 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 		return
 
 	case "pkg-upgrade", "pkg-install", "pkg-reinstall", "pkg-remove", "dist-upgrade", "cve-upgrade":
+		if job.RunBeforeUnix > 0 && time.Now().Unix() >= job.RunBeforeUnix {
+			ev.Status, ev.Error = "failed", "The scheduled maintenance window expired before installation"
+			mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
+			return
+		}
+		var manager string
+		var before []string
+		var scanErr error
+		scheduled := job.Type == "dist-upgrade" && job.ScheduledMaintenance
+		if scheduled {
+			manager = internal.DetectPackageManager()
+			before, scanErr = staleCVEServices(ctx, manager)
+			if time.Now().Unix() >= job.RunBeforeUnix {
+				ev.Status, ev.Error = "failed", "The scheduled maintenance window expired before installation"
+				mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
+				return
+			}
+		}
 		stdout, stderr, code, errMsg := runPackageJob(ctx, client, serverURL, token, job)
+		if scheduled && code == 0 && errMsg == "" {
+			check := detectRebootNeed(ctx, manager)
+			result := &cveAutoPatchResult{Outcome: "applied", Manager: manager, RebootCheck: &check}
+			if err := maintainPatchedServices(ctx, result, before, scanErr); err != nil {
+				code, errMsg = 1, err.Error()
+			}
+			markCVERebootRequirement(result)
+			ev.PatchMaintenance = result
+		}
 		ev.Status = "success"
 		if code != 0 || errMsg != "" {
 			ev.Status = "failed"
@@ -809,7 +844,13 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 		return
 
 	case "check-reboot":
-		stdout, stderr, code, errMsg := checkRebootRequired(ctx)
+		var stdout, stderr, errMsg string
+		var code int
+		if job.ScheduledMaintenance {
+			stdout, stderr, code, errMsg = checkScheduledPatchServices(ctx, job.RunBeforeUnix)
+		} else {
+			stdout, stderr, code, errMsg = checkRebootRequired(ctx)
+		}
 		if code == 0 && errMsg == "" {
 			ev.Status = "success"
 		} else {
@@ -820,6 +861,18 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 		ev.Stderr = stderr
 		ev.Error = errMsg
 		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
+		return
+
+	case "cve-maintenance-reboot":
+		bootID, err := currentCVEBootID()
+		if err == nil {
+			err = startCVEReboot(ctx, job, ev, cveRebootStatePath(), bootID, scheduleReboot)
+		}
+		if err != nil {
+			code := 1
+			ev.Status, ev.ExitCode, ev.Error = "failed", &code, err.Error()
+			mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
+		}
 		return
 
 	case "reboot":

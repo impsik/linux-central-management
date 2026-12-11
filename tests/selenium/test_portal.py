@@ -278,14 +278,14 @@ def test_automation_host_picker_and_schedule(page):
     page.wait(ec.invisibility_of_element_located(row), message="Canceled test schedule is still listed")
 
 
-def test_automation_can_schedule_a_cve_without_server_reboot(open_role_portal):
+def test_automation_can_schedule_a_cve_with_maintenance_reboot_notice(open_role_portal):
     with open_role_portal("admin") as page:
         page.nav("nav-cronjobs", "cronjobs-tab")
         page.wait(lambda driver: page.element("cron-cve-option").is_enabled())
         Select(page.element("cron-action")).select_by_value("cve-auto-patch")
         Select(page.element("cron-schedule-kind")).select_by_value("once")
         page.visible("cron-cve")
-        page.text("cron-cve-help", "Server reboots require an administrator.")
+        page.text("cron-cve-help", "Required host reboots run during the maintenance window.")
         page.click("cron-create")
         page.text("toast-container", "Enter a valid CVE ID")
         page.enter("cron-cve", "cve-2026-66046")

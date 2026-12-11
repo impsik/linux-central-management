@@ -5,7 +5,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -15,6 +15,7 @@ from .db_utils import transaction
 
 
 CVE_AUTO_PATCH = "cve-auto-patch"
+CVE_MAINTENANCE_REBOOT = "cve-maintenance-reboot"
 
 CVE_APPLIED_WITH_WARNINGS = "applied_with_warnings"
 
@@ -29,7 +30,7 @@ def cve_patch_outcome(status: str, outcome: str | None) -> str:
 
 def fail_queued_cve_patches(db: Session, jobs, reason: str, now: datetime, *, agent_id: str | None = None) -> None:
     stmt = update(JobRun).where(
-        JobRun.job_id.in_(jobs.where(Job.job_type == CVE_AUTO_PATCH)), JobRun.status == "queued",
+        JobRun.job_id.in_(jobs.where(Job.job_type.in_((CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT)))), JobRun.status == "queued",
     ).values(status="failed", finished_at=now, error=reason)
     if agent_id:
         stmt = stmt.where(JobRun.agent_id == agent_id)
@@ -120,7 +121,16 @@ def build_agent_job_payload(job: Job, agent_id: str) -> dict:
     if job_type in {"cve-check", "cve-upgrade", CVE_AUTO_PATCH}:
         out["cve"] = payload.get("cve") or payload.get("package_name") or ""
 
-    if job_type == CVE_AUTO_PATCH:
+    if job_type in (CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT):
+        out["run_before_unix"] = payload.get("run_before_unix", 0)
+    if job_type == CVE_MAINTENANCE_REBOOT:
+        out["previous_boot_id"] = payload.get("previous_boot_id") or ""
+        out["verify_services"] = payload.get("verify_services") or []
+    if payload.get("scheduled_campaign") and job_type in ("pkg-upgrade", "pkg-install"):
+        out["run_before_unix"] = payload.get("run_before_unix", 0)
+    if ((job_type == "dist-upgrade" and payload.get("reboot_if_needed"))
+            or (job_type == "check-reboot" and payload.get("scheduled_maintenance"))):
+        out["scheduled_maintenance"] = True
         out["run_before_unix"] = payload.get("run_before_unix", 0)
 
     if job_type in {"service-control", "query-service-details"}:
@@ -203,6 +213,11 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
             run.finished_at = now
             run.error = "The cleanup result could not be confirmed. Run a new preview before trying again."
             failed += 1
+        elif job_type == CVE_MAINTENANCE_REBOOT:
+            run.status = "failed"
+            run.finished_at = now
+            run.error = "The host did not verify the maintenance reboot"
+            failed += 1
         elif job_type == CVE_AUTO_PATCH:
             # Results may arrive after a long-running transaction. Never replay that run.
             if started_at >= now - timedelta(minutes=45):
@@ -270,6 +285,17 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
             "Scheduled maintenance window expired before the host picked up the job", now, agent_id=agent_id,
         )
 
+        db.execute(update(JobRun).where(
+            JobRun.agent_id == agent_id, JobRun.status == "queued",
+            JobRun.job_id.in_(select(Job.id).where(
+                or_(
+                    Job.payload["scheduled_campaign"].as_boolean().is_(True),
+                    (Job.job_type == "dist-upgrade") & Job.payload["reboot_if_needed"].as_boolean().is_(True),
+                ),
+                Job.payload["run_before_unix"].as_integer() <= int(now.timestamp()),
+            )),
+        ).values(status="failed", finished_at=now,
+                 error="Scheduled maintenance window expired before installation").execution_options(synchronize_session=False))
         if settings.cve_patch_policy_scan_seconds <= 0:
             fail_queued_cve_patches(
                 db, select(Job.id).where(Job.payload["policy_revision"].as_integer().is_not(None)),
@@ -300,6 +326,16 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
             return None
 
         run, job = row
+        if job.job_type == CVE_MAINTENANCE_REBOOT and settings.maintenance_window_enabled:
+            from .maintenance import maintenance_window_end
+
+            end = maintenance_window_end(now)
+            if end is None or end < now + timedelta(seconds=90):
+                run.status, run.finished_at = "failed", now
+                run.error = "No time remains in the configured maintenance window"
+                return None
+            if end.timestamp() < (job.payload or {}).get("run_before_unix", 0):
+                job.payload = {**job.payload, "run_before_unix": int(end.timestamp())}
         run.status = "running"
         run.started_at = run.started_at or now
         run.finished_at = None

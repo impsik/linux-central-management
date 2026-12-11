@@ -348,8 +348,9 @@ def host_cve_patch_progress(
 
     recent = datetime.now(timezone.utc) - timedelta(hours=1)
     outcome = JobRun.result["outcome"].as_string()
+    reboot = JobRun.result["maintenance_reboot"]
     runs = db.execute(
-        select(JobRun.status, Job.job_key, Job.payload, outcome, JobRun.error)
+        select(JobRun.status, Job.job_key, Job.payload, outcome, JobRun.error, reboot)
         .join(Job, JobRun.job_id == Job.id)
         .where(
             JobRun.agent_id == agent_id, Job.job_type == CVE_AUTO_PATCH,
@@ -359,13 +360,15 @@ def host_cve_patch_progress(
     )
     counts = {status: 0 for status in ("queued", "running", "success", "failed", CVE_APPLIED_WITH_WARNINGS)}
     current = last_finished = None
-    for status, job_key, payload, reported_outcome, error in runs:
+    for status, job_key, payload, reported_outcome, error, maintenance in runs:
         if cve_patch_outcome(status, reported_outcome) == CVE_APPLIED_WITH_WARNINGS:
             status = CVE_APPLIED_WITH_WARNINGS
         if status not in counts:
             continue
         counts[status] += 1
         item = {"job_id": job_key, "cve": (payload or {}).get("cve"), "status": status}
+        if maintenance:
+            item["maintenance_reboot"] = maintenance
         if status == "running" and current is None:
             current = item
         if status in ("success", "failed", CVE_APPLIED_WITH_WARNINGS) and last_finished is None:

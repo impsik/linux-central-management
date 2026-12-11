@@ -645,12 +645,24 @@
         ].filter(Boolean).join(' · ');
         const selectedRun = current || (!active ? last : null);
         const cve = selectedRun?.cve;
-        const warning = selectedRun?.warning ? ` · ${selectedRun.warning}` : '';
+        const reboot = selectedRun?.maintenance_reboot;
+        const rebootStatus = {
+          pending: 'Waiting for the maintenance reboot',
+          queued: 'Waiting for reboot confirmation',
+          verified: 'Reboot and service health verified',
+          failed: 'Reboot verification failed',
+          expired: 'Maintenance window ended before reboot',
+          canceled: 'Maintenance reboot canceled',
+          agent_update_required: 'Agent update required for automatic reboot',
+        }[reboot?.status];
+        const warning = rebootStatus ? ` · ${rebootStatus}${reboot.error ? ` · ${reboot.error}` : ''}`
+          : selectedRun?.warning ? ` · ${selectedRun.warning}` : '';
+        const waitingForReboot = ['pending', 'queued'].includes(reboot?.status);
         const progress = total ? {
           title: cve ? `CVE patching · ${cve}` : 'CVE patching',
           status: `${status}${warning} · Includes jobs finished in the past hour`,
-          outcome: active ? 'active' : failed ? 'failed' : warnings ? 'warning' : 'success',
-          summary: { total, done },
+          outcome: active || waitingForReboot ? 'active' : failed || reboot?.status === 'failed' ? 'failed' : warnings ? 'warning' : 'success',
+          summary: { total, done: waitingForReboot ? Math.max(0, done - 1) : done },
           jobId: selectedRun?.job_id,
         } : null;
         hostPatchLastProgress = progress;

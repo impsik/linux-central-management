@@ -74,19 +74,24 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
     } if cron_ids else {}
     cve_job_keys = [
         latest[cron.id].job_key for cron, _ in rows
-        if cron.action == CVE_AUTO_PATCH and cron.id in latest and latest[cron.id].job_key
+        if cron.action in (CVE_AUTO_PATCH, "dist-upgrade") and cron.id in latest and latest[cron.id].job_key
     ]
     target_counts: dict[str, dict[str, int]] = {}
+    maintenance_counts: dict[str, dict[str, int]] = {}
     if cve_job_keys:
         outcome = JobRun.result["outcome"].as_string()
-        for key, status, reported_outcome, count in db.execute(
-            select(Job.job_key, JobRun.status, outcome, func.count()).join(JobRun, JobRun.job_id == Job.id)
-            .where(Job.job_key.in_(cve_job_keys)).group_by(Job.job_key, JobRun.status, outcome)
+        maintenance = JobRun.result["maintenance_reboot"]["status"].as_string()
+        for key, status, reported_outcome, reboot_status, count in db.execute(
+            select(Job.job_key, JobRun.status, outcome, maintenance, func.count()).join(JobRun, JobRun.job_id == Job.id)
+            .where(Job.job_key.in_(cve_job_keys)).group_by(Job.job_key, JobRun.status, outcome, maintenance)
         ):
             if cve_patch_outcome(status, reported_outcome) == CVE_APPLIED_WITH_WARNINGS:
                 status = CVE_APPLIED_WITH_WARNINGS
             counts = target_counts.setdefault(key, {})
             counts[status] = counts.get(status, 0) + count
+            if reboot_status:
+                reboots = maintenance_counts.setdefault(key, {})
+                reboots[reboot_status] = reboots.get(reboot_status, 0) + count
 
     items = []
     for c, owner_username in rows:
@@ -108,6 +113,7 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
                 "status": c.status,
                 "can_cancel": can_cancel,
                 "target_status_counts": counts,
+                "maintenance_status_counts": maintenance_counts.get(last_run.job_key, {}) if last_run else {},
                 "created_at": c.created_at.isoformat() if c.created_at else None,
                 "schedule": (c.payload or {}).get("schedule") or {"kind": "once", "timezone": "UTC"},
                 "last_error": c.last_error,

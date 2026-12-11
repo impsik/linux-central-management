@@ -27,6 +27,7 @@ type cveAutoPatchResult struct {
 	ManualServices    []string     `json:"manual_services,omitempty"`
 	InstalledAt       *time.Time   `json:"installed_at,omitempty"`
 	RebootCheck       *rebootCheck `json:"reboot_check,omitempty"`
+	RebootBootID      string       `json:"reboot_boot_id,omitempty"`
 }
 
 func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string) (result cveAutoPatchResult, transactionLog string, err error) {
@@ -99,6 +100,18 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 		result.Summary = "No applicable upgrade"
 		if len(result.Waiting) > 0 {
 			result.Outcome, result.Summary = "awaiting_fix", "No candidate containing the published fix"
+		} else {
+			// A later scheduled check can finish restart work left by an earlier patch.
+			check := detectRebootNeed(ctx, result.Manager)
+			result.RebootCheck = &check
+			if stale, scanErr := staleCVEServices(ctx, result.Manager); scanErr == nil {
+				for _, unit := range stale {
+					if cveServiceRequiresHostReboot(unit) {
+						result.ManualServices = append(result.ManualServices, unit)
+					}
+				}
+			}
+			markCVERebootRequirement(&result)
 		}
 		return result, "", nil
 	}
@@ -132,25 +145,47 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 	}
 	result.Outcome, result.Summary = "applied", "CVE fixes installed"
 	result.InstalledAt = &installedAt
+	defer func() { markCVERebootRequirement(&result) }()
 	if len(result.Waiting) > 0 {
 		result.Summary = "Available CVE fixes installed; other affected packages are still waiting for a fix"
 	}
 
-	if scanErr != nil {
-		return result, transactionLog, fmt.Errorf("pre-install service scan: %w", scanErr)
-	}
-	after, err := staleCVEServices(ctx, result.Manager)
-	if err != nil {
-		return result, transactionLog, fmt.Errorf("post-install service scan: %w", err)
-	}
-	result.RestartedServices, result.ManualServices = restartCVEServices(ctx, before, after)
-	if len(result.ManualServices) > 0 {
-		return result, transactionLog, fmt.Errorf("manual service restart required: %s", strings.Join(result.ManualServices, ", "))
+	if err = maintainPatchedServices(ctx, &result, before, scanErr); err != nil {
+		return result, transactionLog, err
 	}
 	if len(result.Packages) < expected {
 		return result, transactionLog, errors.New("some selected packages could not be verified at the fixed version")
 	}
 	return result, transactionLog, nil
+}
+
+func maintainPatchedServices(ctx context.Context, result *cveAutoPatchResult, before []string, scanErr error) error {
+	if scanErr != nil {
+		return fmt.Errorf("pre-install service scan: %w", scanErr)
+	}
+	after, err := staleCVEServices(ctx, result.Manager)
+	if err != nil {
+		return fmt.Errorf("post-install service scan: %w", err)
+	}
+	result.RestartedServices, result.ManualServices = restartCVEServices(ctx, before, after)
+	if len(result.RestartedServices) > 0 {
+		remaining, verifyErr := staleCVEServices(ctx, result.Manager)
+		if verifyErr != nil {
+			return fmt.Errorf("service restart verification failed: %w", verifyErr)
+		}
+		result.RestartedServices = slices.DeleteFunc(result.RestartedServices, func(unit string) bool {
+			if !slices.Contains(remaining, unit) {
+				return false
+			}
+			result.ManualServices = append(result.ManualServices, unit)
+			return true
+		})
+	}
+
+	if len(result.ManualServices) > 0 {
+		return fmt.Errorf("host reboot required to restart services: %s", strings.Join(result.ManualServices, ", "))
+	}
+	return nil
 }
 
 func installAptCVEUpdates(ctx context.Context, updates []internal.AptCVEUpdate, listRestarts bool) (string, string, error) {
@@ -253,29 +288,48 @@ func parseCVEServices(output string, needrestart bool) []string {
 	return slices.Compact(result)
 }
 
+func cveServiceRequiresHostReboot(unit string) bool {
+	// Let the system manager stop and start core services in dependency order.
+	switch unit {
+	case "fleet-agent.service", "dbus.service", "dbus-broker.service", "docker.service", "containerd.service",
+		"reboot.service", "shutdown.service", "poweroff.service", "halt.service", "kexec.service",
+		"rescue.service", "emergency.service":
+		return true
+	}
+	return strings.HasPrefix(unit, "user@") || strings.HasPrefix(unit, "systemd-")
+}
+
+func markCVERebootRequirement(result *cveAutoPatchResult) {
+	if len(result.ManualServices) > 0 {
+		required := true
+		result.RebootCheck = &rebootCheck{Required: &required, CheckedAt: time.Now().UTC()}
+	}
+	if result.RebootCheck != nil && result.RebootCheck.Required != nil && *result.RebootCheck.Required {
+		result.RebootBootID, _ = currentCVEBootID()
+	}
+}
+
 func restartCVEServices(ctx context.Context, before, after []string) (restarted, manual []string) {
 	for _, unit := range after {
 		if !serviceUnit.MatchString(unit) || slices.Contains(before, unit) {
 			continue
 		}
-		// Leave the control plane, session managers, and core init services for manual maintenance.
-		switch unit {
-		case "fleet-agent.service", "dbus.service", "dbus-broker.service", "docker.service", "containerd.service",
-			"reboot.service", "shutdown.service", "poweroff.service", "halt.service", "kexec.service",
-			"rescue.service", "emergency.service":
+		if cveServiceRequiresHostReboot(unit) {
 			manual = append(manual, unit)
 			continue
 		}
-		if strings.HasPrefix(unit, "user@") || strings.HasPrefix(unit, "systemd-") {
-			manual = append(manual, unit)
-			continue
+		var err error
+		for attempt := 0; attempt < 2; attempt++ {
+			restartCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err = exec.CommandContext(restartCtx, "systemctl", "try-restart", "--", unit).Run()
+			cancel()
+			if err == nil {
+				err = cveServiceIsActive(ctx, unit)
+			}
+			if err == nil || ctx.Err() != nil {
+				break
+			}
 		}
-		restartCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		err := exec.CommandContext(restartCtx, "systemctl", "try-restart", "--", unit).Run()
-		if err == nil {
-			err = exec.CommandContext(restartCtx, "systemctl", "is-active", "--quiet", "--", unit).Run()
-		}
-		cancel()
 		if err != nil {
 			manual = append(manual, unit)
 		} else {
