@@ -19,7 +19,7 @@ from ..services.db_utils import transaction
 from ..services.user_scopes import filter_agent_ids_for_user
 from ..services.rbac import is_admin, require_admin
 from ..services.cve_patch_history import CVE_ID
-from ..services.jobs import CVE_AUTO_PATCH, fail_queued_cve_patches
+from ..services.jobs import CVE_APPLIED_WITH_WARNINGS, CVE_AUTO_PATCH, cve_patch_outcome, fail_queued_cve_patches
 
 router = APIRouter(prefix="/cronjobs", tags=["cronjobs"])
 
@@ -78,11 +78,15 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
     ]
     target_counts: dict[str, dict[str, int]] = {}
     if cve_job_keys:
-        for key, status, count in db.execute(
-            select(Job.job_key, JobRun.status, func.count()).join(JobRun, JobRun.job_id == Job.id)
-            .where(Job.job_key.in_(cve_job_keys)).group_by(Job.job_key, JobRun.status)
+        outcome = JobRun.result["outcome"].as_string()
+        for key, status, reported_outcome, count in db.execute(
+            select(Job.job_key, JobRun.status, outcome, func.count()).join(JobRun, JobRun.job_id == Job.id)
+            .where(Job.job_key.in_(cve_job_keys)).group_by(Job.job_key, JobRun.status, outcome)
         ):
-            target_counts.setdefault(key, {})[status] = count
+            if cve_patch_outcome(status, reported_outcome) == CVE_APPLIED_WITH_WARNINGS:
+                status = CVE_APPLIED_WITH_WARNINGS
+            counts = target_counts.setdefault(key, {})
+            counts[status] = counts.get(status, 0) + count
 
     items = []
     for c, owner_username in rows:
@@ -334,11 +338,7 @@ def cronjob_runs(cron_id: str, db: Session = Depends(get_db), user=Depends(requi
             counts = summaries.setdefault(key, {})
             if result and (result.get("reboot_check") or {}).get("reboot_required") is True:
                 counts["reboot_required"] = counts.get("reboot_required", 0) + 1
-            outcome = (result or {}).get("outcome")
-            if status == "failed" and outcome == "applied":
-                outcome = "applied_with_warnings"
-            elif status == "failed" or not outcome:
-                outcome = status
+            outcome = cve_patch_outcome(status, (result or {}).get("outcome"))
             counts[outcome] = counts.get(outcome, 0) + 1
 
     return {

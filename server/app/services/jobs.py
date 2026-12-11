@@ -16,6 +16,16 @@ from .db_utils import transaction
 
 CVE_AUTO_PATCH = "cve-auto-patch"
 
+CVE_APPLIED_WITH_WARNINGS = "applied_with_warnings"
+
+
+def cve_patch_outcome(status: str, outcome: str | None) -> str:
+    if status == "failed" and outcome == "applied":
+        return CVE_APPLIED_WITH_WARNINGS
+    if status == "success" and outcome:
+        return outcome
+    return status
+
 
 def fail_queued_cve_patches(db: Session, jobs, reason: str, now: datetime, *, agent_id: str | None = None) -> None:
     stmt = update(JobRun).where(

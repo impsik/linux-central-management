@@ -634,21 +634,24 @@
         if (!response.ok) throw new Error(`CVE patch progress failed (${response.status})`);
         const { counts, current, last_finished: last } = await response.json();
         if (request.signal.aborted) return;
-        const { queued, running, success, failed } = counts;
-        const done = success + failed;
+        const { queued, running, success, failed, applied_with_warnings: warnings = 0 } = counts;
+        const done = success + warnings + failed;
         const total = queued + running + done;
         const active = queued + running > 0;
         const status = [
           `${done}/${total} jobs finished`, running && `${running} running`, queued && `${queued} queued`,
-          success && `${success} succeeded`, failed && `${failed} failed`,
+          success && `${success} succeeded`, warnings && `${warnings} installed with warnings`,
+          failed && `${failed} failed`,
         ].filter(Boolean).join(' · ');
-        const cve = current?.cve || (!active ? last?.cve : null);
+        const selectedRun = current || (!active ? last : null);
+        const cve = selectedRun?.cve;
+        const warning = selectedRun?.warning ? ` · ${selectedRun.warning}` : '';
         const progress = total ? {
           title: cve ? `CVE patching · ${cve}` : 'CVE patching',
-          status: `${status} · Includes jobs finished in the past hour`,
-          outcome: active ? 'active' : failed ? 'failed' : 'success',
+          status: `${status}${warning} · Includes jobs finished in the past hour`,
+          outcome: active ? 'active' : failed ? 'failed' : warnings ? 'warning' : 'success',
           summary: { total, done },
-          jobId: (current || (!active ? last : null))?.job_id,
+          jobId: selectedRun?.job_id,
         } : null;
         hostPatchLastProgress = progress;
         window.renderJobProgress(hostPatchCard, progress);

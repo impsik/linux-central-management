@@ -164,13 +164,32 @@ def test_cron_and_host_progress_follow_dispatched_agent_runs(db):
     assert denied.value.status_code == 404
 
     progress = host_cve_patch_progress("rhel10", db, admin)
-    assert progress["counts"] == {"queued": 0, "running": 1, "success": 0, "failed": 0}
+    assert progress["counts"] == {"queued": 0, "running": 1, "success": 0, "failed": 0, "applied_with_warnings": 0}
     assert progress["current"] == {"job_id": "active", "cve": "CVE-2026-22901", "status": "running"}
     rhel_run.status, rhel_run.finished_at = "success", now
     db.commit()
 
     assert list_cronjobs(db, admin)["items"][0]["target_status_counts"] == {"queued": 1, "success": 1}
     progress = host_cve_patch_progress("rhel10", db, admin)
-    assert progress["counts"] == {"queued": 0, "running": 0, "success": 1, "failed": 0}
+    assert progress["counts"] == {"queued": 0, "running": 0, "success": 1, "failed": 0, "applied_with_warnings": 0}
     assert progress["current"] is None
     assert progress["last_finished"]["job_id"] == "active"
+
+
+    rhel_run.status = "failed"
+    rhel_run.result = {"outcome": "applied"}
+    rhel_run.error = "manual service restart required: dbus-broker.service"
+    db.commit()
+
+    cron_item = list_cronjobs(db, admin)["items"][0]
+    assert cron_item["target_status_counts"] == {"queued": 1, "applied_with_warnings": 1}
+    progress = host_cve_patch_progress("rhel10", db, admin)
+    assert progress["counts"] == {"queued": 0, "running": 0, "success": 0, "failed": 0, "applied_with_warnings": 1}
+    assert progress["last_finished"]["status"] == "applied_with_warnings"
+    assert progress["last_finished"]["warning"] == rhel_run.error
+
+    rhel_run.result = {"outcome": "unconfirmed"}
+    db.commit()
+
+    assert list_cronjobs(db, admin)["items"][0]["target_status_counts"] == {"queued": 1, "failed": 1}
+    assert host_cve_patch_progress("rhel10", db, admin)["counts"]["failed"] == 1

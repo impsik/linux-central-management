@@ -253,3 +253,38 @@ def test_cve_progress_shows_real_rhel_host_jobs(open_role_portal):
         assert crons
         locator = (By.CSS_SELECTOR, f'#cronjobs-table tr[data-cron-id="{crons[0]["id"]}"] progress')
         page.wait(ec.visibility_of_element_located(locator))
+
+
+def test_cve_progress_shows_real_install_with_warnings(open_role_portal):
+    job_id = os.environ.get("GUARDIAN_UI_CVE_WARNING_JOB")
+    if not job_id:
+        pytest.skip("Set GUARDIAN_UI_CVE_WARNING_JOB to a recent patch installed with a post-install warning.")
+
+    with open_role_portal("admin") as page:
+        job = page.get(f"/jobs/{job_id}")["body"]
+        agent_id = job["runs"][0]["agent_id"]
+        target = next(host for host in page.get("/cve-patch-policy")["body"]["hosts"] if host["agent_id"] == agent_id)
+        open_target_host(page, target)
+        panel = page.visible("host-cve-patch-progress")
+        page.text("host-cve-patch-progress", "installed with warnings")
+        page.text("host-cve-patch-progress", job["runs"][0]["error"])
+        assert panel.get_dom_attribute("data-outcome") == "warning"
+        meter = panel.find_element(By.TAG_NAME, "progress")
+        assert meter.get_property("value") == meter.get_property("max")
+
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        cron_id = job["payload"]["cronjob_id"]
+        locator = (By.CSS_SELECTOR, f'#cronjobs-table tr[data-cron-id="{cron_id}"] .cron-target-progress')
+        row = page.wait(ec.visibility_of_element_located(locator))
+        assert "Installed with warnings" in row.text
+        assert row.get_dom_attribute("data-outcome") == "warning"
+        assert not any("failed" in line for line in row.text.splitlines())
+
+        stderr = page.browser.execute_async_script("""
+            const [path, done] = arguments;
+            fetch(path).then(async response => done({ status: response.status, text: await response.text() }))
+              .catch(error => done({ error: String(error) }));
+        """, f"/jobs/{job_id}/runs/{agent_id}/stderr.txt")
+        assert stderr["status"] == 200
+        assert stderr["text"].startswith(f'CVE fix installed with warnings: {job["runs"][0]["error"]}\n')
+        assert "Package manager output" in stderr["text"] and "Complete!" in stderr["text"]

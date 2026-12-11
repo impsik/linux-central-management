@@ -64,6 +64,7 @@ body {
 
 :is(.job-progress, .cron-target-progress)[data-outcome="success"] .job-progress-track { --progress-fill: var(--success); }
 :is(.job-progress, .cron-target-progress)[data-outcome="failed"] .job-progress-track { --progress-fill: var(--danger); }
+:is(.job-progress, .cron-target-progress)[data-outcome="warning"] .job-progress-track { --progress-fill: var(--warning); }
 
 :is(.job-progress, .cron-target-progress) progress {
   appearance: none;

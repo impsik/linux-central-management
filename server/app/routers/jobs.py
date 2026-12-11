@@ -16,7 +16,10 @@ from ..services.cve_patch_history import CVE_ID, snapshot_cve_targets
 from ..services.db_utils import transaction
 from ..services.audit import log_event
 from ..services.high_risk_approval import is_approval_required
-from ..services.jobs import CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, job_run_observability, push_job_to_agents
+from ..services.jobs import (
+    CVE_APPLIED_WITH_WARNINGS, CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, cve_patch_outcome,
+    job_run_observability, push_job_to_agents,
+)
 from ..services.maintenance import assert_action_allowed_now
 from ..services.rbac import is_admin, permissions_for
 from ..services.hosts import is_host_online
@@ -45,7 +48,18 @@ def _tail_text(value: str | None, *, max_chars: int = 4000) -> tuple[str | None,
 
 
 def _job_run_stderr(job_type: str, run: JobRun) -> str | None:
-    if run.status != "failed" or (run.stderr and run.stderr.strip()):
+    if run.status != "failed":
+        return run.stderr
+
+    if job_type == CVE_AUTO_PATCH:
+        applied = cve_patch_outcome(run.status, (run.result or {}).get("outcome")) == CVE_APPLIED_WITH_WARNINGS
+        heading = "CVE fix installed with warnings" if applied else "CVE patch failed"
+        message = f"{heading}: {run.error}" if run.error else heading
+        if run.stderr and run.stderr.strip():
+            return f"{message}\n\nPackage manager output:\n{run.stderr}"
+        return f"{message}\n"
+
+    if run.stderr and run.stderr.strip():
         return run.stderr
 
     reason = run.error or (

@@ -333,13 +333,21 @@
   function cronTargetProgress(item) {
     if (item.action !== 'cve-auto-patch') return '';
     const counts = item.target_status_counts || {};
-    const [queued, running, success, failed] = ['queued', 'running', 'success', 'failed'].map(key => Number(counts[key]) || 0);
-    const finished = success + failed;
+    const [queued, running, success, failed, warnings] = [
+      'queued', 'running', 'success', 'failed', 'applied_with_warnings',
+    ].map(key => Number(counts[key]) || 0);
+    const finished = success + warnings + failed;
     const total = queued + running + finished;
     if (!total) return '';
-    const status = running ? 'Running' : queued ? 'Queued' : failed ? 'Finished with failures' : 'Finished';
-    const label = `${status} · ${finished}/${total} hosts finished${failed ? ` · ${failed} failed` : ''}`;
-    return `<div class="cron-target-progress" data-outcome="${running || queued ? 'active' : failed ? 'failed' : 'success'}">
+    const status = running ? 'Running' : queued ? 'Queued' : failed ? 'Finished with failures'
+      : warnings ? 'Installed with warnings' : 'Finished';
+    const prefix = item.status === 'scheduled' && !running && !queued ? 'Scheduled · Last run: ' : '';
+    const label = [
+      prefix + status, `${finished}/${total} hosts finished`, warnings && `${warnings} with warnings`,
+      failed && `${failed} failed`,
+    ].filter(Boolean).join(' · ');
+    const outcome = running || queued ? 'active' : failed ? 'failed' : warnings ? 'warning' : 'success';
+    return `<div class="cron-target-progress" data-outcome="${outcome}">
       <span>${label}</span>
       <div class="job-progress-track"><progress aria-label="CVE patch host progress" aria-valuetext="${label}" max="${total}" value="${finished}"></progress></div>
     </div>`;
