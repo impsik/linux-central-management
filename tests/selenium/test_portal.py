@@ -364,6 +364,16 @@ def test_security_key_lifecycle(page, tmp_path):
 
 def test_personal_settings(page):
     page.click("settings-btn")
+    settings = page.element("settings-btn")
+    dropdown = page.visible("settings-dropdown")
+    settings.send_keys(Keys.TAB)
+    assert dropdown.is_displayed()
+    page.browser.switch_to.active_element.send_keys(Keys.ESCAPE)
+    assert not dropdown.is_displayed() and page.browser.switch_to.active_element == settings
+    page.click("settings-btn")
+    page.click("nav-reports")
+    assert not dropdown.is_displayed() and settings.get_attribute("aria-expanded") == "false"
+    page.click("settings-btn")
     page.click("personal-settings-menu-item")
     find(page, "#console-settings .console-key-slot")
     find(page, '#console-settings button[type="submit"]').click()

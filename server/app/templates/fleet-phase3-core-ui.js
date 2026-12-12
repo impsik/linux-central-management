@@ -52,3 +52,56 @@
       });
     }
 
+
+// Only transient menus share this behavior. Inline disclosures and dialogs
+// keep their own open state when the user interacts with the rest of the page.
+window.fleetMenus = (() => {
+  let active = null;
+
+  function close() {
+    if (!active) return;
+    const { trigger, setOpen } = active;
+    active = null;
+    trigger.setAttribute('aria-expanded', 'false');
+    setOpen(false);
+  }
+
+  function bind(trigger, panel, setOpen, reposition) {
+    const menu = { trigger, panel, setOpen, reposition };
+    trigger.addEventListener('click', event => {
+      event.preventDefault();
+      const wasOpen = active === menu;
+      close();
+      if (wasOpen) return;
+      active = menu;
+      trigger.setAttribute('aria-expanded', 'true');
+      setOpen(true);
+      reposition?.();
+    });
+    return () => { if (active === menu) close(); };
+  }
+
+  function dismissOutside(event) {
+    if (!active || active.trigger.contains(event.target) || active.panel.contains(event.target)) return;
+    close();
+  }
+
+  // Capture before controls such as Related CVEs stop the row click.
+  document.addEventListener('click', dismissOutside, true);
+  document.addEventListener('focusin', dismissOutside, true);
+  window.addEventListener('keydown', event => {
+    if (!active || event.key !== 'Escape' || event.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { trigger } = active;
+    close();
+    trigger.focus({ preventScroll: true });
+  }, true);
+  window.addEventListener('resize', () => active?.reposition?.());
+
+  function closeWithin(container) {
+    if (active && container.contains(active.trigger)) close();
+  }
+
+  return { bind, closeWithin };
+})();

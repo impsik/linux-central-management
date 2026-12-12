@@ -777,6 +777,7 @@
 
   function renderHostsTableRows(ctx, tbody, items) {
     if (!tbody) return;
+    w.fleetMenus?.closeWithin(tbody);
     const counterEl = document.getElementById('hosts-visible-counter');
     const total = Array.isArray(hostsTableItemsCache) ? hostsTableItemsCache.length : 0;
     const filteredItems = Array.isArray(items) ? items : [];
@@ -900,12 +901,6 @@
       const actionsWrap = tr.querySelector('.host-actions-wrap');
       const actionsToggle = tr.querySelector('.host-actions-toggle');
       const actionsMenu = tr.querySelector('.host-actions-menu');
-      const closeActionsMenu = () => {
-        if (!actionsMenu) return;
-        actionsMenu.hidden = true;
-        actionsMenu.style.display = 'none';
-        actionsToggle?.setAttribute('aria-expanded', 'false');
-      };
       const positionActionsMenu = () => {
         if (!actionsMenu || !actionsToggle) return;
         const rect = actionsToggle.getBoundingClientRect();
@@ -922,31 +917,11 @@
         actionsMenu.style.maxHeight = `${maxHeight}px`;
         actionsMenu.style.overflowY = 'auto';
       };
-      const openActionsMenu = () => {
-        if (!actionsMenu) return;
-        document.querySelectorAll('.host-actions-menu').forEach((el) => {
-          if (el !== actionsMenu) {
-            el.hidden = true;
-            el.style.display = 'none';
-          }
-        });
-        actionsMenu.hidden = false;
-        actionsMenu.style.display = 'grid';
-        positionActionsMenu();
-        actionsToggle?.setAttribute('aria-expanded', 'true');
-      };
-      actionsToggle?.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!actionsMenu) return;
-        if (actionsMenu.hidden) openActionsMenu();
-        else closeActionsMenu();
-      });
+      const closeActionsMenu = w.fleetMenus.bind(actionsToggle, actionsMenu, open => {
+        actionsMenu.hidden = !open;
+        actionsMenu.style.display = open ? 'grid' : 'none';
+      }, positionActionsMenu);
       actionsWrap?.addEventListener('click', (e) => e.stopPropagation());
-      window.addEventListener('resize', () => {
-        if (!actionsMenu || actionsMenu.hidden) return;
-        positionActionsMenu();
-      });
 
       const removeBtn = tr.querySelector('.host-remove-action');
       if (removeBtn) {
@@ -1105,16 +1080,6 @@
     updateInventorySelection(ctx);
     ctx.updateUpgradeControls?.();
   }
-
-  document.addEventListener('click', () => {
-    document.querySelectorAll('.host-actions-menu').forEach((el) => {
-      el.hidden = true;
-      el.style.display = 'none';
-    });
-    document.querySelectorAll('.host-actions-toggle[aria-expanded="true"]').forEach((el) => {
-      el.setAttribute('aria-expanded', 'false');
-    });
-  });
 
   function applyHostsTableFilters(ctx) {
     const tbody = document.getElementById('hosts-table-body');

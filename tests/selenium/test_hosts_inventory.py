@@ -288,8 +288,21 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
             package.partition(" (")[0] for package in packages
         ]
         if distro == "rhel":
+            actions = body.find_element(By.CSS_SELECTOR, ".host-actions-toggle")
+            menu = body.find_element(By.CSS_SELECTOR, ".host-actions-menu")
+            actions.click()
+            assert actions.get_attribute("aria-expanded") == "true" and menu.is_displayed()
             body.find_element(By.CSS_SELECTOR, ".host-cve-packages summary").click()
             page.text("hosts-table-body", "Related CVEs (1)")
+            assert actions.get_attribute("aria-expanded") == "false" and not menu.is_displayed()
+            actions.click()
+            assert menu.is_displayed()
+            page.click("settings-btn")
+            assert not menu.is_displayed() and page.element("settings-dropdown").is_displayed()
+            actions.click()
+            assert menu.is_displayed() and not page.element("settings-dropdown").is_displayed()
+            actions.send_keys(Keys.ESCAPE)
+            assert not menu.is_displayed() and page.browser.switch_to.active_element == actions
             assert [node.text for node in body.find_elements(By.CSS_SELECTOR, ".host-cve-packages li")] == [
                 "CVE-2024-7966"
             ]
