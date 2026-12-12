@@ -267,3 +267,77 @@ def test_live_report_only_shows_future_times_for_active_cve_plans(db):
     assert replanned["decision"] == "scheduled"
     assert datetime.fromisoformat(replanned["run_at"]) > now
     assert replanned["cron_id"] != snapshot[2]["cron_id"]
+
+
+def test_packages_use_host_dnf_evidence_and_only_live_policy_schedules(db, monkeypatch):
+    from app.config import settings
+    from app.models import AppUser, CronJob, CVEPatchPolicy, Host, HostPackage, HostPackageUpdate, Job, JobRun
+    from app.routers.hosts import list_host_packages
+    from app.services.cve_patch_policy import RPM_DISCOVERY
+    from app.services.jobs import CVE_AUTO_PATCH
+
+    monkeypatch.setattr(settings, "cve_patch_policy_scan_seconds", 300)
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="admin", role="admin", password_hash="unused")
+    host = Host(agent_id="rhel", hostname="rhel", os_id="rhel", os_version="9.9", labels={"owner": "ops"})
+    job = Job(job_key="scan", job_type=RPM_DISCOVERY, payload={"policy_discovery": True}, selector={})
+    db.add_all([admin, host, job])
+    db.flush()
+    for arch in ["i686", "x86_64"]:
+        db.add(HostPackage(host_id=host.id, manager="rpm", name="krb5-libs", arch=arch, version="1", collected_at=now))
+    update = HostPackageUpdate(host_id=host.id, name="krb5-libs", installed_version="1",
+                               candidate_version="2", is_security=True, update_available=True, checked_at=now)
+    run = JobRun(job_id=job.id, agent_id="rhel", status="success", finished_at=now, stdout="""[
+        {"cve":"CVE-2026-107364","severity":"important","packages":["krb5-libs.x86_64"]},
+        {"cve":"CVE-2026-107708","severity":"moderate","packages":["krb5-libs.x86_64"]},
+        {"cve":"CVE-2026-107364","severity":"important","packages":["krb5-libs.x86_64"]}
+    ]""")
+    db.add_all([update, run, JobRun(job_id=job.id, agent_id="other", status="success", finished_at=now,
+                                   stdout='[{"cve":"CVE-2026-1000","packages":["krb5-libs.i686"]}]')])
+    db.commit()
+
+    def packages(user=admin, **filters):
+        return list_host_packages("rhel", db=db, user=user, **filters)
+
+    found = packages(search="krb5")
+    assert found["scheduled_cves"] == {}
+    assert {row["arch"]: row["cves"] for row in found["packages"]} == {
+        "i686": [], "x86_64": ["CVE-2026-107364", "CVE-2026-107708"],
+    }
+    assert packages(cves_only=True, update_type="security")["total"] == 1
+    assert packages(cves_only=True, offset=1)["packages"] == []
+    urgent = packages(cves_only=True, cve_severity="urgent")
+    assert urgent["total"] == 1 and urgent["packages"][0]["cves"] == ["CVE-2026-107364"]
+
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id, policy.apply_agent_ids = "apply", admin.id, ["rhel"]
+    due = now + timedelta(hours=1)
+    for agent, cve, status, revision, when in [
+        ("rhel", "107364", "scheduled", 1, due), ("other", "107708", "scheduled", 1, due),
+        ("rhel", "107708", "canceled", 1, due), ("rhel", "107708", "scheduled", 2, due),
+        ("rhel", "107708", "scheduled", 1, now - timedelta(minutes=1)),
+    ]:
+        db.add(CronJob(action=CVE_AUTO_PATCH, user_id=admin.id, status=status, run_at=when,
+                       payload={"policy_revision": revision, "cve": f"CVE-2026-{cve}"}, selector={"agent_ids": [agent]}))
+    db.commit()
+    assert packages()["scheduled_cves"] == {"CVE-2026-107364": due.isoformat()}
+    assert packages(user=AppUser(username="ops", role="operator"))["scheduled_cves"] == {}
+    update.update_available = False
+    db.commit()
+    assert packages(cves_only=True)["total"] == 0
+    db.delete(update)
+    host.package_updates_checked_at = now + timedelta(seconds=1)
+    db.commit()
+    assert packages(cves_only=True)["total"] == 0
+    host.package_updates_checked_at = None
+    run.finished_at = now - timedelta(hours=2)
+    db.commit()
+    assert packages()["rpm_cves_checked_at"] is None
+    assert packages(cves_only=True)["total"] == 0
+    run.finished_at, run.stdout = now, "truncated"
+    db.commit()
+    assert packages()["rpm_cves_checked_at"] is None
+    run.stdout = "[]"
+    db.commit()
+    assert packages()["rpm_cves_checked_at"] is not None
+    assert packages()["scheduled_cves"] == {}

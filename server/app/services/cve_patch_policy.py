@@ -131,13 +131,13 @@ def _latest_probes(db: Session, agents: list[str], now: datetime) -> dict:
     )}
 
 
-def _rpm_candidates(agent: str, run: JobRun) -> list[Candidate]:
+def _rpm_candidates(agent: str, run: JobRun) -> list[Candidate] | None:
     try:
         entries = json.loads(run.stdout or "")
     except (TypeError, ValueError):
-        return []
+        return None
     if not isinstance(entries, list):
-        return []
+        return None
     result = []
     for item in entries:
         if not isinstance(item, dict):
@@ -152,6 +152,47 @@ def _rpm_candidates(agent: str, run: JobRun) -> list[Candidate]:
             result.append(Candidate(agent, cve, "RPM repository", VENDOR_RISK.get(severity),
                                     severity if severity in VENDOR_RISK else None, packages, True))
     return result
+
+
+def rpm_package_advisories(
+    db: Session, agent: str, now: datetime, *, urgent_only: bool,
+) -> tuple[dict[str, set[str]], datetime | None]:
+    """Use actual DNF evidence, independent of policy mode, decisions and report limits."""
+    run = db.scalar(
+        select(JobRun).join(Job, Job.id == JobRun.job_id).where(
+            JobRun.agent_id == agent, Job.job_type == RPM_DISCOVERY,
+            JobRun.status == "success", JobRun.finished_at >= now - METADATA_MAX_AGE,
+        ).order_by(JobRun.finished_at.desc(), Job.created_at.desc()).limit(1)
+    )
+    candidates = _rpm_candidates(agent, run) if run else None
+    if candidates is None:
+        return {}, None
+    by_package: dict[str, set[str]] = {}
+    for entry in candidates:
+        if urgent_only and (entry.score is None or entry.score < 7):
+            continue
+        for package in entry.packages:
+            by_package.setdefault(package, set()).add(entry.cve)
+    return by_package, utc(run.finished_at)
+
+
+def upcoming_package_patches(db: Session, agent: str, cves: set[str], now: datetime) -> dict[str, str]:
+    """Only real, future jobs for the current host and policy revision."""
+    policy = db.get(CVEPatchPolicy, POLICY_ID)
+    if (not policy or policy.mode != "apply" or agent not in policy.apply_agent_ids
+            or agent in policy.excluded_agent_ids or settings.cve_patch_policy_scan_seconds <= 0):
+        return {}
+    rows = db.execute(select(CronJob.payload, CronJob.selector, CronJob.run_at).where(
+        CronJob.action == CVE_AUTO_PATCH, CronJob.status == "scheduled", CronJob.run_at > now,
+        CronJob.user_id == policy.owner_id,
+        CronJob.payload["policy_revision"].as_integer() == policy.revision,
+        CronJob.payload["cve"].as_string().in_(cves - set(policy.excluded_cves)),
+    ).order_by(CronJob.run_at))
+    scheduled = {}
+    for payload, selector, run_at in rows:
+        if agent in selector.get("agent_ids", []):
+            scheduled.setdefault(payload["cve"], utc(run_at).isoformat())
+    return scheduled
 
 
 def dispatch_block_reason(policy: CVEPatchPolicy | None, cron: CronJob, now: datetime) -> str | None:
@@ -214,7 +255,7 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
         else:
             if manager == "rpm":
                 if probe_fresh:
-                    rpm_candidates.extend(_rpm_candidates(aid, previous[0]))
+                    rpm_candidates.extend(_rpm_candidates(aid, previous[0]) or [])
                     eligible.add(aid)
                 else:
                     state = ("discovery_failed" if previous and previous[0].status == "failed"

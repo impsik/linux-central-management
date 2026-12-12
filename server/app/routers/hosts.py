@@ -18,6 +18,7 @@ from ..config import settings
 from ..models import Host, HostMetricsSnapshot, HostPackage, HostPackageUpdate, HostLoadMetric
 from ..models import HostCVEStatus, HostUser, PatchCampaign, PatchCampaignHost, Job, JobRun, CVEPackage, CronJob, AppUser
 from ..services.distro_release import release_key_for_host
+from ..services.cve_patch_policy import rpm_package_advisories, upcoming_package_patches, utc
 from ..services.cve_reporting import collect_high_severity_findings
 from ..services.package_manager import package_manager_for_os, package_version_is_vulnerable
 from ..services.db_utils import transaction
@@ -30,7 +31,7 @@ from ..services.job_wait import wait_for_job_run
 from ..services.maintenance import assert_action_allowed_now
 from ..services.audit import log_event
 from ..services.agent_auth import hash_agent_token
-from ..services.rbac import permissions_for
+from ..services.rbac import is_admin, permissions_for
 from ..services.user_scopes import is_host_visible_to_user
 from ..services.package_names import sanitize_package_list
 from ..schemas import DiskCleanupRequest, FirewallRuleRequest, HostMetadataUpdate, RebootCheck
@@ -860,20 +861,25 @@ def list_host_packages(
         if update_type is not None:
             package_query = package_query.where(HostPackageUpdate.is_security.is_(update_type == "security"))
 
+    now = datetime.now(timezone.utc)
+    rpm_cves, rpm_checked_at = {}, None
+    if package_manager == "rpm":
+        rpm_cves, rpm_checked_at = rpm_package_advisories(db, agent_id, now, urgent_only=cve_severity == "urgent")
     pkg_cves: dict[str, list[str]] = {}
     if cve_severity == "urgent":
         urgent_cves: dict[str, set[str]] = {}
         for finding in collect_high_severity_findings(db, hosts=[host]):
             urgent_cves.setdefault(finding.package_name, set()).add(finding.cve_id)
         pkg_cves = {name: sorted(cves) for name, cves in urgent_cves.items()}
-        package_query = package_query.where(HostPackage.name.in_(list(pkg_cves)))
+        possible_names = set(pkg_cves) | {pkg.rpartition(".")[0] for pkg in rpm_cves}
+        package_query = package_query.where(HostPackage.name.in_(possible_names))
 
     total = db.scalar(package_query.with_only_columns(func.count(), maintain_column_froms=True))
     collected_at = db.scalar(select(func.max(HostPackage.collected_at)).where(host_filter))
 
     # For CVE-only view we need a wider candidate set before vulnerability filtering,
     # otherwise a vulnerable package can be outside the first page and appear missing.
-    filter_cves_after_query = cves_only and cve_severity is None
+    filter_cves_after_query = (cves_only and cve_severity is None) or (cve_severity == "urgent" and bool(rpm_cves))
     base_query_limit = 10000 if filter_cves_after_query else limit
     base_query_offset = 0 if filter_cves_after_query else offset
 
@@ -917,17 +923,38 @@ def list_host_packages(
                     pkg_cves[c.package_name] = []
                 pkg_cves[c.package_name].append(c.cve_id)
 
+    def linked_cves(row: HostPackage) -> list[str]:
+        ids = set(pkg_cves.get(row.name, []))
+        # DNF reports name.arch. Never transfer an advisory to a multilib sibling
+        # or keep one after a newer inventory/update check shows it was fixed.
+        advisory_ids = rpm_cves.get(f"{row.name}.{row.arch}")
+        update = updates_map.get(row.name)
+        if advisory_ids and rpm_checked_at:
+            if not update and last_checked_at and utc(last_checked_at) >= rpm_checked_at:
+                return sorted(ids)
+            if update and (update.candidate_version == row.version
+                           or (update.installed_version and update.installed_version != row.version)
+                           or (not update.update_available and utc(update.checked_at) >= rpm_checked_at)):
+                return sorted(ids)
+            ids.update(advisory_ids)
+        return sorted(ids)
+
+    links = {(r.name, r.arch): linked_cves(r) for r in rows}
     if filter_cves_after_query:
-        rows = [r for r in rows if pkg_cves.get(r.name)]
+        rows = [r for r in rows if links[r.name, r.arch]]
         total = len(rows)
         if offset:
             rows = rows[offset:]
         if limit:
             rows = rows[:limit]
 
+    visible_cves = {cve for row in rows for cve in links[row.name, row.arch]}
+    scheduled = upcoming_package_patches(db, agent_id, visible_cves, now) if visible_cves and is_admin(user) else {}
     return {
         "agent_id": agent_id,
         "package_manager": package_manager,
+        "rpm_cves_checked_at": rpm_checked_at,
+        "scheduled_cves": scheduled,
         "packages": [
             {
                 "name": r.name,
@@ -940,7 +967,7 @@ def list_host_packages(
                     and updates_map.get(r.name).candidate_version != r.version
                 ),
                 "candidate_version": updates_map.get(r.name).candidate_version if updates_map.get(r.name) else None,
-                "cves": pkg_cves.get(r.name, [])
+                "cves": links[r.name, r.arch]
             }
             for r in rows
         ],

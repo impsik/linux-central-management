@@ -160,6 +160,41 @@ describe('phase3 packages UI', () => {
     expect(elements['package-info-content'].innerHTML).toContain('CVE-2024-0002');
   });
 
+  it('shows DNF links, candidate and scheduled time for only the selected host and architecture', async () => {
+    const content = { innerHTML: '' };
+    const elements = {
+      'packages-list': {}, 'packages-meta': {}, 'package-info': {}, 'package-info-content': content,
+    };
+    const inventory = {
+      package_manager: 'rpm', rpm_cves_checked_at: '2026-12-12T14:00:00Z',
+      scheduled_cves: { 'CVE-2026-107364': '2026-12-12T17:13:00Z' },
+      packages: [
+        { name: 'krb5-libs', arch: 'i686', version: '1', cves: [] },
+        { name: 'krb5-libs', arch: 'x86_64', version: '1', candidate_version: '2.el9',
+          cves: ['CVE-2026-107364', 'CVE-2026-107708'] },
+      ],
+    };
+    const { phase3Packages } = loadBrowserScript(pkgPath, {
+      document: { getElementById: id => elements[id], querySelectorAll: () => [] },
+      fetch: async url => ({ ok: true, json: async () => url.endsWith('/info') ? { installed_version: '1' } : inventory }),
+      escapeHtml: String, URLSearchParams,
+    });
+    await phase3Packages.loadPackages({}, 'rhel');
+    await phase3Packages.loadPackageInfo({}, 'rhel', 'krb5-libs', 'x86_64');
+    expect(content.innerHTML).toContain('2.el9');
+    expect(content.innerHTML).toContain('Scheduled by CVE patch policy');
+    expect(content.innerHTML).toContain('2026-12-12T17:13:00Z');
+    expect(content.innerHTML).toMatch(/CVE-2026-107364.*Other linked CVEs.*CVE-2026-107708/);
+    await phase3Packages.loadPackageInfo({}, 'rhel', 'krb5-libs', 'i686');
+    expect(content.innerHTML).toContain('Linked CVEs: none');
+    await phase3Packages.loadPackageInfo({}, 'other', 'krb5-libs', 'x86_64');
+    expect(content.innerHTML).not.toContain('CVE-2026-107364');
+    inventory.rpm_cves_checked_at = null;
+    await phase3Packages.loadPackages({}, 'rhel');
+    await phase3Packages.loadPackageInfo({}, 'rhel', 'krb5-libs', 'i686');
+    expect(content.innerHTML).toContain('no recent DNF scan');
+  });
+
   it('moves package focus with the arrows and opens details with Enter without changing the search or bulk selection', () => {
     const document = { querySelectorAll: () => [], addEventListener: () => {} };
     const cards = ['libcurl', 'libcurl-minimal'].map((pkg, index) => ({
