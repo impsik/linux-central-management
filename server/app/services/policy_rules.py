@@ -57,6 +57,8 @@ class Rollout(StrictModel):
 
 
 class Options(StrictModel):
+    prioritize_kev: bool = False
+    epss_threshold: int | None = Field(default=None, ge=1, le=100)
     rollout: Rollout | None = None
     profiles: list[Profile] = Field(default_factory=list, max_length=50)
     exceptions: list[ExceptionRule] = Field(default_factory=list, max_length=1000)

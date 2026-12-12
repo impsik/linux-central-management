@@ -66,7 +66,8 @@ def pending_ids(now):
         rows = (policy.report or {}).get("findings", [])
         ids = {row["cve"] for row in rows if len(row["cve"]) <= 64 and CVE_ID.fullmatch(row["cve"])}
         fresh = db.scalars(select(PolicyAdvisory.cve).where(PolicyAdvisory.checked_at > now - timedelta(hours=12)))
-        return sorted(ids.difference(fresh))[:32]
+        uncached = ids.difference(fresh)
+        return {r["cve"]: r["source"] for r in rows if r["cve"] in sorted(uncached)[:30]}
 
 
 def persist(results, now):
@@ -85,12 +86,13 @@ async def fetch_scores(client, ids, results):
     for cve in ids:
         value = None
         try:
-            value = redhat_score(await get_json(client, REDHAT + cve + ".json"), cve)
+            if ids[cve] == "RPM repository":
+                value = redhat_score(await get_json(client, REDHAT + cve + ".json"), cve)
         except (httpx.HTTPError, AttributeError, ValueError, TypeError):
             pass
         if value is not None:
             results[cve]["redhat"] = value
-        elif fallbacks < 4:
+        else:
             if fallbacks:
                 await asyncio.sleep(6.5)
             fallbacks += 1
@@ -111,6 +113,7 @@ async def intelligence_loop(stop):
             if ids:
                 results = {cve: {} for cve in ids}
                 async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+                    await fetch_risk(client, list(ids), results)
                     await fetch_scores(client, ids, results)
                 await asyncio.to_thread(persist, results, now)
         except Exception:
@@ -119,3 +122,23 @@ async def intelligence_loop(stop):
             await asyncio.wait_for(stop.wait(), timeout=90)
         except TimeoutError:
             pass
+
+
+async def fetch_risk(client, ids, results):
+    try:
+        feed = await get_json(client, "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
+        entries = feed["vulnerabilities"]
+        if entries and len(entries) == feed["count"]:
+            known = {item["cveID"] for item in entries}
+            for cve in ids:
+                results[cve].update(kev=cve in known, kev_date=feed["dateReleased"][:10])
+    except (httpx.HTTPError, AttributeError, ValueError, KeyError, TypeError):
+        logger.warning("KEV catalog unavailable")
+    try:
+        feed = await get_json(client, "https://api.first.org/data/v1/epss", cve=",".join(ids))
+        for item in feed["data"]:
+            value = score(item["epss"], 1)
+            if value is not None and item["cve"] in results:
+                results[item["cve"]].update(epss=value, epss_date=item["date"])
+    except (httpx.HTTPError, AttributeError, ValueError, KeyError, TypeError):
+        logger.warning("EPSS scores unavailable")

@@ -375,6 +375,9 @@ def cron_plan_state(cron: CronJob, now: datetime) -> dict:
     return {**state, "decision": decision}
 
 
+REPLACED = "Replanned from updated risk or matching package targets"
+
+
 def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime):
     by_pair = {}
     mergeable = {}
@@ -385,7 +388,7 @@ def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime)
     ).order_by(CronJob.created_at.desc(), CronJob.id))
     for cron in rows:
         # A reappearing CVE (e.g. after a downgrade) needs a new plan immediately.
-        if cron.status == "canceled" and cron.last_error == CLEANUP_REASON:
+        if cron.status == "canceled" and cron.last_error in {CLEANUP_REASON, REPLACED}:
             continue
         cve = (cron.payload or {}).get("cve")
         state = cron_plan_state(cron, now)
@@ -416,7 +419,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
     ))} if settings.policy_public_feeds else {}
     capable = {aid for aid, version in db.execute(select(Host.agent_id, Host.agent_version))
                if supports_grouping(version)}
-    bundles = {}
+    desired = {}
     rows = []
     guard = is_action_guarded(CVE_AUTO_PATCH)
     for entry in sorted(candidates, key=lambda x: (-(x.score if x.score is not None else -1), x.cve, x.agent_id)):
@@ -431,6 +434,16 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
                     score, origin = intel[source], label
                     break
         action, weekday, hours, rule = evaluate(policy.options or {}, entry, score, policy.immediate_score, now)
+        # Signals can expedite authorized installations only. They cannot
+        # bypass exclusions, "manual review", report-only or unknown risk.
+        options = policy.options or {}
+        epss = intel.get("epss")
+        known = intel.get("kev")
+        if action in ("weekly", "nightly"):
+            if options.get("prioritize_kev") and known is True:
+                action, rule = "immediate", rule + " · CISA KEV priority"
+            elif options.get("epss_threshold") and epss is not None and epss*100 >= options["epss_threshold"]:
+                action, rule = "immediate", rule + " · EPSS priority"
         immediate = action == "immediate"
         evidence = f"{origin} CVSS {score:g}" if score is not None else f"Vendor rating: {entry.vendor_severity or 'unrated'}"
         reason = f"{evidence} · {rule} · {action}"
@@ -443,6 +456,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             due = next_maintenance_window_start(due) or due
         decision = "immediate" if immediate and due <= now else "scheduled"
         row = dict(cve=entry.cve, agent_id=entry.agent_id, source=entry.source, severity=score,
+                   kev=known, epss=epss, epss_date=intel.get("epss_date"), kev_date=intel.get("kev_date"),
                    score_source=origin, reason=reason, first_seen=first,
                    deadline=deadline.isoformat() if deadline else None, action=action,
                    vendor_severity=entry.vendor_severity, packages=sorted(entry.packages), run_at=None)
@@ -458,19 +472,49 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             decision = "owner_unavailable"
         elif policy.mode == "apply" and entry.agent_id not in allow:
             decision = "outside_apply_scope"
-        elif (previous := history.get((entry.cve, entry.agent_id))) is not None:
-            state = cron_plan_state(previous, now)
-            decision = state["decision"]
-            row.update(state, cron_id=str(previous.id), grouped_cves=job_cves(previous.payload), wave=previous.payload.get("wave"))
         else:
             row["run_at"] = due.isoformat()
-            if can_schedule:
-                key = tuple(sorted(entry.packages)) if entry.agent_id in capable and entry.packages else (entry.cve,)
-                bundles.setdefault((entry.agent_id, due, key), []).append(row)
         row["decision"] = decision
+        desired[entry.cve, entry.agent_id] = row
         rows.append(row)
 
     rollout = (policy.options or {}).get("rollout")
+    # Replace complete, not-yet-due plans atomically. Never use an offline or
+    # truncated host report to infer that a scheduled fix is no longer needed.
+    for previous in set(history.values()):
+        if previous.status != "scheduled" or utc(previous.run_at) <= now:
+            continue
+        ids = job_cves(previous.payload)
+        targets = previous.selector["agent_ids"]
+        members = [desired.get((c, a)) for c in ids for a in targets]
+        if not members or not all(members):
+            continue
+        changed = any(r["decision"] in {"excluded", "review", "report"} or
+                      (r["run_at"] and r["action"] != previous.payload.get("rule_action", "nightly") and datetime.fromisoformat(r["run_at"]) != utc(previous.run_at))
+                      for r in members)
+        upgrade = ("related_cves" not in previous.payload and all(a in capable for a in targets)
+                   and all(r["run_at"] for r in members))
+        if not (changed or upgrade):
+            continue
+        previous.status, previous.finished_at, previous.last_error = "canceled", now, REPLACED
+        mergeable.pop((tuple(ids), utc(previous.run_at)), None)
+        for c in ids:
+            for a in targets:
+                history.pop((c, a), None)
+        log_event(db, action="cve_policy.replan", actor=owner, target_type="cronjob",
+                  target_id=str(previous.id), target_name=previous.name,
+                  meta={"cves": ids, "targets": targets, "revision": policy.revision})
+    bundles = {}
+    for (cve, aid), row in desired.items():
+        if not can_schedule or not row["run_at"]:
+            continue
+        previous = history.get((cve, aid))
+        if previous:
+            row.update(cron_plan_state(previous, now), cron_id=str(previous.id),
+                       grouped_cves=job_cves(previous.payload), wave=previous.payload.get("wave"))
+            continue
+        key = tuple(row["packages"]) if aid in capable and row["packages"] else (cve,)
+        bundles.setdefault((aid, datetime.fromisoformat(row["run_at"]), key), []).append(row)
     groups = {}
     for (aid, due, _), bundle in bundles.items():
         for start in range(0, len(bundle), 32):
@@ -497,7 +541,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             cron = CronJob(
                 user_id=owner.id, name=cve if len(ids) == 1 else f"{cve} (+{len(ids)-1} CVEs)", run_at=due, action=CVE_AUTO_PATCH,
                 selector={"agent_ids": sorted({row["agent_id"] for row in planned})},
-                payload={"cve": cve, **({"wave": wave, "window": window} if rollout else {}), "related_cves": list(ids[1:]), "policy_revision": policy.revision, "policy_lane": lane,
+                payload={"cve": cve, **({"wave": wave, "window": window} if rollout else {}), "rule_action": planned[0]["action"], "related_cves": list(ids[1:]), "policy_revision": policy.revision, "policy_lane": lane,
                          "schedule": {"kind": "once", "timezone": policy.timezone}},
             )
             db.add(cron)

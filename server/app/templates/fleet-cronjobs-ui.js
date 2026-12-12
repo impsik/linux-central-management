@@ -141,7 +141,7 @@
             </select>
           </label>
           <label>Find CVE or host
-            <input class="host-search" id="cve-policy-decision-search" type="search" placeholder="CVE ID, host or IP address">
+            <input class="host-search" id="cve-policy-decision-search" type="search" placeholder="CVE, package, host, IP or KEV">
           </label>
         </div>
         <div class="automation-table-scroll">
@@ -182,7 +182,7 @@
       const rows = (report.findings || []).filter(row => {
         if (group && !group.has(row.decision)) return false;
         const host = hosts.get(row.agent_id);
-        return !term || [row.cve, host?.hostname, host?.ip_address, row.agent_id]
+        return !term || [row.cve, ...(row.packages || []), row.kev ? 'KEV' : '', host?.hostname, host?.ip_address, row.agent_id]
           .some(value => String(value || '').toLowerCase().includes(term));
       });
       if (filter.value === 'upcoming') {
@@ -210,15 +210,21 @@
           ? `<time datetime="${esc(row.run_at)}">${esc(formatInTimezone(row.run_at, timezone))}</time>` : '—';
         const url = row.source === 'RPM repository' ? 'https://access.redhat.com/security/cve/' : 'https://www.cve.org/CVERecord?id=';
         const risk = row.severity == null ? '' : 'CVSS ' + row.severity;
+        const threat = [
+          row.kev === true ? 'CISA KEV' : '',
+          row.epss != null ? 'EPSS ' + (row.epss * 100).toFixed(2) + '%' : '',
+        ].filter(Boolean).join(' · ');
         const related = (row.grouped_cves || []).filter(id => id !== row.cve);
         const why = row.reason ? `<details><summary>Why?</summary>
           <div>${esc(row.reason)}</div>
+          <div>KEV · ${row.kev == null ? 'Unknown' : (row.kev ? 'Listed' : 'Not listed')} ${esc(row.kev_date || '')}</div>
+          <div>EPSS · ${esc(row.epss_date || 'Unavailable')}</div>
           ${Number.isInteger(row.wave) ? '<div>Rollout wave ' + (row.wave + 1) + '</div>' : ''}
           ${row.deadline ? '<div>Target · ' + esc(formatInTimezone(row.deadline, timezone)) + '</div>' : ''}<div>${esc(row.source || '')}</div>
           ${related.length ? '<div>Same transaction · ' + esc(related.join(', ')) + '</div>' : ''}</details>` : '';
         return `<tr data-decision="${esc(row.decision)}">
           <td><a href="${url}${encodeURIComponent(row.cve)}" target="_blank" rel="noopener noreferrer"><code>${esc(row.cve)}</code></a></td><td>${esc(host?.hostname || row.agent_id)}</td>
-          <td>${esc([risk, row.vendor_severity].filter(Boolean).join(' · ') || 'Unrated')}</td>
+          <td>${esc([risk, row.vendor_severity].filter(Boolean).join(' · ') || 'Unrated')}<div class="${row.kev ? 'status-warn':'status-muted'}">${esc(threat)}</div></td>
           <td>${esc((row.packages || []).join(', '))}</td><td>${esc(decision)}${why}</td><td>${time}</td>
         </tr>`;
       }).join('');
@@ -421,7 +427,7 @@
         credentials: 'include', signal: AbortSignal.timeout(30000), ...options,
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Policy request failed (${response.status})`);
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : data.detail?.[0]?.msg || `Policy request failed (${response.status})`);
       return data;
     };
     const renderReport = (report, hosts, timezone) => {
@@ -527,7 +533,7 @@
         byId('zone').value = config.timezone;
         byId('excluded-cves').value = config.excluded_cves.join('\n');
         renderHostChoices(data.hosts, config);
-        readOptions = window.guardianPolicyOptions?.(byId("options"), data.hosts, config.options);
+        readOptions = window.guardianPolicyOptions?.(byId("options"), data.hosts, config.options, data.public_feeds);
         updateHelp();
       }
       byId('fields').disabled = saving;

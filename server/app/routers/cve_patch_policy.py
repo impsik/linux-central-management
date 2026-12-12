@@ -117,6 +117,7 @@ def get_policy(db: Session = Depends(get_db), user: AppUser = Depends(_require_p
     return {
         "config": PolicyConfig.model_validate(policy, from_attributes=True),
         "scanner_enabled": scanner_enabled,
+        "public_feeds": settings.policy_public_feeds,
         "next_scan_at": utc(policy.next_scan_at).isoformat() if policy.next_scan_at and next_nightly else None,
         "next_nightly_run_at": next_nightly,
         "hosts": hosts,

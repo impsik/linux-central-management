@@ -758,3 +758,43 @@ def test_daily_digest_is_local_by_default_and_idempotent(db, monkeypatch):
     assert len(calls) == 1
     assert digest.pdf(calls[0]).startswith(b"%PDF")
     assert db.scalars(select(PolicySummary)).one().data["compliance"] is None
+
+
+def test_intelligence_promotes_only_when_authorized_and_keeps_exclusions(db, monkeypatch):
+    from app.config import settings
+    from app.models import CVEPatchPolicy, PolicyAdvisory, AppUser, CronJob, Host
+    from app.services.cve_patch_policy import Candidate, _plan
+    from app.services.policy_intelligence import fetch_risk, nvd_score
+    import httpx
+
+    cve = "CVE-2026-103242"
+    def feeds(request):
+        if request.url.host == "www.cisa.gov":
+            return httpx.Response(200, json=dict(count=1, vulnerabilities=[{"cveID": cve}], dateReleased="2026-12-10"))
+        return httpx.Response(200, json=dict(data=[dict(cve=cve, epss="0.5", date="2026-12-10")]))
+    result = {cve: {}}
+    async def collect():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(feeds)) as client:
+            await fetch_risk(client, [cve], result)
+    asyncio.run(collect())
+    assert result[cve]["kev"] and result[cve]["epss"] == 0.5
+    info = {"id": cve, "metrics":{"cvssMetricV31":[{"type":"Primary", "cvssData":{"baseScore":7.1}}]}}
+    assert nvd_score({"vulnerabilities":[{"cve":info}]}, cve) == 7.1
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="operator", role="admin", password_hash="fixture")
+    db.add_all([PolicyAdvisory(cve=cve, data=result[cve], checked_at=now), admin,
+                Host(hostname="a", agent_id="a", agent_version="1.4.0")])
+    db.flush()
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id, policy.apply_agent_ids = "apply", admin.id, ["a"]
+    monkeypatch.setattr(settings, "policy_public_feeds", True)
+    candidates = [Candidate("a", cve, "test", 7.1, packages={"rpm"}, has_fix=True)]
+    assert _plan(db, policy, candidates, {"a"}, now)[0]["decision"] == "scheduled"
+    policy.options = {"prioritize_kev":True}
+    assert _plan(db, policy, candidates, {"a"}, now)[0]["decision"] == "immediate"
+    assert db.scalars(select(CronJob).where(CronJob.status == "scheduled")).one().payload["policy_lane"] == "immediate"
+    policy.mode = "dry-run"
+    policy.options = {"epss_threshold":50}
+    assert _plan(db, policy, candidates, {"a"}, now)[0]["decision"] == "immediate"
+    policy.excluded_cves = [cve]
+    assert _plan(db, policy, candidates, {"a"}, now)[0]["decision"] == "excluded"

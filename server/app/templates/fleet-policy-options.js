@@ -40,7 +40,7 @@
     el.addEventListener('click', click);
     parent.append(el);
   }
-  window.guardianPolicyOptions = (root, hosts, options = {}) => {
+  window.guardianPolicyOptions = (root, hosts, options = {}, feeds = false) => {
     if (!root.childElementCount) root.innerHTML = `<details class="policy-options">
                     <summary>Risk profiles &amp; maintenance windows</summary>
                     <p class="status-muted">Profiles override the immediate threshold for scored CVEs on matching hosts. The first matching band wins. Enter descending thresholds ending at zero. Weekly and nightly runs use the configured local time. Target hours are advisory.</p>
@@ -61,6 +61,20 @@
         <label><input type="checkbox" data-enable> Enable staged rollout</label>
         <div class="policy-grid"></div>
       </details>`);
+    if (!root.querySelector('[data-threat]')) root.insertAdjacentHTML('beforeend', `
+      <details class="policy-options" data-threat>
+        <summary>Threat intelligence · CISA KEV &amp; FIRST EPSS</summary>
+        <p data-feeds></p>
+        <p>Expedite eligible nightly or weekly fixes only. Exclusions, review and report-only actions remain in effect. Global maintenance restrictions still apply.</p>
+        <label><input type="checkbox" data-kev> Immediate priority for known exploited vulnerabilities</label>
+        <div class="policy-grid"><label>Immediate priority at EPSS (%)<input class="host-search" type="number" min="1" max="100" step="1" placeholder="Off" data-epss></label></div>
+      </details>`);
+    const kev = root.querySelector('[data-kev]');
+    const epss = root.querySelector('[data-epss]');
+    kev.checked = Boolean(options.prioritize_kev);
+    epss.value = options.epss_threshold ?? '';
+    kev.disabled = epss.disabled = !feeds;
+    root.querySelector('[data-feeds]').textContent = feeds ? 'Public advisory lookups enabled. Only CVE IDs are queried.' : 'Public advisory lookups disabled by the server.';
     const rollout = root.querySelector('[data-rollout]');
     const enable = rollout.querySelector('[data-enable]');
     enable.checked = Boolean(options.rollout);
@@ -157,7 +171,7 @@
     root.querySelector('[data-add-profile]').onclick = () => profile({agents:[''],name:'',weekday:6,bands:defaults});
     root.querySelector('[data-add-exception]').onclick = () => exception({});
     return () => ({
-      ...options,
+      ...options, prioritize_kev:kev.checked, epss_threshold:epss.value ? Number(epss.value) : null,
       rollout:enable.checked ? Object.fromEntries(list(controls,'input').map(i => [i.dataset.field,Number(i.value)])) : null,
       profiles:list(profiles,'.policy-profile').map(p => ({
         name:val(p,'name'), weekday:Number(val(p,'weekday')), unknown:val(p,'unknown'),

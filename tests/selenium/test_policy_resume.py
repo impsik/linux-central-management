@@ -95,3 +95,52 @@ def test_last_approval_pause_resume_and_automatic_rescan(open_role_portal):
         toggle()
         toggle()
         assert mode.first_selected_option.get_attribute("value") == "dry-run"
+
+
+def test_policy_risk_profile_and_staged_controls(open_role_portal):
+    """Use real controls and validate the submission without enabling any deployment."""
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        driver = page.browser
+        find = lambda css: driver.find_element(By.CSS_SELECTOR, css)
+        page.wait(lambda _: driver.find_elements(By.ID, "patch-navigation"))
+        driver.execute_script("""
+            const fetch = window.fetch;
+            window.fetch = async (input, options) => {
+              if (new URL(input.url || input, location.href).pathname === '/cve-patch-policy'
+                  && options?.method === 'PUT') {
+                window.policyDraft = JSON.parse(options.body);
+                return Response.json({detail:'Preview only'}, {status:409});
+              }
+              return fetch.call(window,input,options);
+            };
+        """)
+        if not find('#cve-policy-options details').get_property('open'):
+            find('#cve-policy-options summary').send_keys(Keys.ENTER)
+        find('[data-add-profile]').send_keys(Keys.ENTER)
+        group = '.policy-profile:last-child '
+        find(group+'[data-field=name]').send_keys('QA profile')
+        find(group+'input[type=checkbox]').send_keys(Keys.SPACE)
+        find('[data-rollout] summary').send_keys(Keys.ENTER)
+        if not find('[data-enable]').is_selected():
+            find('[data-enable]').send_keys(Keys.SPACE)
+        find('#cve-policy-form button[type=submit]').send_keys(Keys.ENTER)
+        draft = page.wait(lambda d: d.execute_script("return window.policyDraft || null"))
+        profile = draft["options"]["profiles"][-1]
+        assert [row["minimum"] for row in profile["bands"]] == [9, 7, 4, 0]
+        assert len(profile["agents"]) == 1
+        assert draft["options"]["rollout"]["canary"] >= 1
+        page.text("cve-policy-error", "Preview only")
+
+
+def test_policy_dashboard_and_daily_pdf(open_role_portal):
+    with open_role_portal("admin") as page:
+        page.wait(ec.visibility_of_element_located((By.ID, "patch-digest")))
+        page.text("patch-digest", "Hosts patched")
+        assert page.browser.execute_async_script("""
+            const done=arguments[0];
+            fetch('/cve-patch-policy/daily.pdf').then(async response =>
+              done(response.ok && response.headers.get('content-type') === 'application/pdf'
+                   && (await response.text()).startsWith('%PDF'))).catch(() => done(false));
+        """)
