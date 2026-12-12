@@ -830,7 +830,7 @@
       const hostActionsMenu = `
         <div class="host-actions-wrap" style="position:relative;display:inline-block;text-align:left;">
           <button type="button" class="btn host-actions-toggle" aria-haspopup="menu" aria-expanded="false" data-agent-id="${w.escapeHtml(it.agent_id || '')}" data-hostname="${w.escapeHtml(hostName)}" style="padding:0.15rem 0.4rem;font-size:0.78rem;">Actions ▾</button>
-          <div class="host-actions-menu" hidden style="position:absolute;right:0;top:calc(100% + 4px);min-width:260px;background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);padding:0.35rem;z-index:30;gap:0.25rem;">
+          <div class="host-actions-menu" hidden>
             <div class="host-actions-section-label" style="font-size:0.72rem;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:var(--muted-2);padding:0.05rem 0.35rem 0;">Remediate</div>
             <button type="button" class="btn host-upgrade-reboot-action" data-agent-id="${w.escapeHtml(it.agent_id || '')}" data-hostname="${w.escapeHtml(hostName)}" style="justify-content:flex-start;">Install all updates and reboot</button>
             <button type="button" class="btn host-reboot-btn host-reboot-action" data-agent-id="${w.escapeHtml(it.agent_id || '')}" data-hostname="${w.escapeHtml(hostName)}" style="justify-content:flex-start;">Reboot</button>
@@ -901,26 +901,10 @@
       const actionsWrap = tr.querySelector('.host-actions-wrap');
       const actionsToggle = tr.querySelector('.host-actions-toggle');
       const actionsMenu = tr.querySelector('.host-actions-menu');
-      const positionActionsMenu = () => {
-        if (!actionsMenu || !actionsToggle) return;
-        const rect = actionsToggle.getBoundingClientRect();
-        const menuWidth = Math.max(actionsMenu.offsetWidth || 260, 260);
-        const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 1280;
-        const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 720;
-        const left = Math.max(8, Math.min(rect.right - menuWidth, viewportWidth - menuWidth - 8));
-        const maxHeight = Math.max(180, viewportHeight - rect.bottom - 16);
-        actionsMenu.style.position = 'fixed';
-        actionsMenu.style.left = `${left}px`;
-        actionsMenu.style.top = `${Math.min(rect.bottom + 4, viewportHeight - 40)}px`;
-        actionsMenu.style.right = 'auto';
-        actionsMenu.style.minWidth = `${menuWidth}px`;
-        actionsMenu.style.maxHeight = `${maxHeight}px`;
-        actionsMenu.style.overflowY = 'auto';
-      };
       const closeActionsMenu = w.fleetMenus.bind(actionsToggle, actionsMenu, open => {
         actionsMenu.hidden = !open;
         actionsMenu.style.display = open ? 'grid' : 'none';
-      }, positionActionsMenu);
+      }, w.fleetMenus.positionByTrigger);
       actionsWrap?.addEventListener('click', (e) => e.stopPropagation());
 
       const removeBtn = tr.querySelector('.host-remove-action');

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import path from 'node:path';
 
 describe('hosts row actions menu', () => {
@@ -38,11 +39,28 @@ describe('hosts row actions menu', () => {
     expect(section).not.toContain("await fetch('/patching/campaigns/security-updates'");
   });
 
-  it('opens the actions menu with explicit JS positioning instead of relying on clipped in-row absolute layout', () => {
-    expect(src).not.toContain('class="host-actions-menu" hidden style="position:absolute;right:0;top:calc(100% + 4px);min-width:260px;background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);padding:0.35rem;z-index:30;display:grid;gap:0.25rem;"');
-    expect(src).toContain("actionsMenu.style.display = open ? 'grid' : 'none';");
-    expect(src).toContain("actionsMenu.style.position = 'fixed';");
-    expect(src).toContain("actionsMenu.style.left = `${left}px`;");
-    expect(src).toContain("actionsMenu.style.top = `${Math.min(rect.bottom + 4, viewportHeight - 40)}px`;");
+  it.each([
+    // trigger top, viewport width/height, expected menu left/top and height limit
+    [100, 1280, 800, 982, 136, 656],
+    [760, 1280, 800, 982, 556, 748],
+    [110, 250, 220, 8, 8, 98],
+    [50, 320, 220, 22, 86, 126],
+  ])('positions a menu at y=%i in a %i × %i viewport', (top, width, height, left, y, limit) => {
+    const core = fs.readFileSync(path.join(root, 'server/app/templates/fleet-phase3-core-ui.js'), 'utf8');
+    const window = { addEventListener() {} };
+    const document = { documentElement: { clientWidth: width, clientHeight: height }, addEventListener() {} };
+    vm.runInNewContext(core, { window, document });
+    const trigger = { getBoundingClientRect: () => ({ top, bottom: top + 32, left: width - 80, right: width }) };
+    const panel = {
+      style: { maxHeight: '40px' },
+      getBoundingClientRect() {
+        expect(this.style.maxHeight).toBe('none');
+        return { width: parseFloat(this.style.width), height: 200 };
+      },
+    };
+    window.fleetMenus.positionByTrigger(trigger, panel);
+    expect(panel.style).toMatchObject({
+      top: y + 'px', left: left + 'px', maxHeight: limit + 'px', width: Math.min(width - 16, 290) + 'px',
+    });
   });
 });

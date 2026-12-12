@@ -126,7 +126,7 @@
       }
       const request = ++searchRequest;
       const message = liveScan ? 'Refreshing live…' : 'Searching…';
-      bodyEl.innerHTML = `<tr><td colspan="8" class="status-muted" style="text-align:center;">${message}</td></tr>`;
+      bodyEl.innerHTML = '';
       updateActionState();
       setStatus(message, true);
       try {

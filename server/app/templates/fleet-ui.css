@@ -47,29 +47,40 @@ body {
   font-size: 0.9rem;
 }
 
-.scan-notice:not([hidden]) {
-  --signal: var(--primary);
+/* The same panel is used for policy updates, pending searches and content loads.
+   Small button spinners stay inline. Completed status text returns to its normal layout. */
+:is(.scan-notice, [role="status"].is-busy, div.loading):not([hidden]) {
   display: flex;
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: start;
   align-items: center;
   gap: 0.8rem;
   padding: 0.8rem 1rem;
-  border: 1px solid color-mix(in srgb, var(--signal) 32%, var(--border));
-  border-inline-start: 4px solid var(--signal);
+  border: 1px solid color-mix(in srgb, var(--signal, var(--primary)) 32%, var(--border));
+  border-inline-start: 4px solid var(--signal, var(--primary));
   border-radius: 6px;
-  background: color-mix(in srgb, var(--signal) 7%, var(--panel));
+  background: color-mix(in srgb, var(--signal, var(--primary)) 7%, var(--panel));
   color: var(--text);
   font-size: 0.92rem;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.scan-notice::before {
+:is(.scan-notice, [role="status"].is-busy, div.loading)::before {
   flex: none;
   margin: 0;
   font-size: 1.25rem;
 }
 
-.scan-notice p { font-size: 0.85rem; color: var(--muted); }
+[role="status"].is-busy:not(.scan-notice) { font-weight: 600; }
+:is(.scan-notice, [role="status"].is-busy) p {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--muted);
+}
 .scan-notice p:empty, #cve-policy-report:empty { display: none; }
 .scan-notice[data-state="success"] { --signal: var(--success); }
 .scan-notice[data-state="warning"] { --signal: var(--warning); }
@@ -1402,12 +1413,6 @@ body {
   min-height: 50vh;
 }
 
-.loading {
-  text-align: center;
-  padding: 2rem;
-  color: var(--muted-2);
-}
-
 .error {
   background: var(--error-bg);
   color: var(--error-text);
@@ -2175,6 +2180,22 @@ body.fleet-report {
 .host-inventory-table .host-col-count,
 .host-inventory-table .host-col-actions {
   text-align: right;
+}
+
+.host-actions-menu {
+  position: fixed;
+  z-index: 30;
+  grid-auto-rows: max-content;
+  gap: 0.25rem;
+  padding: 0.35rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px var(--shadow);
 }
 
 .host-inventory-table .host-actions-toggle {

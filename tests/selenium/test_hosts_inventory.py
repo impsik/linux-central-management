@@ -233,6 +233,15 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         page.enter("vuln-cve", cve)
         page.click("vuln-apply")
         page.text("vuln-status", f"Checking {cve} on 1 online hosts")
+        status = page.element("vuln-status")
+        assert "is-busy" in status.get_attribute("class")
+        assert "update automatically" in status.find_element(By.TAG_NAME, "p").text
+        assert page.browser.execute_script("""
+            const panel = getComputedStyle(arguments[0]);
+            const spinner = getComputedStyle(arguments[0], '::before');
+            return parseFloat(panel.borderInlineStartWidth) >= 4 && parseFloat(spinner.width) > 0;
+        """, status)
+
         def complete_job(job, output=""):
             agent_request("POST", "/agent/job-event", {
                 "agent_id": agent_id, "job_id": job["job_id"], "job_nonce": job["job_nonce"],
@@ -268,6 +277,8 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         })
         complete_job(job, available_fix)
         page.text("vuln-status", "Fix available on 1/1 hosts")
+        assert "is-busy" not in status.get_attribute("class")
+        assert not status.find_elements(By.TAG_NAME, "p")
         page.text("hosts-table-body", agent_id)
         for package in packages:
             page.text("cve-packages-list", package.partition(" (")[0])
@@ -290,8 +301,23 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         if distro == "rhel":
             actions = body.find_element(By.CSS_SELECTOR, ".host-actions-toggle")
             menu = body.find_element(By.CSS_SELECTOR, ".host-actions-menu")
+            page.browser.set_window_size(1280, 850)
+            page.browser.execute_script("arguments[0].scrollIntoView({block:'end', inline:'end'})", actions)
             actions.click()
             assert actions.get_attribute("aria-expanded") == "true" and menu.is_displayed()
+            # A clipped menu still passes is_displayed(). Hit-test all three buttons
+            # without triggering a reboot, upgrade or removal.
+            assert page.browser.execute_script("""
+                const [trigger, panel] = arguments;
+                const m = panel.getBoundingClientRect(), t = trigger.getBoundingClientRect();
+                const buttons = panel.querySelectorAll('button');
+                return m.bottom <= t.top && m.top >= 0 && m.left >= 0 &&
+                  m.right <= document.documentElement.clientWidth && buttons.length === 3 &&
+                  [...buttons].every(button => {
+                    const r = button.getBoundingClientRect();
+                    return button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+                  });
+            """, actions, menu)
             body.find_element(By.CSS_SELECTOR, ".host-cve-packages summary").click()
             page.text("hosts-table-body", "Related CVEs (1)")
             assert actions.get_attribute("aria-expanded") == "false" and not menu.is_displayed()

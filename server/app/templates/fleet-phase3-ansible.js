@@ -28,6 +28,7 @@
     if (refreshBtn) refreshBtn.disabled = true;
     syncRunButton(ctx);
     try {
+      statusEl?.classList?.add('is-busy');
       if (statusEl) statusEl.textContent = 'Loading playbooks...';
       const resp = await ansibleApiFetch('/ansible/playbooks');
       if (!resp.ok) throw new Error(resp.statusText);
@@ -46,6 +47,7 @@
     } catch (e) {
       if (statusEl) statusEl.textContent = `Failed to load playbooks: ${e.message}`;
     } finally {
+      statusEl?.classList?.remove('is-busy');
       selectEl.disabled = false;
       if (refreshBtn) refreshBtn.disabled = false;
       syncRunButton(ctx);

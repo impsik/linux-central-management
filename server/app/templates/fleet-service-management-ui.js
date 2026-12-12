@@ -118,7 +118,7 @@
       }
       const request = ++searchRequest;
       statusEl?.classList?.add('is-busy');
-      bodyEl.innerHTML = '<tr><td colspan="7" class="status-muted" style="text-align:center;">Scanning online hosts…</td></tr>';
+      bodyEl.innerHTML = '';
       if (statusEl) statusEl.textContent = 'Scanning online hosts…';
       try {
         const qs = new URLSearchParams({

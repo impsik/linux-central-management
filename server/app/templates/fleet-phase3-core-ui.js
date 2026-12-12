@@ -76,7 +76,7 @@ window.fleetMenus = (() => {
       active = menu;
       trigger.setAttribute('aria-expanded', 'true');
       setOpen(true);
-      reposition?.();
+      reposition?.(trigger, panel);
     });
     return () => { if (active === menu) close(); };
   }
@@ -97,11 +97,41 @@ window.fleetMenus = (() => {
     close();
     trigger.focus({ preventScroll: true });
   }, true);
-  window.addEventListener('resize', () => active?.reposition?.());
+  // A fixed panel escapes the table's scroll container. Measure it at its
+  // natural height before choosing a side, even after a previous short viewport.
+  function positionByTrigger(trigger, panel) {
+    const rect = trigger.getBoundingClientRect();
+    const { clientHeight, clientWidth } = document.documentElement;
+    if (rect.bottom <= 0 || rect.top >= clientHeight || rect.right <= 0 || rect.left >= clientWidth) {
+      close();
+      return;
+    }
+    const margin = 8;
+    const gap = 4;
+    const above = Math.max(0, rect.top - gap - margin);
+    const below = Math.max(0, clientHeight - rect.bottom - gap - margin);
+    panel.style.maxHeight = 'none';
+    panel.style.width = Math.min(290, clientWidth - 2 * margin) + 'px';
+    const { width, height } = panel.getBoundingClientRect();
+    const opensAbove = below < height && above > below;
+    const available = opensAbove ? above : below;
+    const top = opensAbove ? rect.top - gap - Math.min(height, available) : rect.bottom + gap;
+    panel.style.left = Math.max(margin, Math.min(rect.right - width, clientWidth - width - margin)) + 'px';
+    panel.style.top = top + 'px';
+    panel.style.maxHeight = available + 'px';
+  }
+
+  function repositionActive(event) {
+    if (!active?.reposition) return;
+    if (event.type === 'scroll' && active.panel.contains(event.target)) return;
+    active.reposition(active.trigger, active.panel);
+  }
+  window.addEventListener('resize', repositionActive);
+  document.addEventListener('scroll', repositionActive, true);
 
   function closeWithin(container) {
     if (active && container.contains(active.trigger)) close();
   }
 
-  return { bind, closeWithin };
+  return { bind, closeWithin, positionByTrigger };
 })();

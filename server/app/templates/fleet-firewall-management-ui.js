@@ -182,7 +182,7 @@
 
     async function loadFirewalls() {
       const selection = selectedFirewallAgentIds();
-      bodyEl.innerHTML = '<tr><td colspan="6" class="status-muted" style="text-align:center;">Scanning online hosts…</td></tr>';
+      bodyEl.innerHTML = '';
       updateFirewallActionState();
       if (statusEl) statusEl.textContent = 'Scanning online hosts…';
       const data = await boundedJsonFetch('/reports/firewall-rules?max_hosts=300', {}, 45000);

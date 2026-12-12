@@ -718,7 +718,7 @@
     const request = ++packageInfoRequest;
     openDetails = null;
     infoEl.hidden = false;
-    contentEl.innerHTML = `<div class="loading">Loading package info for <code>${w.escapeHtml(pkgName)}</code>…</div>`;
+    contentEl.innerHTML = `<div class="loading"><span>Loading package info for <code>${w.escapeHtml(pkgName)}</code>…</span></div>`;
     try {
       const resp = await fetch(`/hosts/${agentId}/packages/${encodeURIComponent(pkgName)}/info`);
       if (!resp.ok) throw new Error(resp.statusText);

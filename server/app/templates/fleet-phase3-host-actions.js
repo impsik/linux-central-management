@@ -204,6 +204,7 @@
       const buttons = [dryBtn, applyBtn].filter(Boolean);
       try {
         buttons.forEach((btn) => { btn.disabled = true; });
+        statusEl?.classList?.add('is-busy');
         if (statusEl) statusEl.textContent = dryRun ? 'Checking cleanup…' : 'Running cleanup…';
         if (outputEl) {
           outputEl.style.display = 'block';
@@ -233,6 +234,7 @@
         }
         if (typeof w.showToast === 'function') w.showToast(msg, 'error');
       } finally {
+        statusEl?.classList?.remove('is-busy');
         buttons.forEach((btn) => { btn.disabled = false; });
       }
     }

@@ -33,6 +33,8 @@ class FakeElement {
   dispatch(type) {
     for (const cb of this.listeners[type] || []) cb({ preventDefault() {}, target: this });
   }
+  append(...children) { this.textContent += children.map(node => node.textContent).join(' '); }
+  replaceChildren(node) { this.textContent = node.textContent; }
   setAttribute() {}
   querySelectorAll() { return []; }
 }
@@ -41,6 +43,7 @@ function createDocument(ids) {
   const byId = new Map(ids.map((id) => [id, new FakeElement(id)]));
   return {
     getElementById(id) { return byId.get(id) || null; },
+    createElement(tag) { return new FakeElement(tag); },
     _byId: byId,
   };
 }

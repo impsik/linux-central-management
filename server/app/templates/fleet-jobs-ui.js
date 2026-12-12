@@ -349,12 +349,14 @@
       const data = await response.json();
       if (session !== activeJob || sequence !== session.sequence) return;
       document.getElementById('job-detail-modal-title').textContent = data.type + ' details';
+      status.classList.toggle('is-busy', !data.done);
       status.textContent = data.done ? 'All visible runs have finished.' : 'Job in progress. Results update automatically.';
       renderJobRuns(ctx, session, data);
       output.value = formatJobDetailText(data);
       if (!data.done) jobRefreshTimer = setTimeout(() => loadJobDetails(ctx, session), 2000);
     } catch (error) {
       if (session !== activeJob || sequence !== session.sequence) return;
+      status.classList.remove('is-busy');
       status.textContent = error.message;
     }
   }
@@ -375,6 +377,7 @@
     document.getElementById('job-detail-modal-output').value = '';
     document.getElementById('job-detail-raw').open = false;
     document.getElementById('job-detail-runs').replaceChildren();
+    status.classList.add('is-busy');
     status.textContent = 'Loading job details…';
     modal.hidden = false;
     modal.setAttribute('aria-hidden', 'false');
