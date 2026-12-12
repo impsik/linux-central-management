@@ -705,6 +705,76 @@
     });
   }
 
+  // Keep disclosures open across sorting/refreshes, but never across searches.
+  const packagePanels = new WeakMap();
+
+  function appendCvePackages(cell, check, agentId) {
+    if (!check || !cell) return;
+    const live = Object.hasOwn(check.resultsByAgentId, agentId) ? check.resultsByAgentId[agentId] : null;
+    const names = live ? live.packages : check.savedPackagesByAgent?.get(agentId);
+    if (!names?.length && !live && !check.savedAffectedAgentIds?.includes(agentId)) return;
+    if (!packagePanels.has(check)) packagePanels.set(check, new Map());
+    const panels = packagePanels.get(check);
+    if (panels.has(agentId)) {
+      cell.append(panels.get(agentId));
+      return;
+    }
+    const panel = document.createElement('div');
+    panel.className = 'host-cve-packages';
+    panel.addEventListener('click', event => event.stopPropagation());
+    if (!names?.length) panel.textContent = 'Package names unavailable for this check.';
+    for (const name of new Set(names || [])) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      const token = document.createElement('code');
+      token.textContent = name;
+      const label = document.createElement('span');
+      label.textContent = 'Related CVEs';
+      summary.append(token, ' ', label);
+      const content = document.createElement('div');
+      content.setAttribute('role', 'status');
+      details.append(summary, content);
+      panel.append(details);
+      details.addEventListener('toggle', async () => {
+        if (!details.open || content.classList.contains('is-busy') || content.dataset.loaded) return;
+        content.classList.add('is-busy');
+        content.textContent = 'Loading related CVEs…';
+        try {
+          const params = new URLSearchParams({ package_token: name });
+          const response = await fetch('/hosts/' + encodeURIComponent(agentId) + '/packages?' + params);
+          if (!response.ok) throw new Error(response.statusText);
+          const data = await response.json();
+          const ids = data.packages.flatMap(pkg => pkg.cves || []);
+          const related = [...new Set(ids.filter(id => /^CVE-\d{4}-\d{4,}$/.test(id) && id !== check.cve))].sort();
+          if (!data.packages.length) {
+            content.textContent = 'Package missing from the current inventory.';
+          } else if (!related.length && data.package_manager === 'rpm' && !data.rpm_cves_checked_at) {
+            content.textContent = 'No recent DNF advisory scan available.';
+          } else {
+            label.textContent = 'Related CVEs (' + related.length + ')';
+            content.textContent = related.length ? '' : 'No other CVEs recorded for this package.';
+            if (related.length) {
+              const list = document.createElement('ul');
+              for (const id of related) {
+                const item = document.createElement('li');
+                item.textContent = id;
+                list.append(item);
+              }
+              content.append(list);
+            }
+          }
+          content.dataset.loaded = 'true';
+        } catch (_) {
+          content.textContent = 'Could not load related CVEs. Close and reopen to retry.';
+        } finally {
+          content.classList.remove('is-busy');
+        }
+      });
+    }
+    panels.set(agentId, panel);
+    cell.append(panel);
+  }
+
   function renderHostsTableRows(ctx, tbody, items) {
     if (!tbody) return;
     const counterEl = document.getElementById('hosts-visible-counter');
@@ -802,6 +872,9 @@
         <td class="host-col-actions">${hostActionsMenu}</td>
       `;
 
+      if (ctx.getVulnFilteredAgentIds?.()?.has(it.agent_id)) {
+        appendCvePackages(tr.querySelector('.host-col-name'), ctx.getLastCveCheck?.(), it.agent_id);
+      }
       tr.addEventListener('click', () => {
         const aid = String(it.agent_id || '');
         if (!aid) return;

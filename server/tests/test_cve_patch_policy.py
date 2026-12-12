@@ -305,6 +305,11 @@ def test_packages_use_host_dnf_evidence_and_only_live_policy_schedules(db, monke
     def packages(user=admin, **filters):
         return list_host_packages("rhel", db=db, user=user, **filters)
 
+    assert packages(package_token="krb5-libs.i686")["packages"][0]["cves"] == []
+    rpm_name = "krb5-libs.x86_64"
+    exact = packages(package_token=rpm_name)
+    assert exact["total"] == 1 and exact["packages"][0]["arch"] == "x86_64"
+    assert packages(package_token="krb5")["total"] == 0
     found = packages(search="krb5")
     assert found["scheduled_cves"] == {}
     assert {row["arch"]: row["cves"] for row in found["packages"]} == {

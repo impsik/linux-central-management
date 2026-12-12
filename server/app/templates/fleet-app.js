@@ -1259,6 +1259,7 @@
         getLabelRoleFilter: () => labelRoleFilter,
         getLabelOwnerFilter: () => labelOwnerFilter,
         getVulnFilteredAgentIds: () => vulnFilteredAgentIds,
+        getLastCveCheck: () => lastCveCheck,
         setAllHosts: (hosts) => {
           allHosts = syncHostFilterSelectionState('allHosts', Array.isArray(hosts) ? hosts : []);
           try {

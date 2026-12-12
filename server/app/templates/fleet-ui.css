@@ -2200,6 +2200,42 @@ body.fleet-report {
   overflow-wrap: anywhere;
 }
 
+.host-cve-packages {
+  margin-top: 0.5rem;
+  color: var(--muted-2);
+  font-size: 0.85rem;
+  cursor: default;
+  max-height: 20rem;
+  overflow: auto;
+}
+
+.host-cve-packages summary {
+  padding: 0.3rem 0;
+  color: var(--primary);
+  cursor: pointer;
+}
+
+.host-cve-packages summary code {
+  color: var(--text);
+  font-weight: 600;
+  margin-right: 0.4rem;
+}
+
+.host-cve-packages summary:hover span {
+  text-decoration: underline;
+}
+
+.host-cve-packages ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+  gap: 0.35rem;
+  padding: 0.5rem;
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: monospace;
+  list-style: none;
+}
+
 /* Keep every column reachable when the table cannot fit a narrow viewport. */
 .hosts-table-wrap {
   overflow-x: auto;

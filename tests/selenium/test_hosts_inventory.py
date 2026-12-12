@@ -244,7 +244,11 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
             background_results = {
                 "query-metrics": "",
                 "query-pkg-updates": json.dumps({"updates": []}),
-                "query-rpm-cves": "[]",
+                "query-rpm-cves": json.dumps([
+                    {"cve": cve, "packages": packages, "severity": "important"},
+                    {"cve": "CVE-2024-7966", "packages": packages, "severity": "important"},
+                    {"cve": "CVE-2024-8193", "packages": ["webkit2gtk3-jsc.i686"], "severity": "important"},
+                ]),
             }
             for _ in range(10):
                 job = agent_request("GET", "/agent/next-job?" + agent_query)["job"]
@@ -267,6 +271,7 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         page.text("hosts-table-body", agent_id)
         for package in packages:
             page.text("cve-packages-list", package.partition(" (")[0])
+            page.text("hosts-table-body", package.partition(" (")[0])
 
         result = page.get(f"/jobs/{job['job_id']}")
         assert result["status"] == 200
@@ -278,6 +283,18 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         page.text("vuln-status", "Reported affected: 1 · Recorded results: 1")
         page.text("hosts-table-body", agent_id)
         page.text("upgrade-selected", "Check for a fix")
+        body = page.element("hosts-table-body")
+        assert [node.text for node in body.find_elements(By.CSS_SELECTOR, ".host-cve-packages summary code")] == [
+            package.partition(" (")[0] for package in packages
+        ]
+        if distro == "rhel":
+            body.find_element(By.CSS_SELECTOR, ".host-cve-packages summary").click()
+            page.text("hosts-table-body", "Related CVEs (1)")
+            assert [node.text for node in body.find_elements(By.CSS_SELECTOR, ".host-cve-packages li")] == [
+                "CVE-2024-7966"
+            ]
+            page.text("hosts-selection-status", "0 selected")
+            page.text("upgrade-selected", "Check for a fix")
 
         if verify_remediation:
             page.click("upgrade-selected")

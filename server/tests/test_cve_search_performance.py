@@ -122,3 +122,44 @@ def test_host_cve_search_index_migration_repairs_legacy_schema_before_indexing()
     assert 'if "checked_at" not in columns:' in src
     assert 'CREATE INDEX IF NOT EXISTS ix_host_cve_status_cve ON host_cve_status (cve)' in src
     assert 'CREATE INDEX IF NOT EXISTS ix_host_cve_status_cve_affected ON host_cve_status (cve, affected)' in src
+
+
+def test_saved_cve_packages_are_scoped_to_the_current_check(monkeypatch):
+    from datetime import timedelta
+    from sqlalchemy import select
+
+    app, SessionLocal, models = _boot_app(monkeypatch)
+    with TestClient(app) as client:
+        _register_host(client, 'sid', 'admin')
+        _login(client, 'admin', 'admin-password-123')
+        cve = 'CVE-2026-120243'
+        now = datetime.now(timezone.utc)
+        with SessionLocal() as db:
+            host = db.scalar(select(models.Host).where(models.Host.agent_id == 'sid'))
+            host.os_id, host.os_version = 'debian', 'sid'
+            db.add(models.HostCVEStatus(host_id=host.id, cve=cve, affected=True, checked_at=now))
+            for key, stamp, output in (
+                ('earlier', now - timedelta(minutes=5), '["obsolete"]'),
+                ('latest', now, '["ffplay:amd64 (candidate:7:9.1-3)", "ffplay:amd64", "<invalid>", null]'),
+            ):
+                job = models.Job(job_type='cve-check', job_key=key, payload={'cve': cve}, selector={})
+                db.add(job)
+                db.flush()
+                db.add(models.JobRun(job_id=job.id, agent_id='sid', status='success', finished_at=stamp,
+                                     stdout='{"affected":true,"cve":"CVE-2026-120243","packages":' + output + '}'))
+            other = 'CVE-2026-120244'
+            db.add(models.CVEDefinition(cve_id=other))
+            db.add(models.CVEPackage(cve_id=other, package_name='ffmpeg', release='sid',
+                                     fixed_version='7:9.1-3', status='released'))
+            for arch, source_version in [('amd64', '7:9.0.2-6'), ('i386', '7:9.1-3')]:
+                db.add(models.HostPackage(host_id=host.id, name='ffplay', version='7:9.1-3+b1',
+                                          source_name='ffmpeg', source_version=source_version, arch=arch,
+                                          manager='dpkg', collected_at=now))
+            db.commit()
+        [result] = client.get('/search/cve', params={'cve': cve}).json()
+        assert result['packages'] == ['ffplay:amd64']
+        assert 'stdout' not in result
+        for arch, expected in [('amd64', [other]), ('i386', [])]:
+            response = client.get('/hosts/sid/packages', params={'package_token': f'ffplay:{arch}'})
+            [package] = response.json()['packages']
+            assert package['arch'] == arch and package['cves'] == expected

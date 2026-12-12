@@ -823,6 +823,7 @@ async def remove_hosts(
 def list_host_packages(
     agent_id: str,
     search: str | None = None,
+    package_token: str | None = None,
     upgradable_only: bool = False,
     cves_only: bool = False,
     limit: int = 500,
@@ -852,6 +853,12 @@ def list_host_packages(
         if inventory_managers in ({"dpkg"}, {"rpm"}):
             package_manager = inventory_managers.pop()
     package_query = select(HostPackage).where(host_filter)
+    if package_token:
+        separator = "." if package_manager == "rpm" else ":"
+        package_query = package_query.where(or_(
+            HostPackage.name == package_token,
+            HostPackage.name + separator + HostPackage.arch == package_token,
+        ))
     if search:
         q = f"%{search}%"
         package_query = package_query.where(or_(HostPackage.name.ilike(q), HostPackage.version.ilike(q)))
@@ -899,32 +906,29 @@ def list_host_packages(
         updates_map = {u.name: u for u in updates}
 
     release_codename = release_key_for_host(host.os_id, host.os_version)
-    if cve_severity is None and release_codename and names:
-        cve_rows = db.execute(
-            select(CVEPackage)
-            .where(
-                CVEPackage.release == release_codename,
-                CVEPackage.status == "released",
-                CVEPackage.package_name.in_(names)
-            )
-        ).scalars().all()
-        
-        # Match each CVE against the installed package without scanning the
-        # entire package page for every CVE row. Preserve first-match semantics.
-        installed_versions = {}
-        for r in rows:
-            installed_versions.setdefault(r.name, r.version)
+    # Debian tracks source packages. Compare each installed architecture
+    # separately, even when multiple binaries share a source package.
+    def advisory_key(row: HostPackage) -> tuple[str, str]:
+        if host.os_id == "debian" and row.source_name and row.source_version:
+            return row.source_name, row.source_version
+        return row.name, row.version
 
-        for c in cve_rows:
-            pkg_ver = installed_versions.get(c.package_name)
-            
-            if pkg_ver and package_version_is_vulnerable(package_manager, pkg_ver, c.fixed_version):
-                if c.package_name not in pkg_cves:
-                    pkg_cves[c.package_name] = []
-                pkg_cves[c.package_name].append(c.cve_id)
+    definitions: dict[str, list[CVEPackage]] = {}
+    if cve_severity is None and release_codename and names:
+        lookup_names = {advisory_key(r)[0] for r in rows}
+        for definition in db.scalars(select(CVEPackage).where(
+            CVEPackage.release == release_codename,
+            CVEPackage.status == "released",
+            CVEPackage.package_name.in_(lookup_names),
+        )):
+            definitions.setdefault(definition.package_name, []).append(definition)
 
     def linked_cves(row: HostPackage) -> list[str]:
         ids = set(pkg_cves.get(row.name, []))
+        name, version = advisory_key(row)
+        for definition in definitions.get(name, []):
+            if package_version_is_vulnerable(package_manager, version, definition.fixed_version):
+                ids.add(definition.cve_id)
         # DNF reports name.arch. Never transfer an advisory to a multilib sibling
         # or keep one after a newer inventory/update check shows it was fixed.
         advisory_ids = rpm_cves.get(f"{row.name}.{row.arch}")

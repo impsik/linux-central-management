@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
+import re
+
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import require_ui_user
-from ..models import Host, HostCVEStatus, HostPackage, CVEPackage
+from ..models import Host, HostCVEStatus, HostPackage, CVEPackage, Job, JobRun
 from ..services.user_scopes import filter_agent_ids_for_user
 from ..services.distro_release import release_key_for_host
 from ..services.package_manager import package_manager_for_os, package_version_is_vulnerable
@@ -77,15 +80,41 @@ def search_packages(name: str, version: str | None = None, db: Session = Depends
     return results
 
 
+def _checked_packages(stdout: str, cve: str) -> list[str]:
+    try:
+        data = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(data, dict) or data.get("cve") != cve or data.get("affected") is not True:
+        return []
+    packages = data.get("packages")
+    if not isinstance(packages, list):
+        return []
+    # APT can append candidate/fix annotations. Return only package tokens.
+    names = {p.partition(" (")[0].strip() for p in packages if isinstance(p, str)}
+    return sorted(name for name in names if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9+._:~-]*", name))
+
+
 @router.get("/cve")
 def search_cve(cve: str, affected: bool = True, db: Session = Depends(get_db), user=Depends(require_ui_user)):
     cve_norm = (cve or "").strip().upper()
     if not cve_norm.startswith("CVE-"):
         return []
 
+    # job_event sets finished_at and checked_at from the same timestamp.
+    # Join only that check, never an older result after a new scan or inventory.
+    checks = (
+        select(JobRun.agent_id, JobRun.finished_at, JobRun.stdout)
+        .join(Job, Job.id == JobRun.job_id)
+        .where(Job.job_type == "cve-check", Job.payload["cve"].as_string() == cve_norm,
+               JobRun.status == "success")
+        .subquery()
+    )
     stmt = (
-        select(Host.hostname, Host.agent_id, HostCVEStatus.affected, HostCVEStatus.checked_at)
+        select(Host.hostname, Host.agent_id, HostCVEStatus.affected, HostCVEStatus.checked_at, checks.c.stdout)
         .join(HostCVEStatus, Host.id == HostCVEStatus.host_id)
+        .outerjoin(checks, and_(HostCVEStatus.affected.is_(True), checks.c.agent_id == Host.agent_id,
+                                checks.c.finished_at == HostCVEStatus.checked_at))
         .where(HostCVEStatus.cve == cve_norm)
     )
     if affected:
@@ -96,8 +125,12 @@ def search_cve(cve: str, affected: bool = True, db: Session = Depends(get_db), u
     if not is_admin(user):
         matched_agent_ids = [r[1] for r in rows]
         allowed = set(filter_agent_ids_for_user(db, user, matched_agent_ids))
-    return [
-        {"hostname": r[0], "agent_id": r[1], "affected": bool(r[2]), "checked_at": r[3]}
-        for r in rows
-        if allowed is None or r[1] in allowed
-    ]
+    results = []
+    for hostname, agent_id, affected_flag, checked_at, stdout in rows:
+        if allowed is not None and agent_id not in allowed:
+            continue
+        row = {"hostname": hostname, "agent_id": agent_id, "affected": bool(affected_flag), "checked_at": checked_at}
+        if stdout and (packages := _checked_packages(stdout, cve_norm)):
+            row["packages"] = packages
+        results.append(row)
+    return results
