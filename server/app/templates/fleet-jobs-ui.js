@@ -40,7 +40,7 @@
   async function loadAgentQueueHealth(ctx) {
     const el = document.getElementById('queue-agent-health-summary');
     if (!el) return;
-    el.textContent = 'Loading agent pressure…';
+    el.innerHTML = window.activityNotice('Checking agent workload…', 'Queue details will appear here.');
     try {
       const r = await fetch('/jobs/agent-health?limit=8', { credentials: 'include' });
       if (!r.ok) throw new Error(`agent queue health fetch failed (${r.status})`);
@@ -80,7 +80,7 @@
 
     try {
       ctx.setTableState(tbody, 6, 'loading', 'Loading…');
-      if (summaryEl) summaryEl.textContent = 'Loading…';
+      if (summaryEl) summaryEl.textContent = '';
       const r = await fetch(`/jobs?${qs.toString()}`, { credentials: 'include' });
       if (!r.ok) throw new Error(`queue health fetch failed (${r.status})`);
       const d = await r.json();
@@ -349,8 +349,12 @@
       const data = await response.json();
       if (session !== activeJob || sequence !== session.sequence) return;
       document.getElementById('job-detail-modal-title').textContent = data.type + ' details';
-      status.classList.toggle('is-busy', !data.done);
-      status.textContent = data.done ? 'All visible runs have finished.' : 'Job in progress. Results update automatically.';
+      if (data.done) {
+        status.classList.remove('is-busy');
+        status.textContent = 'All visible runs have finished.';
+      } else {
+        window.showActivity(status, 'Job in progress.', 'Results update automatically.');
+      }
       renderJobRuns(ctx, session, data);
       output.value = formatJobDetailText(data);
       if (!data.done) jobRefreshTimer = setTimeout(() => loadJobDetails(ctx, session), 2000);
@@ -377,8 +381,7 @@
     document.getElementById('job-detail-modal-output').value = '';
     document.getElementById('job-detail-raw').open = false;
     document.getElementById('job-detail-runs').replaceChildren();
-    status.classList.add('is-busy');
-    status.textContent = 'Loading job details…';
+    window.showActivity(status, 'Loading job details…', 'The status of each host will appear below.');
     modal.hidden = false;
     modal.setAttribute('aria-hidden', 'false');
     modal.classList.add('open');

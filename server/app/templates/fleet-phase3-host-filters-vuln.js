@@ -163,18 +163,6 @@
       }
     }
 
-    function showLookupActivity(title, detail) {
-      if (!statusEl) return;
-      const message = document.createElement('div');
-      const headline = document.createElement('strong');
-      const explanation = document.createElement('p');
-      headline.textContent = title;
-      explanation.textContent = detail;
-      message.append(headline, explanation);
-      statusEl.replaceChildren(message);
-      statusEl.classList.toggle('is-busy', true);
-    }
-
     async function applyVulnFilter(live = false, agentIds = null) {
       const cve = (cveEl?.value || '').trim().toUpperCase();
       const name = (pkgEl?.value || '').trim();
@@ -190,7 +178,7 @@
 
       const request = ++lookupRequest;
       lookupInProgress = true;
-      showLookupActivity(live ? 'Running live CVE check…' : 'Searching inventory…',
+      w.showActivity(statusEl, live ? 'Running live CVE check…' : 'Searching inventory…',
         live ? 'Contacting matching online hosts.' : 'Matching hosts will appear in the table below.');
       updateUpgradeControls();
 
@@ -227,7 +215,7 @@
           }
           const { job_id: jobId } = await resp0.json();
           if (request !== lookupRequest) return;
-          showLookupActivity(`Checking ${cve} on ${targets.length} online hosts…`,
+          w.showActivity(statusEl, `Checking ${cve} on ${targets.length} online ${targets.length === 1 ? 'host' : 'hosts'}…`,
             'The host list and available fixes will update automatically when the check finishes.');
           const data = await pollJob(jobId, null, 180000);
           if (request !== lookupRequest) return;

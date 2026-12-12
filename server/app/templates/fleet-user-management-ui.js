@@ -52,10 +52,14 @@
       return Array.from(bodyEl.querySelectorAll('input[data-user-agent-id]:enabled:checked'));
     }
 
-    function setStatus(message, busy = false) {
+    function setStatus(message, busy = false, detail = 'Account status will refresh automatically.') {
       if (!statusEl) return;
-      statusEl.classList?.toggle('is-busy', busy);
-      statusEl.textContent = message;
+      if (busy) {
+        window.showActivity(statusEl, message, detail);
+      } else {
+        statusEl.classList?.toggle('is-busy', false);
+        statusEl.textContent = message;
+      }
       statusEl.hidden = !message;
     }
 
@@ -125,10 +129,12 @@
         return;
       }
       const request = ++searchRequest;
-      const message = liveScan ? 'Refreshing live…' : 'Searching…';
+      const message = liveScan ? 'Scanning online hosts…' : 'Searching accounts…';
       bodyEl.innerHTML = '';
       updateActionState();
-      setStatus(message, true);
+      setStatus(message, true, liveScan
+        ? `Checking the current status of accounts matching “${username}”.`
+        : `Looking for accounts matching “${username}” in the saved inventory.`);
       try {
         const qs = new URLSearchParams({
           username,

@@ -484,7 +484,7 @@
       try {
         saving = true;
         error.hidden = true;
-        notice('busy', 'Saving patch policy…');
+        notice('busy', 'Saving patch policy…', 'The next scan will use the saved settings.');
         byId('fields').disabled = true;
         const data = await request('', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         const awaitingScan = data.scanner_enabled && data.config.mode !== 'disabled' && !data.report.generated_at;
@@ -504,7 +504,7 @@
       requestingScan = true;
       error.hidden = true;
       byId('fields').disabled = true;
-      notice('busy', 'Requesting a policy scan…');
+      notice('busy', 'Requesting a policy scan…', 'The report and My cronjobs will update automatically.');
       try {
         await request('/scan', { method: 'POST' });
         pendingScan = { previous: generatedAt, since: Date.now() };
@@ -518,7 +518,7 @@
       }
       await refresh();
     });
-    notice('busy', 'Loading patch policy…');
+    notice('busy', 'Loading patch policy…', 'Retrieving the current rules and the latest scan results.');
     void refresh();
     setInterval(() => {
       if (document.hidden || !card.closest('#cronjobs-tab')?.classList.contains('active') || card.hidden) return;

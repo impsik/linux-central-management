@@ -33,8 +33,6 @@ class FakeElement {
   dispatch(type) {
     for (const cb of this.listeners[type] || []) cb({ preventDefault() {}, target: this });
   }
-  append(...children) { this.textContent += children.map(node => node.textContent).join(' '); }
-  replaceChildren(node) { this.textContent = node.textContent; }
   setAttribute() {}
   querySelectorAll() { return []; }
 }
@@ -43,7 +41,6 @@ function createDocument(ids) {
   const byId = new Map(ids.map((id) => [id, new FakeElement(id)]));
   return {
     getElementById(id) { return byId.get(id) || null; },
-    createElement(tag) { return new FakeElement(tag); },
     _byId: byId,
   };
 }
@@ -51,6 +48,7 @@ function createDocument(ids) {
 function run(filePath, win) {
   const code = fs.readFileSync(filePath, 'utf8');
   const ctx = vm.createContext(win);
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(filePath), 'fleet-phase3.js'), 'utf8'), ctx);
   vm.runInContext(code, ctx, { filename: filePath });
   return ctx;
 }

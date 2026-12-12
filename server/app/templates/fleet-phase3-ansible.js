@@ -28,8 +28,7 @@
     if (refreshBtn) refreshBtn.disabled = true;
     syncRunButton(ctx);
     try {
-      statusEl?.classList?.add('is-busy');
-      if (statusEl) statusEl.textContent = 'Loading playbooks...';
+      w.showActivity(statusEl, 'Loading playbooks…', 'Available playbooks will appear in the list.');
       const resp = await ansibleApiFetch('/ansible/playbooks');
       if (!resp.ok) throw new Error(resp.statusText);
       const data = await resp.json();
@@ -184,8 +183,7 @@
 
     if (!await ctx.reviewHostTargets(targets, 'Run ' + playbookName)) return;
     runBtn.disabled = true;
-    statusEl.classList.add('is-busy');
-    statusEl.textContent = 'Running...';
+    w.showActivity(statusEl, 'Running playbook…', 'Ansible output will appear when the playbook finishes.');
     statusEl.classList.remove('error', 'success');
     logEl.textContent = '';
     if (logsStatusEl) logsStatusEl.textContent = '';
@@ -243,7 +241,7 @@
     const logsStatusEl = document.getElementById('ansible-logs-status');
     const logsListEl = document.getElementById('ansible-logs-list');
     if (!logsStatusEl || !logsListEl) return;
-    logsStatusEl.textContent = 'Loading logs...';
+    logsStatusEl.innerHTML = w.activityNotice('Loading logs…', 'Fetching the playbook output.');
     logsListEl.innerHTML = '';
     try {
       const resp = await ansibleApiFetch('/ansible/logs?limit=5');

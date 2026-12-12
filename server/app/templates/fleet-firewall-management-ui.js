@@ -184,7 +184,8 @@
       const selection = selectedFirewallAgentIds();
       bodyEl.innerHTML = '';
       updateFirewallActionState();
-      if (statusEl) statusEl.textContent = 'Scanning online hosts…';
+      window.showActivity(statusEl, 'Scanning online hosts…',
+        'Firewall status and rules will appear below when the scan finishes.');
       const data = await boundedJsonFetch('/reports/firewall-rules?max_hosts=300', {}, 45000);
       renderFirewallItems(data.items || [], selection);
       const failed = Array.isArray(data.failed_hosts) && data.failed_hosts.length ? `; failed scan: ${data.failed_hosts.length}` : '';
@@ -296,7 +297,7 @@
       if (resultEl) resultEl.textContent = '';
       let queuedJobId = null;
       try {
-        if (statusEl) statusEl.textContent = `Queueing ${label.toLowerCase()} job…`;
+        window.showActivity(statusEl, `Queueing ${label.toLowerCase()} job…`, 'Preparing the firewall change on the selected hosts.');
         const data = await boundedJsonFetch(`/reports/firewall-rules/${encodeURIComponent(action)}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -304,7 +305,7 @@
         });
         if (!data.job_id) throw new Error('Server did not return a firewall job');
         queuedJobId = data.job_id;
-        if (statusEl) statusEl.textContent = `Job ${data.job_id} queued for ${data.targets?.length || 0} host(s)…`;
+        window.showActivity(statusEl, 'Applying firewall changes…', `Waiting for results from job ${data.job_id}.`);
         const summary = await waitForJobDone(data.job_id);
         const lines = [summary.done
           ? `${label}: ${summary.success.length} succeeded, ${summary.failed.length} failed.`

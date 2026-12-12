@@ -201,7 +201,7 @@
       syncClearVisibility();
       if (packageList && isPackagesOpen(ctx, st.currentAgentId)) {
         packageListRequest++;
-        packageList.innerHTML = '<div class="loading">Loading packages...</div>';
+        packageList.innerHTML = w.activityNotice('Loading packages…', 'Installed versions and available updates will appear below.');
         document.getElementById('packages-meta').textContent = '';
       }
       if (st.packagesSearchTimer) clearTimeout(st.packagesSearchTimer);
@@ -415,8 +415,8 @@
       const id = ++request;
       preview = null;
       host.textContent = document.querySelector('#packages-tab .host-context-name')?.textContent || agentId;
-      status.classList?.add('is-busy');
-      status.textContent = 'Checking which dependencies are no longer needed…';
+      w.showActivity(status, 'Checking which dependencies are no longer needed…',
+        'You can review the list before confirming removal.');
       plan.hidden = true;
       plan.textContent = '';
       confirm.hidden = true;
@@ -462,8 +462,7 @@
       const { agentId, jobId, packages } = preview;
       confirm.disabled = true;
       close.disabled = true;
-      status.classList?.add('is-busy');
-      status.textContent = 'Confirming removal…';
+      w.showActivity(status, 'Confirming removal…', 'The package manager will verify the selected dependencies.');
       try {
         const queued = await post(agentId, 'apply', { preview_job_id: jobId, confirmed: true });
         close.disabled = false;
@@ -505,7 +504,7 @@
       w.__updatePkgActionControls?.();
     }
     if (!focusedPackage(listEl)) {
-      listEl.innerHTML = '<div class="loading">Loading packages...</div>';
+      listEl.innerHTML = w.activityNotice('Loading packages…', 'Installed versions and available updates will appear below.');
       metaEl.textContent = '';
     }
 
@@ -718,7 +717,7 @@
     const request = ++packageInfoRequest;
     openDetails = null;
     infoEl.hidden = false;
-    contentEl.innerHTML = `<div class="loading"><span>Loading package info for <code>${w.escapeHtml(pkgName)}</code>…</span></div>`;
+    contentEl.innerHTML = w.activityNotice('Loading package info…', `Looking up installed versions and CVEs for ${pkgName}.`);
     try {
       const resp = await fetch(`/hosts/${agentId}/packages/${encodeURIComponent(pkgName)}/info`);
       if (!resp.ok) throw new Error(resp.statusText);

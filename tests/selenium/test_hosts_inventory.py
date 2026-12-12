@@ -232,10 +232,10 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         page.click("vuln-toggle-btn")
         page.enter("vuln-cve", cve)
         page.click("vuln-apply")
-        page.text("vuln-status", f"Checking {cve} on 1 online hosts")
+        page.text("vuln-status", f"Checking {cve} on 1 online host")
         status = page.element("vuln-status")
         assert "is-busy" in status.get_attribute("class")
-        assert "update automatically" in status.find_element(By.TAG_NAME, "p").text
+        assert "update automatically" in status.find_element(By.CLASS_NAME, "activity-detail").text
         assert page.browser.execute_script("""
             const panel = getComputedStyle(arguments[0]);
             const spinner = getComputedStyle(arguments[0], '::before');
@@ -278,7 +278,7 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         complete_job(job, available_fix)
         page.text("vuln-status", "Fix available on 1/1 hosts")
         assert "is-busy" not in status.get_attribute("class")
-        assert not status.find_elements(By.TAG_NAME, "p")
+        assert not status.find_elements(By.CLASS_NAME, "activity-detail")
         page.text("hosts-table-body", agent_id)
         for package in packages:
             page.text("cve-packages-list", package.partition(" (")[0])
@@ -337,7 +337,7 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
 
         if verify_remediation:
             page.click("upgrade-selected")
-            page.text("vuln-status", f"Checking {cve} on 1 online hosts")
+            page.text("vuln-status", f"Checking {cve} on 1 online host")
             recheck = claim_job("cve-check")
             assert recheck["cve"] == cve
             complete_job(recheck, available_fix)
@@ -367,7 +367,7 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
             assert upgrade["packages"] == [package.partition(" (")[0] for package in packages]
             complete_job(upgrade)
 
-            page.text("vuln-status", f"Checking {cve} on 1 online hosts")
+            page.text("vuln-status", f"Checking {cve} on 1 online host")
             complete_job(claim_job("inventory-now"))
             complete_job(claim_job("cve-check"), json.dumps({
                 "cve": cve, "affected": False, "status": "no_update", "packages": [],

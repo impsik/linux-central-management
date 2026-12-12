@@ -60,6 +60,7 @@ function setup({ canManage = true, items = [inactive, active] } = {}) {
   const browser = { document: { getElementById: id => elements[id.replace('firewall-management-', '')] || null },
     fetch, confirm: vi.fn(() => true), console: { error: vi.fn() }, setTimeout, clearTimeout, AbortController, Date };
   browser.window = browser;
+  vm.runInNewContext(fs.readFileSync(new URL('../../app/templates/fleet-phase3.js', import.meta.url), 'utf8'), browser);
   vm.runInNewContext(source, browser);
   const showToast = vi.fn();
   browser.fleetFirewallManagementUi.initFirewallManagementControls({ getCurrentPermissions: () => ({ can_manage_services: canManage }), showToast });

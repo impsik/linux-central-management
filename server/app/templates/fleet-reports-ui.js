@@ -76,8 +76,7 @@
         loading = false;
         return;
       }
-      status.classList?.add('is-busy');
-      status.textContent = 'Loading patch history…';
+      window.showActivity(status, 'Loading patch history…', 'Matching CVE fixes and installation times will appear below.');
       try {
         const params = new URLSearchParams({ ...filters, limit: String(limit), offset: String(offset) });
         const response = await fetch(`/reports/cve-patch-history?${params}`, { credentials: 'include' });
@@ -213,8 +212,7 @@
     async function load(start = offset) {
       const id = ++request;
       offset = start;
-      status.classList?.add('is-busy');
-      status.textContent = 'Loading package history…';
+      window.showActivity(status, 'Loading package history…', 'Matching package changes and installation times will appear below.');
       field('body').innerHTML = '';
       field('exports').hidden = true;
       field('pages').hidden = true;
@@ -331,8 +329,8 @@
     const statusEl = document.getElementById('reports-cve-status');
     const minSeverity = String(document.getElementById('reports-cve-min-severity')?.value || '7.0').trim() || '7.0';
     if (!bodyEl) return;
-    bodyEl.innerHTML = '<tr><td colspan="10" class="status-muted" style="text-align:center;"><span class="is-busy" role="status">Loading…</span></td></tr>';
-    if (statusEl) statusEl.textContent = 'Loading…';
+    bodyEl.innerHTML = '';
+    window.showActivity(statusEl, 'Loading CVE report…', 'Matching vulnerabilities will appear below.');
     try {
       const qs = new URLSearchParams({ min_severity: minSeverity, sort: 'severity', order: 'desc', limit: '200' }).toString();
       const r = await fetch(`/reports/cve-high-severity?${qs}`, { credentials: 'include' });
@@ -368,6 +366,8 @@
       bodyEl.innerHTML = '<tr><td colspan="10" class="status-error" style="text-align:center;">Failed to load CVE report.</td></tr>';
       if (statusEl) statusEl.textContent = 'Load failed';
       if (showToastOnManual && typeof ctx.showToast === 'function') ctx.showToast('Failed to load CVE report', 'error');
+    } finally {
+      statusEl?.classList?.remove('is-busy');
     }
   }
 

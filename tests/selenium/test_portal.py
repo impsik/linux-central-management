@@ -181,12 +181,38 @@ def test_hosts_and_metadata(page):
     assert not page.element("host-meta-dialog").is_displayed()
 
 
+def check_search_activity(page, button_id, status_id):
+    # Capture even a response that arrives before Selenium's next polling cycle.
+    status = page.element(status_id)
+    page.browser.execute_script("""
+        const panel = arguments[0];
+        const observer = new MutationObserver(() => {
+            if (!panel.classList.contains('is-busy')) return;
+            const icon = getComputedStyle(panel, '::before');
+            const title = panel.querySelector('strong');
+            const detail = panel.querySelector('.activity-detail');
+            panel.activitySeen = Boolean(title?.innerText && detail?.innerText &&
+              detail.offsetTop > title.offsetTop && parseFloat(icon.width) > 0 &&
+              parseFloat(getComputedStyle(panel).borderInlineStartWidth) === 4 &&
+              panel.scrollWidth <= panel.clientWidth + 1);
+            observer.disconnect();
+        });
+        panel.activitySeen = false;
+        observer.observe(panel, {attributes: true, childList: true});
+    """, status)
+    page.click(button_id)
+    page.wait(lambda driver: driver.execute_script("return arguments[0].activitySeen", status),
+              message=f"Missing two-line activity notice on {status_id}")
+    page.wait(lambda driver: "is-busy" not in status.get_attribute("class"), timeout=60)
+    assert not status.find_elements(By.CLASS_NAME, "activity-detail")
+
+
 def search_user(page, username, live=False, query=None):
     page.nav("nav-user-management", "user-management-tab")
     page.enter("user-management-username", query if query is not None else username)
     select_if_needed(page.element("user-management-exact"), query is None)
     select_if_needed(page.element("user-management-live"), live)
-    page.click("user-management-search")
+    check_search_activity(page, "user-management-search", "user-management-status")
     row = f'#user-management-table-body [data-user-username="{username}"]'
     find(page, row, timeout=45)
     return row
@@ -221,14 +247,14 @@ def test_user_management_lock_and_unlock(page, linux_account):
 def test_service_management_search(page):
     page.nav("nav-service-management", "service-management-tab")
     page.enter("service-management-name", "systemd-journald")
-    page.click("service-management-search")
+    check_search_activity(page, "service-management-search", "service-management-status")
     row = find(page, "#service-management-table-body [data-service-agent-id]", timeout=50)
     assert "systemd-journald" in row.find_element(By.XPATH, "./ancestor::tr").text
 
 
 def test_firewall_management_scan(page):
     page.nav("nav-firewall-management", "firewall-management-tab")
-    page.click("firewall-management-refresh")
+    check_search_activity(page, "firewall-management-refresh", "firewall-management-status")
     page.wait(
         lambda driver: page.host_ip in page.element("firewall-management-table-body").text,
         timeout=50,

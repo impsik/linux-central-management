@@ -49,7 +49,7 @@ body {
 
 /* The same panel is used for policy updates, pending searches and content loads.
    Small button spinners stay inline. Completed status text returns to its normal layout. */
-:is(.scan-notice, [role="status"].is-busy, div.loading):not([hidden]) {
+:is(.scan-notice, [role="status"].is-busy):not([hidden]) {
   display: flex;
   width: 100%;
   min-width: 0;
@@ -68,14 +68,22 @@ body {
   overflow-wrap: anywhere;
 }
 
-:is(.scan-notice, [role="status"].is-busy, div.loading)::before {
+:is(.scan-notice, [role="status"].is-busy)::before {
   flex: none;
   margin: 0;
   font-size: 1.25rem;
 }
 
-[role="status"].is-busy:not(.scan-notice) { font-weight: 600; }
-:is(.scan-notice, [role="status"].is-busy) p {
+.activity-copy {
+  display: block;
+  min-width: 0;
+  font-weight: 400;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+}
+
+.activity-copy strong { font-weight: 700; }
+.activity-detail, .scan-notice p {
+  display: block;
   margin: 0;
   font-size: 0.85rem;
   font-weight: 400;

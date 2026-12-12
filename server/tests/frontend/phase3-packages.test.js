@@ -15,6 +15,10 @@ function loadBrowserScript(filePath, baseWindow = {}) {
   };
   windowObj.window = windowObj;
   const context = vm.createContext(windowObj);
+  const shared = { window: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(path.dirname(filePath), 'fleet-phase3.js'), 'utf8'), shared);
+  context.activityNotice = shared.window.activityNotice;
+  context.showActivity = shared.window.showActivity;
   vm.runInContext(code, context, { filename: filePath });
   return context;
 }

@@ -2,7 +2,7 @@
   const pendingFirewallHosts = new Set();
   async function loadUsers(ctx, agentId) {
     const usersList = document.getElementById('users-list');
-    usersList.innerHTML = '<div class="loading">Loading users...</div>';
+    usersList.innerHTML = w.activityNotice('Loading accounts…', 'User details and access settings will appear here.');
 
     try {
       const response = await fetch(`/hosts/${agentId}/users`);
@@ -163,8 +163,8 @@
     const requestId = ++view.requestId;
     const isCurrentRequest = () => requestId === view.requestId && isCurrentServicesHost(ctx, agentId);
     filterServices(servicesList, view);
-    if (view.status) view.status.textContent = 'Loading services...';
-    servicesList.innerHTML = '<div class="loading">Loading services...</div>';
+    if (view.status) view.status.textContent = '';
+    servicesList.innerHTML = w.activityNotice('Loading services…', 'Checking service status and startup settings on this host.');
 
     try {
       const response = await fetch(`/hosts/${agentId}/services`);
@@ -260,7 +260,7 @@
   async function loadFirewall(ctx, agentId) {
     const list = document.getElementById('firewall-list');
     if (!list) return;
-    list.innerHTML = '<div class="loading">Loading firewall rules...</div>';
+    list.innerHTML = w.activityNotice('Loading firewall rules…', 'Checking the current firewall configuration on this host.');
 
     try {
       const response = await fetch(`/hosts/${agentId}/firewall`);

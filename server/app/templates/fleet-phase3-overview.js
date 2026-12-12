@@ -404,7 +404,7 @@
       }
 
       if (nextCronEl) {
-        if (!isBackgroundRefresh) nextCronEl.innerHTML = '<div class="loading">Loading cronjobs…</div>';
+        if (!isBackgroundRefresh) nextCronEl.innerHTML = w.activityNotice('Loading cronjobs…', 'Upcoming scheduled jobs will appear here.');
         try {
           const rc = await fetch('/cronjobs', { credentials: 'include' });
           if (!rc.ok) throw await buildHttpError(rc, 'cronjobs failed');
@@ -435,7 +435,7 @@
       }
 
       if (attentionEl) {
-        if (!isBackgroundRefresh) attentionEl.innerHTML = '<div class="loading">Loading attention list…</div>';
+        if (!isBackgroundRefresh) attentionEl.innerHTML = w.activityNotice('Checking hosts…', 'Hosts requiring attention will appear here.');
         try {
           const r2 = await fetch(`/dashboard/attention?limit=200&include_live=true&force_live=${forceLive ? 'true' : 'false'}`, { credentials: 'include' });
           if (!r2.ok) throw await buildHttpError(r2, 'attention failed');
@@ -737,8 +737,7 @@
       panel.append(details);
       details.addEventListener('toggle', async () => {
         if (!details.open || content.classList.contains('is-busy') || content.dataset.loaded) return;
-        content.classList.add('is-busy');
-        content.textContent = 'Loading related CVEs…';
+        w.showActivity(content, 'Loading related CVEs…', `Checking advisories for ${name}.`);
         try {
           const params = new URLSearchParams({ package_token: name });
           const response = await fetch('/hosts/' + encodeURIComponent(agentId) + '/packages?' + params);
@@ -1253,7 +1252,7 @@
     if (!wrap) return;
     try {
       const compactMode = wrap.id === 'overview-active-alerts';
-      wrap.innerHTML = '<div class="loading">Loading alerts…</div>';
+      wrap.innerHTML = w.activityNotice('Loading alerts…', 'The latest notifications will appear here.');
       const url = `/dashboard/notifications?limit=${compactMode ? 8 : 30}`;
       let r = null;
       try {

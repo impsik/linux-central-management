@@ -117,9 +117,9 @@
         return;
       }
       const request = ++searchRequest;
-      statusEl?.classList?.add('is-busy');
       bodyEl.innerHTML = '';
-      if (statusEl) statusEl.textContent = 'Scanning online hosts…';
+      window.showActivity(statusEl, 'Scanning online hosts…',
+        `Checking the status and startup settings of services matching “${serviceName}”.`);
       try {
         const qs = new URLSearchParams({
           service_name: serviceName,
@@ -182,13 +182,12 @@
       const label = kind === 'stop-disable' ? 'Stop and disable' : kind === 'enable' ? 'Enable' : kind === 'start' ? 'Start' : 'Stop';
       if (!confirm(`${label} ${serviceName} on ${agentIds.length} selected host(s)?`)) return;
 
-      statusEl?.classList?.add('is-busy');
       [startBtn, enableBtn, stopBtn, stopDisableBtn, searchBtn].forEach((btn) => { if (btn) btn.disabled = true; });
       try {
         if (kind === 'start') {
-          if (statusEl) statusEl.textContent = 'Queueing start job…';
+          window.showActivity(statusEl, 'Queueing start job…', `Contacting the selected hosts for ${serviceName}.`);
           const startData = await queueServiceAction('start', agentIds);
-          if (statusEl) statusEl.textContent = `Start job ${startData.job_id} queued for ${startData.targets?.length || 0} host(s)…`;
+          window.showActivity(statusEl, `Start job ${startData.job_id} queued for ${startData.targets?.length || 0} host(s)…`, 'Service status will refresh automatically.');
           const startSummary = await waitForJobDone(startData.job_id);
           if (statusEl) statusEl.textContent = startSummary.done
             ? `Started: ${startSummary.success.length} succeeded, ${startSummary.failed.length} failed. Refreshing…`
@@ -199,9 +198,9 @@
         }
 
         if (kind === 'enable') {
-          if (statusEl) statusEl.textContent = 'Queueing enable job…';
+          window.showActivity(statusEl, 'Queueing enable job…', `Contacting the selected hosts for ${serviceName}.`);
           const enableData = await queueServiceAction('enable', agentIds);
-          if (statusEl) statusEl.textContent = `Enable job ${enableData.job_id} queued for ${enableData.targets?.length || 0} host(s)…`;
+          window.showActivity(statusEl, `Enable job ${enableData.job_id} queued for ${enableData.targets?.length || 0} host(s)…`, 'Service status will refresh automatically.');
           const enableSummary = await waitForJobDone(enableData.job_id);
           if (statusEl) statusEl.textContent = enableSummary.done
             ? `Enabled: ${enableSummary.success.length} succeeded, ${enableSummary.failed.length} failed. Refreshing…`
@@ -211,9 +210,9 @@
           return;
         }
 
-        if (statusEl) statusEl.textContent = 'Queueing stop job…';
+        window.showActivity(statusEl, 'Queueing stop job…', `Contacting the selected hosts for ${serviceName}.`);
         const stopData = await queueServiceAction('stop', agentIds);
-        if (statusEl) statusEl.textContent = `Stop job ${stopData.job_id} queued for ${stopData.targets?.length || 0} host(s)…`;
+        window.showActivity(statusEl, `Stop job ${stopData.job_id} queued for ${stopData.targets?.length || 0} host(s)…`, 'Service status will refresh automatically.');
         const stopSummary = await waitForJobDone(stopData.job_id);
         const stoppedTargets = stopSummary.done ? stopSummary.success : (Array.isArray(stopData.targets) ? stopData.targets : agentIds);
         if (kind === 'stop') {
@@ -224,7 +223,8 @@
         } else {
           if (!stopSummary.done) throw new Error('Stop did not finish before timeout; disable skipped');
           if (!stoppedTargets.length) throw new Error('No hosts stopped successfully; disable skipped');
-          if (statusEl) statusEl.textContent = `Stopped ${stopSummary.success.length}/${stopSummary.total || agentIds.length}; queueing disable…`;
+          window.showActivity(statusEl, 'Disabling automatic startup…',
+            'Only hosts where the service stopped successfully are included.');
           const disableData = await queueServiceAction('disable', stoppedTargets);
           const disableSummary = await waitForJobDone(disableData.job_id);
           if (statusEl) statusEl.textContent = disableSummary.done
