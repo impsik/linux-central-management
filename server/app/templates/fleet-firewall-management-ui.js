@@ -30,7 +30,95 @@
     }
   }
 
-  async function waitForJobDone(jobId, timeoutMs = 70000) {
+  // Render each host as soon as its agent responds, even if another host in
+  // the batch is still offline. The client never commits a change on timeout.
+  function showFirewallTrial(host, trial, refresh) {
+    const id = host.agent_id;
+    if (!trial?.trial_id || !Number.isFinite(trial.expires_ms)) return;
+    let tray = document.getElementById('firewall-trials');
+    if (!tray) {
+      tray = document.createElement('aside');
+      tray.id = 'firewall-trials';
+      tray.setAttribute('aria-label', 'Firewall changes awaiting confirmation');
+      document.body.append(tray);
+    }
+    const card = document.createElement('section');
+    card.className = 'firewall-trial';
+    card.dataset.trialHost = id;
+    card.innerHTML = `<strong></strong><p role="status">Test a new connection before keeping these rules. Without confirmation the host restores the previous firewall.</p>
+      <div class="firewall-clock"><progress max="60"></progress><span role="timer"></span></div>
+      <div class="firewall-edit-actions">
+        <button type="button" class="btn" data-decision="rollback">Revert now</button>
+        <button type="button" class="btn btn-primary" data-decision="confirm">Access works · Keep changes</button>
+      </div>`;
+    card.querySelector('strong').textContent = host.hostname || host.ip_address || id;
+    const message = card.querySelector('[role=status]');
+    const clock = card.querySelector('.firewall-clock');
+    const actions = card.querySelector('.firewall-edit-actions');
+    const timer = card.querySelector('[role=timer]');
+    const progress = card.querySelector('progress');
+    const stop = () => {
+      clearInterval(interval);
+      clock.hidden = true;
+      actions.replaceChildren();
+    };
+    const finish = (text, success) => {
+      message.classList.remove('is-busy');
+      message.textContent = text;
+      card.dataset.outcome = success ? 'success' : 'error';
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'btn';
+      close.textContent = 'Close';
+      close.onclick = () => {
+        card.remove();
+        if (!tray.childElementCount) tray.remove();
+      };
+      actions.append(close);
+      refresh();
+    };
+    async function checkReceipt() {
+      window.showActivity(message, 'Confirmation window closed', 'Checking the result with the agent…');
+      try {
+        for (let i = 0; i < 3; i++) {
+          const report = await boundedJsonFetch(`/hosts/${encodeURIComponent(id)}/firewall`, {}, 25000);
+          if (report.last_trial?.trial_id === trial.trial_id) {
+            if (report.last_trial.status === 'restored') return finish('Previous firewall restored by the agent.', true);
+            if (report.last_trial.status === 'confirmed') return finish('Firewall change confirmed.', true);
+          }
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      } catch { /* Do not claim a rollback without evidence from the host. */ }
+      finish('Could not verify the result. Scan the host again before retrying.', false);
+    }
+    const tick = () => {
+      const remaining = Math.min(60, Math.ceil((trial.expires_ms - Date.now()) / 1000));
+      if (remaining <= 0) {
+        stop();
+        void checkReceipt();
+        return;
+      }
+      timer.textContent = `Auto-revert in ${remaining}s`;
+      progress.value = remaining;
+    };
+    actions.querySelectorAll('button').forEach(button => button.addEventListener('click', async () => {
+      const decision = button.dataset.decision;
+      stop();
+      window.showActivity(message, decision === 'confirm' ? 'Confirming access…' : 'Restoring firewall…', 'Waiting for the agent to verify the result.');
+      try {
+        const response = await boundedJsonFetch(`/reports/firewall-rules/${encodeURIComponent(id)}/trials/${encodeURIComponent(trial.trial_id)}/${decision}`, { method: 'POST' }, 50000);
+        finish(response.message, true);
+      } catch (error) {
+        finish(`${error.message} Check the host before retrying.`, false);
+      }
+    }));
+    tray.append(card);
+    const interval = setInterval(tick, 500);
+    tick();
+  }
+
+  async function waitForJobDone(jobId, timeoutMs = 70000, onTrial) {
+    const shown = new Set();
     const start = Date.now();
     let runs = [];
     const summarize = (done) => ({
@@ -52,6 +140,15 @@
     while (Date.now() - start < timeoutMs) {
       const data = await boundedJsonFetch(`/jobs/${encodeURIComponent(jobId)}`, {}, Math.max(1, Math.min(15000, timeoutMs - (Date.now() - start))));
       runs = Array.isArray(data.runs) ? data.runs : [];
+      if (onTrial) for (const run of runs) {
+        if (run.status !== 'success' || shown.has(run.agent_id)) continue;
+        let trial;
+        try { trial = JSON.parse(run.stdout_tail || run.stdout); } catch { continue; }
+        if (trial?.trial_id === jobId) {
+          shown.add(run.agent_id);
+          onTrial(run.agent_id, trial);
+        }
+      }
       if (data.done) {
         if (!runs.length) throw new Error('Job completed without host results');
         return summarize(true);
@@ -94,7 +191,7 @@
           <input class="host-search" name="source" maxlength="128" required autofocus autocomplete="off">
         </label>
         ${family ? '' : '<label><input type="checkbox" name="anywhere"> Any source (IPv4 and IPv6)</label>'}
-        <p class="admin-note">Only this rule will change. The replacement may move to the end of the rule list. Check the order after saving.</p>
+        <p class="admin-note">Check the rule order and test access after saving. Confirm within 60 seconds or the host will restore the previous rules.</p>
         <p data-warning></p>
         <label data-confirm hidden><input name="confirmChange" type="checkbox"> I have checked the access change.</label>
         <div role="status" aria-live="polite"></div>
@@ -161,7 +258,7 @@
           body: JSON.stringify({ key, replacement }),
         }, 215000);
         dialog.close();
-        window.showToast(response.message, 'success');
+        showFirewallTrial(host, response, refresh);
       } catch (error) {
         status.classList.remove('is-busy');
         pending = false;
@@ -441,7 +538,9 @@
         if (!data.job_id) throw new Error('Server did not return a firewall job');
         queuedJobId = data.job_id;
         window.showActivity(statusEl, 'Applying firewall changes…', `Waiting for results from job ${data.job_id}.`);
-        const summary = await waitForJobDone(data.job_id);
+        const summary = await waitForJobDone(data.job_id, 70000, (agentId, trial) => {
+          showFirewallTrial(firewallItems.get(agentId) || { agent_id: agentId }, trial, () => scanFirewalls());
+        });
         const lines = [summary.done
           ? `${label}: ${summary.success.length} succeeded, ${summary.failed.length} failed.`
           : `${label} still running: ${summary.success.length} succeeded, ${summary.failed.length} failed so far. Job: ${data.job_id}`];
@@ -508,6 +607,6 @@
 
   window.fleetFirewallManagementUi = {
     initFirewallManagementControls,
-    waitForJobDone, editButton, openRuleEditor,
+    waitForJobDone, editButton, openRuleEditor, showFirewallTrial,
   };
 })();

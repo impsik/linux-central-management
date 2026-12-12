@@ -979,7 +979,7 @@
               <button class="btn btn-danger" id="firewall-management-delete" type="button">Remove rules…</button>
               <span id="firewall-management-status" role="status" class="scan-status"></span>
             </div>
-            <div id="firewall-management-rule-help" class="admin-note">Click Edit to change one rule. Port mode adds a rule without starting a service. Profile mode requires an existing UFW profile or firewalld service. Inactive firewalls only save rules. For SSH, allow the client IP seen by the host. Removing an allow rule can block access.</div>
+            <div id="firewall-management-rule-help" class="admin-note">Click Edit to change one rule. Port mode adds a rule without starting a service. Profile mode requires an existing UFW profile or firewalld service. Inactive firewalls only save rules. For SSH, allow the client IP seen by the host. Removing an allow rule can block access. Confirm changes within 60 seconds or the host restores its previous firewall.</div>
             <div id="firewall-management-result" class="admin-note" role="status" aria-live="polite" style="white-space:pre-wrap;"></div>
             <div style="overflow:auto;">
               <table class="process-table hosts-table">

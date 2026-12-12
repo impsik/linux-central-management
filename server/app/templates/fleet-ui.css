@@ -2647,7 +2647,36 @@ html:has(#hosts-table-tab.active) {
   gap: 12px;
 }
 .firewall-edit-dialog .host-search { display: block; min-width: 0; box-sizing: border-box; margin: 4px 0 12px; }
-.firewall-edit-dialog [data-warning] { color: var(--warning); }
+.firewall-edit-dialog [data-warning] { color: color-mix(in srgb, var(--warning) 50%, var(--text)); }
 .firewall-edit-dialog [role=status]:not(:empty) { margin-top: 12px; }
 .firewall-edit-dialog [role=status]:not(.is-busy) { color: var(--danger); }
 .firewall-edit-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+
+#firewall-trials {
+  position: fixed;
+  inset: auto 12px 12px auto;
+  z-index: 12000;
+  max-height: 85vh;
+  overflow-y: auto;
+  width: min(440px, calc(100vw - 24px));
+  display: grid;
+  gap: 8px;
+}
+.firewall-trial {
+  box-sizing: border-box;
+  padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--warning);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--shadow);
+}
+.firewall-trial[data-outcome=success] { border-inline-start-color: var(--success); }
+.firewall-trial[data-outcome=error] { border-inline-start-color: var(--danger); }
+.firewall-trial p { margin: 10px 0; line-height: 1.4; }
+.firewall-clock:not([hidden]) { display: flex; align-items: center; gap: 12px; }
+.firewall-clock progress { flex: 1; min-width: 0; accent-color: var(--primary); }
+.firewall-clock [role=timer] { font-variant-numeric: tabular-nums; }

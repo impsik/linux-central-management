@@ -103,7 +103,10 @@ def test_firewall_state_uses_selected_visible_online_hosts_and_records_action(fi
     assert result["targets"] == ["owned", "scoped"]
     assert result["skipped_offline"] == ["offline"]
     assert result["unknown_or_unavailable"] == ["foreign", "missing"]
-    wire = {"job_id": result["job_id"], "type": "firewall-control", "action": action}
+    deadline = api.dispatched[0][1]["run_before_unix"]
+    assert 105 <= deadline - datetime.now(timezone.utc).timestamp() <= 121
+    wire = {"job_id": result["job_id"], "type": "firewall-control",
+            "action": "trial-" + action, "run_before_unix": deadline}
     assert api.dispatched == [("owned", wire), ("scoped", wire)]
     with api.sessions() as db:
         job = db.execute(select(api.models.Job)).scalar_one()
@@ -334,9 +337,11 @@ def test_firewall_edit_verifies_before_removing(firewall_api, monkeypatch, scena
         if wire["type"] == "query-firewall":
             stdout = json.dumps({"backend": "ufw", "status": "active", "rules": snapshots.pop(0)})
             return [SimpleNamespace(status="success", agent_id=host, stdout=stdout)]
-        if (scenario, wire["action"]) in [("add_failed", "allow"), ("delete_failed", "delete-rules")]:
+        if (scenario, wire["action"].removeprefix("trial-")) in [("add_failed", "allow"), ("delete_failed", "delete-rules")]:
             return [SimpleNamespace(status="failed", error="failed")]
-        return [SimpleNamespace(status="success")]
+        return [SimpleNamespace(status="success", stdout=json.dumps({
+            "trial_id": wire.get("trial_id", wire["job_id"]), "expires_ms": 1900000000000,
+        }))]
 
     monkeypatch.setattr(reports, "_wait_for_job_runs", wait)
     response = api.client.post("/reports/firewall-rules/owned/edit", json=request)
@@ -346,8 +351,42 @@ def test_firewall_edit_verifies_before_removing(firewall_api, monkeypatch, scena
     if scenario in ("stale", "conflict"):
         assert not actions
     elif scenario in ("ok", "delete_failed"):
-        assert [row["action"] for row in actions] == ["allow", "delete-rules"]
+        assert [row["action"] for row in actions] == ["trial-allow", "trial-delete-rules"]
+        assert actions[1]["trial_id"] == actions[0]["job_id"]
+        if scenario == "ok":
+            assert response.json()["trial_id"] == actions[0]["job_id"]
         assert actions[0]["source"] == "192.0.2.2"
         assert actions[1]["rules"] == [{"backend": "ufw", "zone": "", **original}]
     else:
-        assert len(actions) == 1 and actions[0]["action"] != "delete-rules"
+        assert len(actions) == 1 and actions[0]["action"] != "trial-delete-rules"
+
+
+@pytest.mark.parametrize("decision", ["confirm", "rollback"])
+def test_firewall_decision_is_per_host_and_bound_to_initiator(firewall_api, monkeypatch, decision):
+    from app.routers import reports
+    api = firewall_api
+    res = api.client.post("/reports/firewall-rules/enable", json={"agent_ids": ["owned"]})
+    key = res.json()["job_id"]
+    path = f"/reports/firewall-rules/owned/trials/{key}/{decision}"
+    assert api.client.post(path).status_code == 404
+    with api.sessions() as db:
+        db.scalar(select(api.models.JobRun)).status = "success"
+        db.commit()
+    assert api.client.post(path.replace("owned", "scoped")).status_code == 404
+    api.actor.role = "readonly"
+    assert api.client.post(path).status_code == 403
+    api.actor.role = "admin"
+    api.actor.username = "other"
+    assert api.client.post(path).status_code == 404
+    api.actor.username = "operator-a"
+    assert len(api.dispatched) == 1
+
+    async def wait(**kwargs):
+        return [SimpleNamespace(status="success", stdout="done")]
+
+    monkeypatch.setattr(reports, "_wait_for_job_runs", wait)
+    result = api.client.post(path)
+    assert result.status_code == 200, result.text
+    assert api.dispatched[-1] == ("owned", {
+        "type": "firewall-control", "action": decision, "trial_id": key, "job_id": result.json()["job_id"],
+    })

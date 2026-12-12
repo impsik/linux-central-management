@@ -100,7 +100,7 @@ and troubleshooting.
 | **CVE detection and patching** | Find affected hosts and available fixes. Plan targeted fixes with a fleet policy, verify affected services and report pending reboots. |
 | **Package and CVE history** | Search installed fixes and package transactions across hosts and distributions, including changes made outside the portal. Review dependencies and initiators when recorded, and export HTML or PDF reports. |
 | **Services and access** | Start, stop and enable systemd services; manage user accounts, SSH keys and sudo access. |
-| **Firewall management** | Inspect, add and remove rules, or enable and disable supported firewalls across selected hosts. |
+| **Firewall management** | Edit rules and switch supported firewalls on or off. Confirm access within 60 seconds or the host restores the previous configuration. |
 | **Ansible and scheduled jobs** | Run playbooks on selected hosts and schedule maintenance jobs with timezone and maintenance-window controls. |
 | **Job logs and audit history** | Inspect job progress, retry or cancel supported jobs, download logs and review audit history and backup-verification results. |
 | **Authentication and approvals** | Use local accounts, AD/LDAP or OIDC, with role-based access, host visibility scopes, privileged-user MFA and configured two-person approvals. |

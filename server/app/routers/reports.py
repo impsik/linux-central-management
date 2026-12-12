@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import SessionLocal, get_db
 from ..deps import require_ui_user
-from ..models import Host, HostPackageUpdate, HostUser, JobRun
+from ..models import Host, HostPackageUpdate, HostUser, Job, JobRun
 from ..services.cve_patch_history import CVE_ID, list_cve_patch_history
 from ..services.package_history import PACKAGE_HISTORY_EXPORT_LIMIT, PackageHistoryFilters, list_package_history
 from ..services.cve_reporting import collect_high_severity_findings, merge_findings_by_package
@@ -24,7 +24,7 @@ from ..services.audit import log_event
 from ..services.firewall_edit import RuleEdit, describe_rules, replace_rule
 from ..services.hosts import is_host_online, package_update_check_state, reboot_state
 from ..services.background import run_blocking
-from ..services.jobs import create_job_with_runs, push_job_to_agents
+from ..services.jobs import build_agent_job_payload, create_job_with_runs, push_job_to_agents
 from ..services.json_utils import loads_or
 from ..services.rbac import permissions_for
 from ..services.user_scopes import is_host_visible_to_user
@@ -861,7 +861,7 @@ async def firewall_rules_action(
     return result
 
 
-async def _queue_firewall_action(action, payload, request, db, user):
+async def _queue_firewall_action(action, payload, request, db, user, trial_id=None):
     perms = permissions_for(user)
     if not perms.get("can_manage_services"):
         raise HTTPException(403, "Insufficient permissions to manage firewall rules")
@@ -884,19 +884,15 @@ async def _queue_firewall_action(action, payload, request, db, user):
         created = create_job_with_runs(
             db=db,
             job_type="firewall-control",
-            payload={**rule, "source_context": "firewall-rules"},
-            agent_ids=targets,
+            payload={**rule, "source_context": "firewall-rules", **({"trial_id": trial_id} if trial_id else {})},
+            agent_ids=targets, created_by=user.username,
             commit=False,
         )
 
     run_job_id = created.job.id
     await push_job_to_agents(
         agent_ids=targets,
-        job_payload_builder=lambda aid: {
-            "job_id": created.job_key,
-            "type": "firewall-control",
-            **({"action": "delete-rules", "rules": rule["rules_by_agent"][aid]} if rule["action"] == "delete-rules" else rule),
-        },
+        job_payload_builder=lambda aid: build_agent_job_payload(created.job, aid),
     )
 
     if rule["action"] in ("enable", "disable"):
@@ -949,20 +945,67 @@ async def edit_firewall_rule(
             raise HTTPException(503, "Could not read the current firewall rules.")
         return report["items"][0]
 
+    trial_id = None
+    expires_ms = None
+
     async def apply(action, fields):
+        nonlocal trial_id, expires_ms
         if action == "delete-rules":
             fields = {"rules_by_agent": {agent_id: [fields]}}
         change = FirewallFleetActionRequest(agent_ids=[agent_id], **fields)
         # Reuse the same visibility checks, audit events and durable jobs as fleet actions.
-        job, run_job_id = await _queue_firewall_action(action, change, request, db, user)
+        job, run_job_id = await _queue_firewall_action(action, change, request, db, user, trial_id)
         runs = await _wait_for_job_runs(job_id=run_job_id, agent_ids=[agent_id], timeout_s=65)
         if not runs or runs[0].status not in ("failed", "success"):
             raise HTTPException(504, f"Firewall job {job['job_id']} may still be running.")
         if runs[0].status != "success":
             raise HTTPException(409, runs[0].error or "Firewall change failed.")
 
+        trial = loads_or(runs[0].stdout, {})
+        trial_id = trial_id or job["job_id"]
+        if trial.get("trial_id") != trial_id or not trial.get("expires_ms"):
+            raise HTTPException(409, "Agent did not confirm the rollback timer.")
+        expires_ms = trial["expires_ms"]
+
     await replace_rule(payload, scan, apply)
-    return {"message": "Rule updated and verified."}
+    return {"message": "Rule verified. Confirm access to keep it.", "trial_id": trial_id, "expires_ms": expires_ms}
+
+
+@router.post("/firewall-rules/{agent_id}/trials/{trial_id}/{decision}")
+async def decide_firewall_trial(
+    agent_id: str, trial_id: str, decision: str, request: Request,
+    db: Session = Depends(get_db), user=Depends(require_ui_user),
+):
+    if not permissions_for(user).get("can_manage_services"):
+        raise HTTPException(403, "Insufficient permissions to manage firewall rules")
+    if decision not in ("confirm", "rollback"):
+        raise HTTPException(400, "Invalid firewall decision")
+    hosts, _ = _visible_online_hosts(db=db, user=user, agent_ids=[agent_id])
+    original = db.scalar(select(Job).join(JobRun, Job.id == JobRun.job_id).where(
+        Job.job_key == trial_id, Job.job_type == "firewall-control", Job.created_by == user.username,
+        JobRun.agent_id == agent_id, JobRun.status == "success",
+    ))
+    if (len(hosts) != 1 or hosts[0].agent_id != agent_id or not original
+            or original.payload.get("trial_id") or original.payload.get("action") in ("confirm", "rollback")):
+        raise HTTPException(404, "Firewall change not found on this online host")
+    # The agent owns the deadline. A stale, reordered or duplicate decision
+    # cannot commit a different trial on the same host.
+    with transaction(db):
+        created = create_job_with_runs(
+            db=db, job_type="firewall-control", agent_ids=[agent_id], created_by=user.username,
+            payload={"action": decision, "trial_id": trial_id}, commit=False,
+        )
+        log_event(db, action=f"reports.firewall_rules.{decision}", actor=user, request=request,
+                  target_type="firewall", target_name=agent_id,
+                  meta={"job_id": created.job_key, "trial_id": trial_id})
+    await push_job_to_agents(agent_ids=[agent_id],
+                             job_payload_builder=lambda aid: build_agent_job_payload(created.job, aid))
+    runs = await _wait_for_job_runs(job_id=created.job.id, agent_ids=[agent_id], timeout_s=45)
+    if not runs or runs[0].status not in ("success", "failed"):
+        raise HTTPException(504, "No response from the agent. Scan again to check the firewall.")
+    if runs[0].status != "success":
+        raise HTTPException(409, runs[0].error or "Firewall decision rejected")
+    return {"message": runs[0].stdout, "job_id": created.job_key}
 
 
 @router.post("/user-presence/{action}")

@@ -1622,7 +1622,7 @@ async def control_firewall(
         created = create_job_with_runs(
             db=db,
             job_type="firewall-control",
-            payload=rule,
+            payload=rule, created_by=user.username,
             agent_ids=[agent_id],
             commit=False,
         )
@@ -1630,11 +1630,7 @@ async def control_firewall(
 
     await push_job_to_agents(
         agent_ids=[agent_id],
-        job_payload_builder=lambda aid: {
-            "job_id": created.job_key,
-            "type": "firewall-control",
-            **rule,
-        },
+        job_payload_builder=lambda aid: build_agent_job_payload(created.job, aid),
     )
 
     if not wait:
@@ -1652,7 +1648,11 @@ async def control_firewall(
             raise HTTPException(409, "Firewall action failed: fleet-agent on this host is older and must be redeployed")
         raise HTTPException(500, f"Firewall {rule['action']} failed: {msg}")
 
-    return {"job_id": created.job_key, "status": "success"}
+    from ..services.json_utils import loads_or
+
+    trial = loads_or(run.stdout, {})
+    return {"job_id": created.job_key, "status": "pending_confirmation",
+            "trial_id": created.job_key, "expires_ms": trial.get("expires_ms")}
 
 
 @router.get("/{agent_id}/services/{service_name}")

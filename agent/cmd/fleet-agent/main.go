@@ -91,6 +91,7 @@ type NextJobResponse struct {
 }
 
 type Job struct {
+	TrialID              string              `json:"trial_id,omitempty"`
 	Rules                []FirewallRule      `json:"rules,omitempty"`
 	JobID                string              `json:"job_id"`
 	JobNonce             string              `json:"job_nonce,omitempty"`
@@ -129,6 +130,15 @@ type JobEvent struct {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--watch-firewall" {
+		if os.Geteuid() != 0 || !trialKey.MatchString(os.Args[2]) {
+			log.Fatal("invalid watchdog arguments")
+		}
+		if err := localFirewallGuard().watch(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--apply-agent-update" {
 		if err := applyAgentUpdate(context.Background(), stockAgentUpdate()); err != nil {
 			log.Fatal(err)
@@ -145,6 +155,16 @@ func main() {
 
 	log.Printf("Fleet agent %s starting...", AgentVersion)
 	if os.Geteuid() == 0 {
+		go func() {
+			for {
+				if err := localFirewallGuard().watch(""); err == nil {
+					return
+				} else {
+					log.Printf("firewall recovery: %v", err)
+				}
+				time.Sleep(5 * time.Second)
+			}
+		}()
 		if err := migrateRestrictedSudoers(context.Background(), fleetSudoersDir); err != nil {
 			log.Printf("could not migrate legacy Fleet sudo rules: %v", err)
 		}
@@ -769,6 +789,9 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 
 	case "query-firewall":
 		stdout, stderr, code, errMsg := queryFirewall(ctx)
+		if code == 0 {
+			stdout = localFirewallGuard().withReceipt(stdout)
+		}
 		if code == 0 && errMsg == "" {
 			ev.Status = "success"
 		} else {
@@ -782,13 +805,7 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 		return
 
 	case "firewall-control":
-		var stdout, stderr, errMsg string
-		var code int
-		if job.Action == "delete-rules" {
-			stdout, stderr, code, errMsg = deleteSelectedFirewallRules(ctx, job.Rules, systemFirewallOps())
-		} else {
-			stdout, stderr, code, errMsg = controlFirewall(ctx, job.Action, job.Port, job.Protocol, job.Source, job.Service, serverURL)
-		}
+		stdout, stderr, code, errMsg := guardedFirewallJob(ctx, job, serverURL)
 		if code == 0 && errMsg == "" {
 			ev.Status = "success"
 		} else {

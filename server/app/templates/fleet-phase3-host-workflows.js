@@ -260,6 +260,7 @@
   async function loadFirewall(ctx, agentId) {
     const list = document.getElementById('firewall-list');
     if (!list) return;
+    list.dataset.agentId = agentId;
     list.innerHTML = w.activityNotice('Loading firewall rules…', 'Checking the current firewall configuration on this host.');
 
     try {
@@ -306,7 +307,7 @@
         btn.addEventListener('click', () => {
           if (pendingFirewallHosts.has(agentId) || !ctx.getCurrentPermissions()?.can_manage_services) return;
           const rule = rules[Number(btn.dataset.editRule)];
-          if (rule?.edit) w.fleetFirewallManagementUi.openRuleEditor({ ...data, agent_id: agentId }, rule, () => loadFirewall(ctx, agentId));
+          if (rule?.edit) w.fleetFirewallManagementUi.openRuleEditor({ ...data, agent_id: agentId }, rule, () => list.dataset.agentId === agentId && loadFirewall(ctx, agentId));
         });
       });
       list.querySelectorAll('button[data-firewall-delete]').forEach((btn) => {
@@ -362,7 +363,12 @@
         throw new Error(errorMsg);
       }
       const queued = await response.json();
-      const summary = await w.fleetFirewallManagementUi.waitForJobDone(queued.job_id);
+      const summary = await w.fleetFirewallManagementUi.waitForJobDone(queued.job_id, 70000, (id, trial) => {
+        w.fleetFirewallManagementUi.showFirewallTrial({ agent_id: id }, trial, () => {
+          const list = document.getElementById('firewall-list');
+          if (list?.dataset.agentId === id) return loadFirewall(ctx, id);
+        });
+      });
       if (!summary.done) throw new Error(`Job ${queued.job_id} still running; check its result before retrying`);
       if (summary.failed.length) throw new Error(summary.failureDetails.map((item) => item.message).join('; '));
       if (!summary.success.includes(agentId)) throw new Error('The agent has not confirmed this change; scan again before retrying');

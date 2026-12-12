@@ -384,3 +384,19 @@ describe('single firewall rule editing', () => {
     expect(html).toContain('custom &lt;rule&gt;');
   });
 });
+
+it('offers a confirmation once per successful host while other hosts are still running', async () => {
+  vi.useFakeTimers();
+  const s = setup();
+  const trial = { trial_id: 'job-1', expires_ms: Date.now() + 60000 };
+  const host = { status: 'success', agent_id: 'node-1', stdout_tail: JSON.stringify(trial) };
+  s.fetch.mockResolvedValueOnce(response({ done: false, runs: [host, { status: 'running' }] }))
+    .mockResolvedValueOnce(response({ done: true, runs: [host, { status: 'failed' }] }));
+  const present = vi.fn();
+  const result = s.browser.fleetFirewallManagementUi.waitForJobDone('job-1', 70000, present);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(present).toHaveBeenCalledWith('node-1', trial);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect((await result).done).toBe(true);
+  expect(present).toHaveBeenCalledTimes(1);
+});
