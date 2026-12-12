@@ -18,6 +18,9 @@ import (
 )
 
 type cveAutoPatchResult struct {
+	PreflightOK       bool         `json:"preflight_ok"`
+	HealthOK          bool         `json:"health_ok"`
+	VerifiedCVEs      []string     `json:"verified_cves,omitempty"`
 	Outcome           string       `json:"outcome"`
 	Summary           string       `json:"summary"`
 	Manager           string       `json:"manager"`
@@ -30,7 +33,7 @@ type cveAutoPatchResult struct {
 	RebootBootID      string       `json:"reboot_boot_id,omitempty"`
 }
 
-func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string) (result cveAutoPatchResult, transactionLog string, err error) {
+func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string, related ...string) (result cveAutoPatchResult, transactionLog string, err error) {
 	result.Outcome = "no_change"
 	result.Manager = manager
 	if deadline <= time.Now().Unix() {
@@ -39,6 +42,10 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 	ctx, cancel := context.WithTimeout(ctx, 38*time.Minute)
 	defer cancel()
 
+	if len(related) > 31 {
+		return result, "", errors.New("too many related CVEs")
+	}
+	checks := make(map[string]func() bool)
 	expected := 0
 	var install func() (string, error)
 	var verify func() ([]string, error)
@@ -54,6 +61,16 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 			return result, "", nil
 		}
 		if len(plan.Updates) > 0 {
+			for _, id := range related {
+				other, err := internal.PlanRelatedAptCVE(ctx, client, serverURL, token, id)
+				if err != nil || len(other.Waiting) > 0 || !sameAptTargets(plan.Updates, other.Updates) {
+					return result, "", fmt.Errorf("grouped APT plan changed for %s; rescan required", id)
+				}
+				checks[id] = func() bool {
+					names, err := internal.VerifyAptCVE(ctx, other.Updates)
+					return err == nil && len(names) == len(other.Updates)
+				}
+			}
 			expected = len(plan.Updates)
 			install = func() (string, error) {
 				output, detail, err := installAptCVEUpdates(ctx, plan.Updates, true)
@@ -73,9 +90,19 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 			return result, "", nil
 		}
 		if len(plan.Packages) > 0 {
+			for _, id := range related {
+				other, err := internal.PlanRPMCVE(ctx, id, false)
+				if err != nil || !samePackages(plan.Packages, other.Packages) {
+					return result, "", fmt.Errorf("grouped RPM plan changed for %s; rescan required", id)
+				}
+				checks[id] = func() bool {
+					current, err := internal.PlanRPMCVE(ctx, id, false)
+					return err == nil && current.Status == "fix_installed"
+				}
+			}
 			expected = len(plan.Packages)
 			install = func() (string, error) {
-				output, detail, code, message := internal.UpgradeRPMCVE(ctx, cve, plan.Packages)
+				output, detail, code, message := internal.UpgradeRPMCVE(ctx, cve, plan.Packages, related...)
 				if code != 0 {
 					return output + detail, errors.New(message)
 				}
@@ -145,6 +172,11 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 	}
 	result.Outcome, result.Summary = "applied", "CVE fixes installed"
 	result.InstalledAt = &installedAt
+	for _, id := range related {
+		if checks[id]() {
+			result.VerifiedCVEs = append(result.VerifiedCVEs, id)
+		}
+	}
 	defer func() { markCVERebootRequirement(&result) }()
 	if len(result.Waiting) > 0 {
 		result.Summary = "Available CVE fixes installed; other affected packages are still waiting for a fix"
@@ -152,6 +184,9 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 
 	if err = maintainPatchedServices(ctx, &result, before, scanErr); err != nil {
 		return result, transactionLog, err
+	}
+	if len(result.VerifiedCVEs) != len(related) {
+		return result, transactionLog, errors.New("some grouped CVEs remain unverified")
 	}
 	if len(result.Packages) < expected {
 		return result, transactionLog, errors.New("some selected packages could not be verified at the fixed version")
@@ -340,7 +375,7 @@ func restartCVEServices(ctx context.Context, before, after []string) (restarted,
 }
 
 func cveAutoPatchEvent(ctx context.Context, client *http.Client, serverURL, token string, job *Job, event JobEvent) JobEvent {
-	result, output, err := runCVEAutoPatch(ctx, client, serverURL, token, job.CVE, job.RunBeforeUnix, internal.DetectPackageManager())
+	result, output, err := checkedPatch(ctx, client, serverURL, token, job)
 	code := 0
 	event.Status = "success"
 	if err != nil {
@@ -353,4 +388,22 @@ func cveAutoPatchEvent(ctx context.Context, client *http.Client, serverURL, toke
 	data, _ := json.Marshal(result)
 	event.Stdout, event.Stderr, event.ExitCode = string(data), output, &code
 	return event
+}
+
+func samePackages(a, b []string) bool {
+	left, right := slices.Clone(a), slices.Clone(b)
+	slices.Sort(left)
+	slices.Sort(right)
+	return len(left) > 0 && slices.Equal(left, right)
+}
+
+func sameAptTargets(a, b []internal.AptCVEUpdate) bool {
+	names := func(plan []internal.AptCVEUpdate) []string {
+		result := make([]string, 0, len(plan))
+		for _, target := range plan {
+			result = append(result, target.Package+"="+target.Version)
+		}
+		return result
+	}
+	return samePackages(names(a), names(b))
 }

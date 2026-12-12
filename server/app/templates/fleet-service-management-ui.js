@@ -109,14 +109,17 @@
       updateServiceActionState();
     }
 
+    let searchRequest = 0;
     async function searchServices(showToastOnManual = false) {
       const serviceName = String(serviceEl.value || '').trim();
       if (!serviceName) {
         if (typeof ctx.showToast === 'function') ctx.showToast('Enter service name', 'error');
         return;
       }
-      bodyEl.innerHTML = '<tr><td colspan="7" class="status-muted" style="text-align:center;">Scanning online hosts…</td></tr>';
-      if (statusEl) statusEl.textContent = 'Scanning online hosts…';
+      const request = ++searchRequest;
+      bodyEl.innerHTML = '';
+      window.showActivity(statusEl, 'Scanning online hosts…',
+        `Checking the status and startup settings of services matching “${serviceName}”.`);
       try {
         const qs = new URLSearchParams({
           service_name: serviceName,
@@ -129,16 +132,20 @@
           throw new Error(err.detail || `HTTP ${r.status}`);
         }
         const data = await r.json();
+        if (request !== searchRequest) return;
         renderServiceItems(data.items || []);
         const failed = Array.isArray(data.failed_hosts) && data.failed_hosts.length ? `; failed scan: ${data.failed_hosts.length}` : '';
         const skipped = Array.isArray(data.skipped_offline) && data.skipped_offline.length ? `; offline skipped: ${data.skipped_offline.length}` : '';
         if (statusEl) statusEl.textContent = `${data.total || 0} matching service${Number(data.total || 0) === 1 ? '' : 's'} on ${data.scanned_hosts || 0} online host(s)${failed}${skipped}`;
         if (showToastOnManual && typeof ctx.showToast === 'function') ctx.showToast('Service scan complete', 'success');
       } catch (e) {
+        if (request !== searchRequest) return;
         console.error('[service management search failed]', e);
         bodyEl.innerHTML = '<tr><td colspan="7" class="status-error" style="text-align:center;">Service scan failed.</td></tr>';
         if (statusEl) statusEl.textContent = 'Service scan failed';
         if (typeof ctx.showToast === 'function') ctx.showToast(e.message || 'Service scan failed', 'error');
+      } finally {
+        if (request === searchRequest) statusEl?.classList?.remove('is-busy');
       }
     }
 
@@ -178,9 +185,9 @@
       [startBtn, enableBtn, stopBtn, stopDisableBtn, searchBtn].forEach((btn) => { if (btn) btn.disabled = true; });
       try {
         if (kind === 'start') {
-          if (statusEl) statusEl.textContent = 'Queueing start job…';
+          window.showActivity(statusEl, 'Queueing start job…', `Contacting the selected hosts for ${serviceName}.`);
           const startData = await queueServiceAction('start', agentIds);
-          if (statusEl) statusEl.textContent = `Start job ${startData.job_id} queued for ${startData.targets?.length || 0} host(s)…`;
+          window.showActivity(statusEl, `Start job ${startData.job_id} queued for ${startData.targets?.length || 0} host(s)…`, 'Service status will refresh automatically.');
           const startSummary = await waitForJobDone(startData.job_id);
           if (statusEl) statusEl.textContent = startSummary.done
             ? `Started: ${startSummary.success.length} succeeded, ${startSummary.failed.length} failed. Refreshing…`
@@ -191,9 +198,9 @@
         }
 
         if (kind === 'enable') {
-          if (statusEl) statusEl.textContent = 'Queueing enable job…';
+          window.showActivity(statusEl, 'Queueing enable job…', `Contacting the selected hosts for ${serviceName}.`);
           const enableData = await queueServiceAction('enable', agentIds);
-          if (statusEl) statusEl.textContent = `Enable job ${enableData.job_id} queued for ${enableData.targets?.length || 0} host(s)…`;
+          window.showActivity(statusEl, `Enable job ${enableData.job_id} queued for ${enableData.targets?.length || 0} host(s)…`, 'Service status will refresh automatically.');
           const enableSummary = await waitForJobDone(enableData.job_id);
           if (statusEl) statusEl.textContent = enableSummary.done
             ? `Enabled: ${enableSummary.success.length} succeeded, ${enableSummary.failed.length} failed. Refreshing…`
@@ -203,9 +210,9 @@
           return;
         }
 
-        if (statusEl) statusEl.textContent = 'Queueing stop job…';
+        window.showActivity(statusEl, 'Queueing stop job…', `Contacting the selected hosts for ${serviceName}.`);
         const stopData = await queueServiceAction('stop', agentIds);
-        if (statusEl) statusEl.textContent = `Stop job ${stopData.job_id} queued for ${stopData.targets?.length || 0} host(s)…`;
+        window.showActivity(statusEl, `Stop job ${stopData.job_id} queued for ${stopData.targets?.length || 0} host(s)…`, 'Service status will refresh automatically.');
         const stopSummary = await waitForJobDone(stopData.job_id);
         const stoppedTargets = stopSummary.done ? stopSummary.success : (Array.isArray(stopData.targets) ? stopData.targets : agentIds);
         if (kind === 'stop') {
@@ -216,7 +223,8 @@
         } else {
           if (!stopSummary.done) throw new Error('Stop did not finish before timeout; disable skipped');
           if (!stoppedTargets.length) throw new Error('No hosts stopped successfully; disable skipped');
-          if (statusEl) statusEl.textContent = `Stopped ${stopSummary.success.length}/${stopSummary.total || agentIds.length}; queueing disable…`;
+          window.showActivity(statusEl, 'Disabling automatic startup…',
+            'Only hosts where the service stopped successfully are included.');
           const disableData = await queueServiceAction('disable', stoppedTargets);
           const disableSummary = await waitForJobDone(disableData.job_id);
           if (statusEl) statusEl.textContent = disableSummary.done
@@ -230,6 +238,7 @@
         if (statusEl) statusEl.textContent = `${label} failed`;
         if (typeof ctx.showToast === 'function') ctx.showToast(e.message || `${label} failed`, 'error');
       } finally {
+        statusEl?.classList?.remove('is-busy');
         if (searchBtn) searchBtn.disabled = false;
         updateServiceActionState();
       }

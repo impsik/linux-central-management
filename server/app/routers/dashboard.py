@@ -19,6 +19,7 @@ from ..services.hosts import is_host_online, join_pending_package_updates, packa
 from ..services.jobs import CVE_AUTO_PATCH, create_job_with_runs, job_run_observability, push_job_to_agents
 from ..services.maintenance import is_within_maintenance_window, next_maintenance_window_start
 from ..services.teams import post_teams_message
+from ..services.policy_digest import overview as patch_overview
 from ..services.rbac import is_admin
 from ..services.user_scopes import is_host_visible_to_user
 
@@ -235,6 +236,7 @@ def dashboard_summary(db: Session = Depends(get_db), user=Depends(require_ui_use
             "freshest_checked_at": freshest_updates_check,
         },
         "jobs": {"failed_runs_last_24h": failed_runs_24h},
+        "patch_overview": patch_overview(db, now) if is_admin(user) else None,
         "notes": [],
     }
 

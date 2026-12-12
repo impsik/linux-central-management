@@ -2,7 +2,7 @@
   const pendingFirewallHosts = new Set();
   async function loadUsers(ctx, agentId) {
     const usersList = document.getElementById('users-list');
-    usersList.innerHTML = '<div class="loading">Loading users...</div>';
+    usersList.innerHTML = w.activityNotice('Loading accounts…', 'User details and access settings will appear here.');
 
     try {
       const response = await fetch(`/hosts/${agentId}/users`);
@@ -163,8 +163,8 @@
     const requestId = ++view.requestId;
     const isCurrentRequest = () => requestId === view.requestId && isCurrentServicesHost(ctx, agentId);
     filterServices(servicesList, view);
-    if (view.status) view.status.textContent = 'Loading services...';
-    servicesList.innerHTML = '<div class="loading">Loading services...</div>';
+    if (view.status) view.status.textContent = '';
+    servicesList.innerHTML = w.activityNotice('Loading services…', 'Checking service status and startup settings on this host.');
 
     try {
       const response = await fetch(`/hosts/${agentId}/services`);
@@ -260,7 +260,8 @@
   async function loadFirewall(ctx, agentId) {
     const list = document.getElementById('firewall-list');
     if (!list) return;
-    list.innerHTML = '<div class="loading">Loading firewall rules...</div>';
+    list.dataset.agentId = agentId;
+    list.innerHTML = w.activityNotice('Loading firewall rules…', 'Checking the current firewall configuration on this host.');
 
     try {
       const response = await fetch(`/hosts/${agentId}/firewall`);
@@ -287,11 +288,12 @@
       }
 
       list.innerHTML = summary + rules.map((rule, ruleIndex) => {
-        const text = formatFirewallRule(rule);
+        const text = w.escapeHtml(formatFirewallRule(rule));
+        const title = canManage && rule.edit ? w.fleetFirewallManagementUi.editButton(agentId, rule, ruleIndex, text) : text;
         return `
           <div class="service-card">
             <div class="service-info">
-              <div class="service-name">${w.escapeHtml(text)}</div>
+              <div class="service-name">${title}</div>
               <div class="service-details">${w.escapeHtml(rule.raw || '')}</div>
             </div>
             <div class="service-actions">
@@ -301,6 +303,13 @@
         `;
       }).join('');
 
+      list.querySelectorAll('button[data-edit-rule]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (pendingFirewallHosts.has(agentId) || !ctx.getCurrentPermissions()?.can_manage_services) return;
+          const rule = rules[Number(btn.dataset.editRule)];
+          if (rule?.edit) w.fleetFirewallManagementUi.openRuleEditor({ ...data, agent_id: agentId }, rule, () => list.dataset.agentId === agentId && loadFirewall(ctx, agentId));
+        });
+      });
       list.querySelectorAll('button[data-firewall-delete]').forEach((btn) => {
         btn.addEventListener('click', (e) => {
           e.preventDefault();
@@ -354,7 +363,12 @@
         throw new Error(errorMsg);
       }
       const queued = await response.json();
-      const summary = await w.fleetFirewallManagementUi.waitForJobDone(queued.job_id);
+      const summary = await w.fleetFirewallManagementUi.waitForJobDone(queued.job_id, 70000, (id, trial) => {
+        w.fleetFirewallManagementUi.showFirewallTrial({ agent_id: id }, trial, () => {
+          const list = document.getElementById('firewall-list');
+          if (list?.dataset.agentId === id) return loadFirewall(ctx, id);
+        });
+      });
       if (!summary.done) throw new Error(`Job ${queued.job_id} still running; check its result before retrying`);
       if (summary.failed.length) throw new Error(summary.failureDetails.map((item) => item.message).join('; '));
       if (!summary.success.includes(agentId)) throw new Error('The agent has not confirmed this change; scan again before retrying');

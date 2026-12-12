@@ -17,7 +17,7 @@
       const response = await fetch(url, { ...options, signal: controller.signal });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
-        const error = new Error(data.detail || `HTTP ${response.status}`);
+        const error = new Error((typeof data.detail === 'string' && data.detail) || `HTTP ${response.status}`);
         error.httpStatus = response.status;
         throw error;
       }
@@ -30,7 +30,95 @@
     }
   }
 
-  async function waitForJobDone(jobId, timeoutMs = 70000) {
+  // Render each host as soon as its agent responds, even if another host in
+  // the batch is still offline. The client never commits a change on timeout.
+  function showFirewallTrial(host, trial, refresh) {
+    const id = host.agent_id;
+    if (!trial?.trial_id || !Number.isFinite(trial.expires_ms)) return;
+    let tray = document.getElementById('firewall-trials');
+    if (!tray) {
+      tray = document.createElement('aside');
+      tray.id = 'firewall-trials';
+      tray.setAttribute('aria-label', 'Firewall changes awaiting confirmation');
+      document.body.append(tray);
+    }
+    const card = document.createElement('section');
+    card.className = 'firewall-trial';
+    card.dataset.trialHost = id;
+    card.innerHTML = `<strong></strong><p role="status">Test a new connection before keeping these rules. Without confirmation the host restores the previous firewall.</p>
+      <div class="firewall-clock"><progress max="60"></progress><span role="timer"></span></div>
+      <div class="firewall-edit-actions">
+        <button type="button" class="btn" data-decision="rollback">Revert now</button>
+        <button type="button" class="btn btn-primary" data-decision="confirm">Access works · Keep changes</button>
+      </div>`;
+    card.querySelector('strong').textContent = host.hostname || host.ip_address || id;
+    const message = card.querySelector('[role=status]');
+    const clock = card.querySelector('.firewall-clock');
+    const actions = card.querySelector('.firewall-edit-actions');
+    const timer = card.querySelector('[role=timer]');
+    const progress = card.querySelector('progress');
+    const stop = () => {
+      clearInterval(interval);
+      clock.hidden = true;
+      actions.replaceChildren();
+    };
+    const finish = (text, success) => {
+      message.classList.remove('is-busy');
+      message.textContent = text;
+      card.dataset.outcome = success ? 'success' : 'error';
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'btn';
+      close.textContent = 'Close';
+      close.onclick = () => {
+        card.remove();
+        if (!tray.childElementCount) tray.remove();
+      };
+      actions.append(close);
+      refresh();
+    };
+    async function checkReceipt() {
+      window.showActivity(message, 'Confirmation window closed', 'Checking the result with the agent…');
+      try {
+        for (let i = 0; i < 3; i++) {
+          const report = await boundedJsonFetch(`/hosts/${encodeURIComponent(id)}/firewall`, {}, 25000);
+          if (report.last_trial?.trial_id === trial.trial_id) {
+            if (report.last_trial.status === 'restored') return finish('Previous firewall restored by the agent.', true);
+            if (report.last_trial.status === 'confirmed') return finish('Firewall change confirmed.', true);
+          }
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      } catch { /* Do not claim a rollback without evidence from the host. */ }
+      finish('Could not verify the result. Scan the host again before retrying.', false);
+    }
+    const tick = () => {
+      const remaining = Math.min(60, Math.ceil((trial.expires_ms - Date.now()) / 1000));
+      if (remaining <= 0) {
+        stop();
+        void checkReceipt();
+        return;
+      }
+      timer.textContent = `Auto-revert in ${remaining}s`;
+      progress.value = remaining;
+    };
+    actions.querySelectorAll('button').forEach(button => button.addEventListener('click', async () => {
+      const decision = button.dataset.decision;
+      stop();
+      window.showActivity(message, decision === 'confirm' ? 'Confirming access…' : 'Restoring firewall…', 'Waiting for the agent to verify the result.');
+      try {
+        const response = await boundedJsonFetch(`/reports/firewall-rules/${encodeURIComponent(id)}/trials/${encodeURIComponent(trial.trial_id)}/${decision}`, { method: 'POST' }, 50000);
+        finish(response.message, true);
+      } catch (error) {
+        finish(`${error.message} Check the host before retrying.`, false);
+      }
+    }));
+    tray.append(card);
+    const interval = setInterval(tick, 500);
+    tick();
+  }
+
+  async function waitForJobDone(jobId, timeoutMs = 70000, onTrial) {
+    const shown = new Set();
     const start = Date.now();
     let runs = [];
     const summarize = (done) => ({
@@ -52,6 +140,15 @@
     while (Date.now() - start < timeoutMs) {
       const data = await boundedJsonFetch(`/jobs/${encodeURIComponent(jobId)}`, {}, Math.max(1, Math.min(15000, timeoutMs - (Date.now() - start))));
       runs = Array.isArray(data.runs) ? data.runs : [];
+      if (onTrial) for (const run of runs) {
+        if (run.status !== 'success' || shown.has(run.agent_id)) continue;
+        let trial;
+        try { trial = JSON.parse(run.stdout_tail || run.stdout); } catch { continue; }
+        if (trial?.trial_id === jobId) {
+          shown.add(run.agent_id);
+          onTrial(run.agent_id, trial);
+        }
+      }
       if (data.done) {
         if (!runs.length) throw new Error('Job completed without host results');
         return summarize(true);
@@ -59,6 +156,127 @@
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
     return summarize(false);
+  }
+
+  function editButton(agentId, rule, index, text) {
+    return `<button type="button" class="firewall-edit-link" data-edit-rule="${index}" data-edit-host="${esc(agentId)}"
+      title="Edit firewall rule"><span>${text}</span> <small>Edit</small></button>`;
+  }
+
+  function openRuleEditor(host, rule, refresh) {
+    const { key, ...original } = rule.edit;
+    const profile = !!original.service;
+    const family = host.backend === 'ufw' && host.status === 'active'
+      ? (original.source.includes(':') ? 'IPv6' : 'IPv4') : '';
+    const dialog = document.createElement('dialog');
+    dialog.className = 'firewall-remove-dialog firewall-edit-dialog';
+    dialog.id = 'firewall-edit-dialog';
+    dialog.setAttribute('aria-labelledby', 'firewall-edit-title');
+    dialog.innerHTML = `
+      <form>
+        <h3 id="firewall-edit-title">Edit firewall rule</h3>
+        <p class="admin-note" data-host></p>
+        <div class="firewall-original"><small>Current rule</small><code></code></div>
+        <div class="firewall-edit-fields">
+          <label>Action<select class="host-search" name="verdict">
+            <option value="allow">Allow</option><option value="deny">Deny</option>
+          </select></label>
+          ${profile ? '<label>Profile / service<input class="host-search" name="service" maxlength="64" required></label>' :
+          `<label>Port<input class="host-search" type="number" name="port" min="1" max="65535" required></label>
+          <label>Protocol<select class="host-search" name="protocol">
+            <option value="tcp">TCP</option><option value="udp">UDP</option>
+          </select></label>`}
+        </div>
+        <label>Source ${family} address or CIDR
+          <input class="host-search" name="source" maxlength="128" required autofocus autocomplete="off">
+        </label>
+        ${family ? '' : '<label><input type="checkbox" name="anywhere"> Any source (IPv4 and IPv6)</label>'}
+        <p class="admin-note">Check the rule order and test access after saving. Confirm within 60 seconds or the host will restore the previous rules.</p>
+        <p data-warning></p>
+        <label data-confirm hidden><input name="confirmChange" type="checkbox"> I have checked the access change.</label>
+        <div role="status" aria-live="polite"></div>
+        <div class="firewall-edit-actions">
+          <button type="button" class="btn" data-cancel>Cancel</button>
+          <button type="submit" class="btn btn-primary" disabled>Save rule</button>
+        </div>
+      </form>`;
+    const form = dialog.querySelector('form');
+    const fields = form.elements;
+    const save = form.querySelector('[type=submit]');
+    const cancel = form.querySelector('[data-cancel]');
+    const status = form.querySelector('[role=status]');
+    form.querySelector('[data-host]').textContent = [host.hostname || host.agent_id, host.ip_address, host.backend, host.zone, host.status].filter(Boolean).join(' · ');
+    form.querySelector('code').textContent = rule.raw;
+    fields.verdict.value = original.action;
+    if (profile) fields.service.value = original.service;
+    else {
+      fields.port.value = original.port;
+      fields.protocol.value = original.protocol;
+    }
+    fields.source.value = original.source;
+    if (fields.anywhere) fields.anywhere.checked = !original.source;
+
+    function readForm() {
+      return {
+        action: fields.verdict.value, port: profile ? 0 : Number(fields.port.value),
+        protocol: profile ? 'tcp' : fields.protocol.value,
+        service: profile ? fields.service.value.trim() : '',
+        source: fields.anywhere?.checked ? '' : fields.source.value.trim(),
+      };
+    }
+    function update(event) {
+      fields.source.disabled = !!fields.anywhere?.checked;
+      const next = readForm();
+      const warnings = [];
+      if ([original, next].some(r => r.port === 22 || /^(open)?ssh$/i.test(r.service))) {
+        warnings.push('SSH access may be lost. Add and test a second allow rule first if you need both sources.');
+      }
+      if ([original, next].some(r => r.port === 18080)) warnings.push('Changing this rule can interrupt Console access.');
+      if (next.action === 'allow' && (!next.source || next.source.endsWith('/0'))) warnings.push('This allows connections from any address in scope.');
+      form.querySelector('[data-warning]').textContent = warnings.join(' ');
+      form.querySelector('[data-confirm]').hidden = !warnings.length;
+      if (event?.target !== fields.confirmChange) fields.confirmChange.checked = false;
+      save.disabled = !Object.keys(next).some(k => next[k] !== original[k]) ||
+        (!next.source && !fields.anywhere?.checked) || (!!warnings.length && !fields.confirmChange.checked);
+    }
+
+    let pending = false;
+    form.addEventListener('input', update);
+    cancel.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (pending || save.disabled) return;
+      pending = true;
+      const replacement = readForm();
+      for (const control of fields) control.disabled = true;
+      window.showActivity(status, 'Updating firewall rule…', 'Checking the original, applying the change and verifying the result.');
+      try {
+        const response = await boundedJsonFetch(`/reports/firewall-rules/${encodeURIComponent(host.agent_id)}/edit`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key, replacement }),
+        }, 215000);
+        dialog.close();
+        showFirewallTrial(host, response, refresh);
+      } catch (error) {
+        status.classList.remove('is-busy');
+        pending = false;
+        cancel.disabled = false;
+        if (error.httpStatus === 422 || error.httpStatus === 400) {
+          status.textContent = error.httpStatus === 422 ? 'Check the port, profile and source IP or network CIDR.' : error.message;
+          for (const control of fields) control.disabled = false;
+          update();
+          return;
+        }
+        status.textContent = error.httpStatus ? error.message : 'Result unknown. Check the rules before retrying.';
+        cancel.textContent = 'Close';
+      }
+      await refresh();
+    });
+    update();
+    document.body.append(dialog);
+    dialog.showModal();
   }
 
   function initFirewallManagementControls(ctx) {
@@ -132,6 +350,7 @@
         disableBtn.disabled = busy || !canManage || !selected.some(canDisable);
         disableBtn.title = !canManage ? 'Service management permission required' : 'Disable active firewalls on selected hosts; keep saved rules';
       }
+      statusEl?.classList?.toggle('is-busy', busy);
       [refreshBtn, selectAllBtn, checkAllEl].forEach((el) => { if (el) el.disabled = busy; });
       bodyEl.querySelectorAll('input[data-firewall-agent-id]').forEach((cb) => { cb.disabled = busy || !canManage; });
       if (statusEl && !canManage) statusEl.textContent = 'Service management permission required';
@@ -162,7 +381,10 @@
         const agentId = String(it.agent_id || '');
         const osName = `${it.os_id || ''} ${it.os_version || ''}`.trim();
         const rules = Array.isArray(it.rules) ? it.rules : [];
-        const ruleText = rules.length ? rules.map((rule) => formatRule(rule) + (rule.scope ? ` [${esc(rule.scope)}]` : '')).join('<br>') : '<span class="status-muted">No user rules saved/reported</span>';
+        const ruleText = rules.length ? rules.map((rule, index) => {
+          const label = formatRule(rule) + (rule.scope ? ` [${esc(rule.scope)}]` : '');
+          return canManage && rule.edit ? editButton(agentId, rule, index, label) : label;
+        }).join('<br>') : '<span class="status-muted">No user rules saved/reported</span>';
         const disabled = canManage ? '' : 'disabled';
         return `<tr>
           <td><input type="checkbox" data-firewall-agent-id="${esc(agentId)}" aria-label="Select firewall on ${esc(it.hostname || agentId)}" ${disabled} ${selected.includes(agentId) ? 'checked' : ''} /></td>
@@ -179,11 +401,23 @@
       updateFirewallActionState();
     }
 
+    bodyEl.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-edit-rule]');
+      if (!button || busy || !ctx.getCurrentPermissions()?.can_manage_services) return;
+      const host = firewallItems.get(button.dataset.editHost);
+      const rule = host?.rules[Number(button.dataset.editRule)];
+      if (rule?.edit) openRuleEditor(host, rule, () => {
+        if (resultEl) resultEl.textContent = '';
+        return scanFirewalls();
+      });
+    });
+
     async function loadFirewalls() {
       const selection = selectedFirewallAgentIds();
-      bodyEl.innerHTML = '<tr><td colspan="6" class="status-muted" style="text-align:center;">Scanning online hosts…</td></tr>';
+      bodyEl.innerHTML = '';
       updateFirewallActionState();
-      if (statusEl) statusEl.textContent = 'Scanning online hosts…';
+      window.showActivity(statusEl, 'Scanning online hosts…',
+        'Firewall status and rules will appear below when the scan finishes.');
       const data = await boundedJsonFetch('/reports/firewall-rules?max_hosts=300', {}, 45000);
       renderFirewallItems(data.items || [], selection);
       const failed = Array.isArray(data.failed_hosts) && data.failed_hosts.length ? `; failed scan: ${data.failed_hosts.length}` : '';
@@ -286,7 +520,7 @@
       const label = selections ? 'Remove rules' : enabling ? 'Enable' : disabling ? 'Disable' : action === 'delete' ? 'Remove allow' : action === 'allow' ? 'Allow' : 'Deny';
       const target = service ? `service ${service}` : `${port}/${protocol}`;
       const confirmation = changingState
-        ? `${label} firewalls on ${agentIds.length} selected host(s)?\n\n${agentIds.map((id) => firewallItems.get(id)?.hostname || id).join('\n')}\n\n${enabling ? 'Saved rules will take effect. Master SSH/Console access rules are prepared before activation.' : 'Host firewall protection will stop and automatic startup will be disabled. Saved rules will be kept. Runtime-only firewalld rules may be lost.'}`
+        ? `${label} firewalls on ${agentIds.length} selected host(s)?\n\n${agentIds.map((id) => firewallItems.get(id)?.hostname || id).join('\n')}\n\n${enabling ? 'Saved rules will take effect. Master SSH/Console access rules are prepared before activation. Add a separate SSH allow rule for your workstation source IP to keep direct access.' : 'Host firewall protection will stop and automatic startup will be disabled. Saved rules will be kept. Runtime-only firewalld rules may be lost.'}`
         : `${label} ${target} on ${agentIds.length} selected host(s)?\n\nThis adds a rule without replacing conflicting rules. Existing rule order and policy still apply. Inactive firewalls save rules for later activation.`;
       if (!selections && !confirm(confirmation)) return;
 
@@ -295,7 +529,7 @@
       if (resultEl) resultEl.textContent = '';
       let queuedJobId = null;
       try {
-        if (statusEl) statusEl.textContent = `Queueing ${label.toLowerCase()} job…`;
+        window.showActivity(statusEl, `Queueing ${label.toLowerCase()} job…`, 'Preparing the firewall change on the selected hosts.');
         const data = await boundedJsonFetch(`/reports/firewall-rules/${encodeURIComponent(action)}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -303,8 +537,10 @@
         });
         if (!data.job_id) throw new Error('Server did not return a firewall job');
         queuedJobId = data.job_id;
-        if (statusEl) statusEl.textContent = `Job ${data.job_id} queued for ${data.targets?.length || 0} host(s)…`;
-        const summary = await waitForJobDone(data.job_id);
+        window.showActivity(statusEl, 'Applying firewall changes…', `Waiting for results from job ${data.job_id}.`);
+        const summary = await waitForJobDone(data.job_id, 70000, (agentId, trial) => {
+          showFirewallTrial(firewallItems.get(agentId) || { agent_id: agentId }, trial, () => scanFirewalls());
+        });
         const lines = [summary.done
           ? `${label}: ${summary.success.length} succeeded, ${summary.failed.length} failed.`
           : `${label} still running: ${summary.success.length} succeeded, ${summary.failed.length} failed so far. Job: ${data.job_id}`];
@@ -371,6 +607,6 @@
 
   window.fleetFirewallManagementUi = {
     initFirewallManagementControls,
-    waitForJobDone,
+    waitForJobDone, editButton, openRuleEditor, showFirewallTrial,
   };
 })();

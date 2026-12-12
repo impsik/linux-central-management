@@ -15,7 +15,8 @@ Use this checklist before every public release/tag.
 - [ ] Node dependency audit passed (`npm audit`)
 - [ ] Go vulnerability scan passed (`cd agent && govulncheck ./...`)
 - [ ] Trivy filesystem scan passed
-- [ ] Trivy config/IaC scan passed (`deploy/`)
+- [ ] Trivy config/IaC scan included `server/Dockerfile` and passed
+- [ ] Docker Compose security defaults passed (`bash scripts/check-compose-security.sh`)
 
 ## 3) Secure deployment defaults
 - [ ] `BOOTSTRAP_PASSWORD` is required and non-placeholder

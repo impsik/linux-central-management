@@ -71,11 +71,12 @@
       body.innerHTML = '';
       syncSelection();
       if (filters.cve && !/^CVE-\d{4}-\d{4,}$/.test(filters.cve)) {
+        status.classList?.remove('is-busy');
         status.textContent = 'Enter a CVE ID such as CVE-2026-66046.';
         loading = false;
         return;
       }
-      status.textContent = 'Loading patch history…';
+      window.showActivity(status, 'Loading patch history…', 'Matching CVE fixes and installation times will appear below.');
       try {
         const params = new URLSearchParams({ ...filters, limit: String(limit), offset: String(offset) });
         const response = await fetch(`/reports/cve-patch-history?${params}`, { credentials: 'include' });
@@ -126,6 +127,8 @@
           loading = false;
           status.textContent = 'Could not load CVE patch history.';
         }
+      } finally {
+        if (id === requestId) status.classList?.remove('is-busy');
       }
     }
 
@@ -133,6 +136,7 @@
       const format = button.dataset.historyExport;
       const snapshot = { ...filters, tz: timeZone(), format, record_ids: Array.from(selected) };
       button.disabled = true;
+      button.classList?.add('is-busy');
       try {
         const response = await fetch('/reports/cve-patch-history/export', {
           method: 'POST',
@@ -152,6 +156,7 @@
       } catch (error) {
         ctx.showToast?.('Could not export the selected CVE history.', 'error');
       } finally {
+        button.classList?.remove('is-busy');
         button.disabled = false;
       }
     }
@@ -207,7 +212,7 @@
     async function load(start = offset) {
       const id = ++request;
       offset = start;
-      status.textContent = 'Loading package history…';
+      window.showActivity(status, 'Loading package history…', 'Matching package changes and installation times will appear below.');
       field('body').innerHTML = '';
       field('exports').hidden = true;
       field('pages').hidden = true;
@@ -257,6 +262,8 @@
         field('pages').hidden = total <= pageSize && offset === 0;
       } catch (error) {
         if (id === request) status.textContent = `Could not load package history (${error.message}).`;
+      } finally {
+        if (id === request) status.classList?.remove('is-busy');
       }
     }
 
@@ -267,6 +274,7 @@
       }
       if (next.has('since') && next.has('until') && next.get('since') > next.get('until')) {
         ++request;
+        status.classList?.remove('is-busy');
         status.textContent = 'Choose a start date on or before the end date.';
         field('body').innerHTML = '';
         field('exports').hidden = true;
@@ -321,8 +329,8 @@
     const statusEl = document.getElementById('reports-cve-status');
     const minSeverity = String(document.getElementById('reports-cve-min-severity')?.value || '7.0').trim() || '7.0';
     if (!bodyEl) return;
-    bodyEl.innerHTML = '<tr><td colspan="10" class="status-muted" style="text-align:center;">Loading…</td></tr>';
-    if (statusEl) statusEl.textContent = 'Loading…';
+    bodyEl.innerHTML = '';
+    window.showActivity(statusEl, 'Loading CVE report…', 'Matching vulnerabilities will appear below.');
     try {
       const qs = new URLSearchParams({ min_severity: minSeverity, sort: 'severity', order: 'desc', limit: '200' }).toString();
       const r = await fetch(`/reports/cve-high-severity?${qs}`, { credentials: 'include' });
@@ -358,6 +366,8 @@
       bodyEl.innerHTML = '<tr><td colspan="10" class="status-error" style="text-align:center;">Failed to load CVE report.</td></tr>';
       if (statusEl) statusEl.textContent = 'Load failed';
       if (showToastOnManual && typeof ctx.showToast === 'function') ctx.showToast('Failed to load CVE report', 'error');
+    } finally {
+      statusEl?.classList?.remove('is-busy');
     }
   }
 

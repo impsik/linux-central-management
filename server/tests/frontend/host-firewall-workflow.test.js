@@ -5,7 +5,7 @@ const read = name => fs.readFileSync(new URL(`../../app/templates/${name}`, impo
 const response = data => ({ ok: true, json: async () => data });
 function setup() {
   const buttons = [];
-  const list = { innerHTML: '', querySelectorAll: () => buttons };
+  const list = { dataset: {}, innerHTML: '', querySelectorAll: () => buttons };
   const elements = { 'firewall-list': list, 'users-list': list, 'host-firewall-status': { textContent: '' } };
   const browser = { console: { error: vi.fn() }, document: { getElementById: id => elements[id] },
     showToast: vi.fn(), confirm: vi.fn(() => true),
@@ -32,7 +32,7 @@ describe('host firewall and error handling', () => {
     await vi.waitFor(() => expect(s.browser.showToast).toHaveBeenCalledWith(expect.stringContaining('Firewall is OFF'), 'success'));
     const post = s.browser.fetch.mock.calls.find(([url]) => url === '/reports/firewall-rules/delete-rules');
     expect(JSON.parse(post[1].body)).toEqual({ agent_ids: ['node'], rules_by_agent: { node: [{ ...rule, zone: '' }] } });
-    expect(s.browser.fleetFirewallManagementUi.waitForJobDone).toHaveBeenCalledWith('j1');
+    expect(s.browser.fleetFirewallManagementUi.waitForJobDone).toHaveBeenCalledWith('j1', 70000, expect.any(Function));
   });
   it.each([
     { done: false, success: [], failed: [], failureDetails: [] },

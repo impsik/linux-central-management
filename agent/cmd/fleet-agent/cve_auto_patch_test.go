@@ -49,7 +49,7 @@ case "$*" in
   *"updateinfo list installed"*)
      [ -e "$FIXTURE_INSTALLED" ]
      printf 'RHSA-2026:1234 Important/Sec. qa-target-2-1.el9.x86_64\n';;
-  *"upgrade-minimal --cve=CVE-2026-66046 -- qa-target.x86_64")
+  *"upgrade-minimal --cve=CVE-2026-66046,CVE-2026-66047 -- qa-target.x86_64")
      : > "$FIXTURE_INSTALLED"
      printf 'Upgraded:\n  qa-target-2-1.el9.x86_64\n';;
   *"needs-restarting --services")
@@ -115,7 +115,7 @@ fi
 				t.Fatalf("expired job could still install a fix: %+v, %v", expired, err)
 			}
 
-			result, output, err := runCVEAutoPatch(context.Background(), server.Client(), server.URL, "", "CVE-2026-66046", time.Now().Add(time.Hour).Unix(), nativeManager)
+			result, output, err := runCVEAutoPatch(context.Background(), server.Client(), server.URL, "", "CVE-2026-66046", time.Now().Add(time.Hour).Unix(), nativeManager, "CVE-2026-66047")
 			if manager == "apt-unavailable" {
 				if err != nil || result.Outcome != "awaiting_fix" || !reflect.DeepEqual(result.Waiting, []string{"qa-target"}) {
 					t.Fatalf("unpinned fix was accepted: %+v, %v", result, err)
@@ -137,6 +137,9 @@ fi
 				!reflect.DeepEqual(result.RestartedServices, []string{"nginx.service"}) ||
 				!reflect.DeepEqual(result.ManualServices, []string{"docker.service"}) {
 				t.Fatalf("result %+v, output %q, error %v", result, output, err)
+			}
+			if !reflect.DeepEqual(result.VerifiedCVEs, []string{"CVE-2026-66047"}) {
+				t.Fatalf("grouped CVE was not confirmed: %+v", result)
 			}
 			if result.RebootCheck == nil || result.RebootCheck.Required == nil || !*result.RebootCheck.Required {
 				t.Fatalf("missing reboot hint: %+v", result.RebootCheck)

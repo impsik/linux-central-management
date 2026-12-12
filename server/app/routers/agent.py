@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import SessionLocal, get_db
 from ..dispatcher import dispatcher
-from ..models import HostUser, Host, HostCVEStatus, HostLoadMetric, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun
+from ..models import VerifiedRelatedFix, HostUser, Host, HostCVEStatus, HostLoadMetric, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun
 from ..schemas import AgentRegister, CVEAutoPatchResult, CVEMaintenanceRebootResult, JobEvent, PackageHistoryInventory, PackageUpdatesInventory, PackagesInventory, PatchHistoryInventory, RebootCheck
 from ..services.agents import get_client_ip
 from ..services.package_patch_evidence import record_cve_patch_evidence
@@ -511,6 +511,15 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
             pass  # An older agent may not support this job type.
         else:
             run.result = auto_patch_result.model_dump(mode="json")
+            related = set(job.payload.get("related_cves", []))
+            if related:
+                confirmed = related.intersection(auto_patch_result.verified_cves)
+                if auto_patch_result.outcome == "applied" and auto_patch_result.packages:
+                    recorded = set(db.scalars(select(VerifiedRelatedFix.cve).where(VerifiedRelatedFix.run_id == run.id)))
+                    for cve in confirmed - recorded:
+                        db.add(VerifiedRelatedFix(run_id=run.id, cve=cve))
+                if confirmed != related and run.status == "success":
+                    run.status, run.error = "failed", "Some grouped CVEs could not be verified"
             stage_cve_reboot(job, run, auto_patch_result)
             if auto_patch_result.reboot_check:
                 db.flush()

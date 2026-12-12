@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime, timezone
 
 import pytest
 
@@ -16,6 +17,12 @@ def test_cve_policy_is_admin_only_and_exports_report(open_role_portal):
         assert config["status"] == 200
         assert page.element("cve-policy-mode").get_attribute("value") == config["body"]["config"]["mode"]
         assert page.element("cve-policy-zone").get_attribute("value") == config["body"]["config"]["timezone"]
+        next_nightly = config["body"]["next_nightly_run_at"]
+        if next_nightly:
+            hint = page.visible("cve-policy-next-nightly")
+            assert hint.find_element(By.TAG_NAME, "time").get_dom_attribute("datetime") == next_nightly
+            assert datetime.fromisoformat(next_nightly) > datetime.now(timezone.utc)
+            assert config["body"]["config"]["timezone"] in hint.text
         report = page.get("/cve-patch-policy/report")
         assert report["status"] == 200
         assert report["body"]["policy"] == config["body"]["config"]
@@ -167,7 +174,7 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
                     const draft = JSON.parse(options.body);
                     mock.config = { ...draft, revision: draft.revision + 1 };
                     mock.phase = 'waiting';
-                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report: {} });
+                    return response({ ...baseline, config: mock.config, scanner_enabled: true, next_scan_at: null, report: {} });
                 }
                 if (input === '/cve-patch-policy' && mock.config) {
                     const report = { mode: 'apply' };
@@ -176,7 +183,8 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
                         report.hosts = [{ ...host, state: mock.phase === 'discovery' ? 'awaiting_repository_scan' : 'ready' }];
                         report.counts = mock.phase === 'discovery' ? {} : { immediate: 1 };
                     }
-                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report });
+                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report,
+                                      next_scan_at: new Date(Date.now() + 300000).toISOString() });
                 }
                 if (input === '/cronjobs' && mock.config) {
                     const item = {
@@ -202,12 +210,32 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
         checkbox = page.browser.find_element(By.CSS_SELECTOR, f'#cve-policy-hosts [name="apply_agent_ids"][value="{agent_id}"]')
         if not checkbox.is_selected():
             checkbox.click()
+        page.enter("cve-policy-excluded-cves", "CVE-2026-99996")
         page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-form button[type=submit]").click()
-        page.text("cve-policy-report", "Waiting for the first policy scan")
+        page.text("cve-policy-feedback", "Waiting for the first policy scan")
+        notice = page.visible("cve-policy-feedback")
+        assert notice.get_dom_attribute("data-state") == "busy"
+        assert not page.element("cve-policy-scan").is_enabled()
+        assert page.browser.execute_script("return window.cveProgressTest.config.excluded_cves") == ["CVE-2026-99996"]
+        for width in (320, 1280):
+            page.browser.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": 800, "deviceScaleFactor": 1, "mobile": False,
+            })
+            assert page.browser.execute_script("""
+                const el = arguments[0], style = getComputedStyle(el, '::before');
+                const rect = el.getBoundingClientRect();
+                return parseFloat(style.width) > 0 && el.scrollWidth <= el.clientWidth &&
+                       rect.left >= 0 && rect.right <= window.innerWidth;
+            """, notice), f"Scan notice must fit at {width}px"
+        page.browser.execute_cdp_cmd("Emulation.clearDeviceMetricsOverride", {})
         page.browser.execute_script("window.cveProgressTest.phase = 'discovery'")
-        page.text("cve-policy-report", "Waiting for host scan results")
+        page.text("cve-policy-feedback", "Waiting for host scan results")
+        assert "rhel10" in notice.text and notice.get_dom_attribute("data-state") == "busy"
         page.browser.execute_script("window.cveProgressTest.phase = 'planned'")
         page.text("cve-policy-report", "1 immediate")
+        assert notice.get_dom_attribute("data-state") == "success"
+        assert "is-busy" not in notice.get_dom_attribute("class")
+        assert page.element("cve-policy-scan").is_enabled()
         page.text("cronjobs-table", "CVE-2026-99995")
         page.text("cronjobs-table", "Queued · 0/1 hosts finished")
 
@@ -329,11 +357,28 @@ def test_cve_policy_and_cronjob_lists_filter_and_page_real_schedules(open_role_p
 
         Select(page.element("cron-filter-status")).select_by_value("scheduled")
         page.enter("cron-filter-search", hostname)
-        page.text("cron-list-summary", "1–15 of")
-        page.click("cron-list-next")
-        page.text("cron-list-summary", "16–")
-        page.enter("cron-filter-search", cve)
-        page.text("cronjobs-table", cve)
+        # Several CVEs can now share one scheduled transaction. Check the
+        # actual job IDs, even when the findings span more pages than the jobs.
+        expected = {str(row["cron_id"]) for row in schedules}
+        visible = set()
+        while True:
+            jobs = page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table tr[data-cron-id]")
+            assert 0 < len(jobs) <= 15
+            ids = {job.get_attribute("data-cron-id") for job in jobs}
+            assert not (visible & ids)
+            visible.update(ids)
+            if not page.element("cron-list-next").is_enabled():
+                break
+            page.click("cron-list-next")
+        assert expected <= visible
+        grouped = next((r for r in schedules if len(r.get("grouped_cves", [])) > 1), None)
+        member = grouped["grouped_cves"][-1] if grouped else cve
+        page.enter("cron-filter-search", member)
+        if grouped:
+            from selenium.webdriver.common.keys import Keys
+            selector = f'#cronjobs-table tr[data-cron-id="{grouped["cron_id"]}"] .patch-members summary'
+            page.wait(ec.element_to_be_clickable((By.CSS_SELECTOR, selector))).send_keys(Keys.ENTER)
+        page.text("cronjobs-table", member)
         assert len(page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table tr[data-cron-id]")) <= 15
 
         for width in (320, 1280):
@@ -349,3 +394,126 @@ def test_cve_policy_and_cronjob_lists_filter_and_page_real_schedules(open_role_p
                   return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
                 });
             """), f"Search controls overflowed their cards at {width}px"
+
+
+def test_pause_and_bulk_review_policy_schedules(open_role_portal):
+    """Only simulate writes. Never cancel real pending patches during UI tests."""
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        baseline = page.get("/cve-patch-policy")["body"]
+        page.browser.execute_script("""
+            const data = arguments[0], original = window.fetch, target = data.hosts[0].agent_id;
+            data.config = {...data.config, mode: 'apply', revision: data.config.revision + 1,
+                apply_agent_ids: [target], excluded_agent_ids: []};
+            data.report = {mode: 'apply', generated_at: new Date().toISOString(), pending_cronjobs: 17,
+                absent_cronjobs: 16, findings: [], counts: {scheduled: 1}};
+            const mock = window.scheduleTest = {writes: [], paused: false};
+            let items = Array.from({length: 18}, (_, i) => ({
+                id: 'test-' + i, status: i === 17 ? 'done' : 'scheduled',
+                action: 'cve-auto-patch', name: 'sample-' + i, selector: {agent_ids: [target]},
+                run_at: new Date(Date.now()+3600000).toISOString(),
+                policy_evidence: i < 16 ? 'absent' : i === 16 ? 'matched' : null,
+                latest_run: i === 17 ? {status:'success'} : null
+            }));
+            window.fetch = async function(input, options) {
+                if (input === '/cronjobs/cancel-selected') {
+                    const body = JSON.parse(options.body);
+                    mock.writes.push(body);
+                    items = items.filter(item => !body.ids.includes(item.id));
+                    data.report.pending_cronjobs = 1;
+                    data.report.absent_cronjobs = 0;
+                    return Response.json({canceled: body.ids.length});
+                }
+                if (input === '/cronjobs') return Response.json({items, can_schedule_cve_patch: true});
+                if (input === '/cve-patch-policy') {
+                    if (options?.method === 'PUT') {
+                        const draft = JSON.parse(options.body);
+                        mock.writes.push(draft);
+                        data.config = {...draft, revision: draft.revision + 1, mode: 'disabled'};
+                        data.report = {pending_cronjobs: 0};
+                        data.next_scan_at = data.next_nightly_run_at = null;
+                        data.canceled_cronjobs = 1;
+                        items = items.filter(it => it.latest_run);
+                    }
+                    return Response.json(data);
+                }
+                return original.call(this, input, options);
+            };
+        """, baseline)
+        page.click("cve-policy-refresh")
+        page.text("cve-policy-pending", "17 scheduled")
+        page.click("cron-refresh")
+        page.click("cron-review-absent")
+        page.text("cron-list-summary", "1–15 of 16")
+        assert not page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table [data-history-id]")
+        page.browser.find_element(By.CSS_SELECTOR, "#cronjobs-table [data-cron-select]").click()
+        page.text("cron-cancel-selected", "(1)")
+        page.click("cron-select-matching")
+        page.text("cron-cancel-selected", "(16)")
+        page.click("cron-list-next")
+        assert page.browser.find_element(By.CSS_SELECTOR, "#cronjobs-table [data-cron-select]").is_selected()
+        page.click("cron-cancel-selected")
+        page.wait(ec.alert_is_present()).dismiss()
+        assert not page.browser.execute_script("return window.scheduleTest.writes.length")
+        page.click("cron-cancel-selected")
+        page.wait(ec.alert_is_present()).accept()
+        page.text("cron-list-summary", "0 matching")
+        page.text("cve-policy-pending", "1 scheduled")
+        assert page.browser.execute_script("return window.scheduleTest.writes[0]") == {
+            "ids": [f"test-{i}" for i in range(16)], "absent_only": True}
+        allow = page.browser.find_element(By.CSS_SELECTOR, '#cve-policy-hosts [name="apply_agent_ids"]:checked')
+        page.browser.execute_script("arguments[0].scrollIntoView({block: 'center'})", allow)
+        allow.click()
+        page.text("cve-policy-host-count", "cancel 1 scheduled policy job")
+        allow.click()
+        page.text("cve-policy-host-count", "1 approved")
+        allow.click()
+        save = page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-form button[type=submit]")
+        assert save.text == "Save and pause policy"
+        save.click()
+        page.text("cve-policy-headline", "paused")
+        page.text("cve-policy-pending", "0 scheduled")
+        assert page.element("cve-policy-mode").get_attribute("value") == "disabled"
+        assert not page.element("cve-policy-scan").is_enabled()
+        assert page.browser.execute_script("return window.scheduleTest.writes[1].apply_agent_ids") == []
+        from selenium.webdriver.support.ui import Select
+        Select(page.element("cron-filter-status")).select_by_value("all")
+        page.wait(ec.visibility_of_element_located((By.CSS_SELECTOR, '#cronjobs-table [data-history-id="test-17"]')))
+        assert not page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table [data-cron-select]")
+
+
+def test_policy_cleanup_log_filters_verified_targets(open_role_portal):
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        page.browser.execute_script("""
+            const data = arguments[0], original = window.fetch;
+            data.config.revision++;
+            data.report.recent_cleanup = [true, false].map((canceled, i) => ({
+                at: new Date().toISOString(), scheduled_at: new Date(Date.now()+3600000).toISOString(),
+                cve: 'CVE-2026-9849' + i, canceled, hosts: ['verified-' + i],
+            }));
+            window.fetch = function(input, options) {
+                if (input === '/cve-patch-policy' && (options?.method || 'GET') === 'GET') {
+                    return Promise.resolve(Response.json(data));
+                }
+                return original.call(this, input, options);
+            };
+        """, page.get("/cve-patch-policy")["body"])
+        page.click("cve-policy-refresh")
+        page.text("cve-policy-cleanup", "2 recent changes")
+        from selenium.webdriver.common.keys import Keys
+        page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-cleanup summary").send_keys(Keys.ENTER)
+        page.text("cve-policy-cleanup", "Schedule canceled")
+        page.text("cve-policy-cleanup", "Other hosts kept")
+        assert page.browser.execute_script("""
+            const cells = [...document.querySelectorAll('#cve-policy-cleanup tbody tr:first-child td')];
+            return cells.length === 5 && cells.every(cell => parseFloat(getComputedStyle(cell).paddingLeft) > 0);
+        """)
+        page.enter("cve-policy-cleanup-filter", "verified-1")
+        page.text("cve-policy-cleanup-count", "1 of 2")
+        assert "Schedule canceled" not in page.element("cve-policy-cleanup").text
+        page.enter("cve-policy-cleanup-filter", "CVE-2026-98490")
+        page.text("cve-policy-cleanup", "Schedule canceled")
+        assert "Other hosts kept" not in page.element("cve-policy-cleanup").text

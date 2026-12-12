@@ -127,6 +127,13 @@ class Settings(BaseSettings):
     cve_sync_initial_delay_seconds: int = 0
     cve_sync_interval_seconds: int = 43200
     cve_patch_policy_scan_seconds: int = 300
+    policy_public_feeds: bool = False
+    policy_digest_recipient: str = ""
+    policy_digest_webhook: SecretStr | None = None
+    policy_digest_slack: SecretStr | None = None
+    policy_digest_teams: bool = False
+    policy_digest_syslog: bool = False
+    policy_digest_smtp: str = "localhost"
     cve_reporting_enabled: bool = True
     cve_report_recipient: str = ""
 

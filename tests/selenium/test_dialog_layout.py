@@ -8,7 +8,7 @@ DIALOGS = (
     'packages-autoremove-dialog', 'ansible-modal', 'user-modal', 'service-modal',
     'sshkey-approval-modal', 'mfa-setup', 'mfa-verify', 'audit-detail-modal',
     'approval-detail-modal', 'failed-run-detail-modal', 'job-detail-modal',
-    'firewall-remove-dialog', 'console-settings', 'console-ssh-login',
+    'firewall-remove-dialog', 'firewall-edit-dialog', 'console-settings', 'console-ssh-login',
 )
 
 
@@ -31,14 +31,29 @@ def open_dialog(page, case):
         page.click('host-meta-edit')
         page.element('host-meta-advanced').find_element(By.TAG_NAME, 'summary').click()
         page.click('host-meta-env-add')
-    elif case == 'firewall-remove-dialog':
+    elif case in ('firewall-remove-dialog', 'firewall-edit-dialog'):
         browser_response(page, '/reports/firewall-rules', {'items': [{
             'agent_id': 'layout-firewall', 'hostname': 'firewall-layout-example',
             'ip_address': '192.0.2.24', 'backend': 'ufw', 'status': 'active',
-            'rules': [{'raw': '443/tcp ALLOW IN 2001:db8:1010:2020:3030:4040:5050:6060', 'id': '1'}],
+            'rules': [{'raw': '[ 1] 22/tcp ALLOW IN 2001:db8:1010:2020:3030:4040:5050:6060', 'id': '1',
+                       'edit': {'key': 'a' * 64, 'action': 'allow', 'port': 22, 'protocol': 'tcp',
+                                'service': '', 'source': '2001:db8:1010:2020:3030:4040:5050:6060'}}],
         }]})
         page.nav('nav-firewall-management', 'firewall-management-tab')
         page.click('firewall-management-refresh')
+        if case == 'firewall-edit-dialog':
+            selector = (By.CSS_SELECTOR, 'button[data-edit-host="layout-firewall"]')
+            page.wait(ec.element_to_be_clickable(selector)).click()
+            dialog = page.visible(case)
+            source = dialog.find_element(By.NAME, 'source')
+            assert source.get_property('value') == '2001:db8:1010:2020:3030:4040:5050:6060'
+            source.clear()
+            source.send_keys('2001:db8::1')
+            save = dialog.find_element(By.CSS_SELECTOR, 'button[type=submit]')
+            assert not save.is_enabled()
+            dialog.find_element(By.NAME, 'confirmChange').click()
+            assert save.is_enabled()
+            return dialog
         row = (By.CSS_SELECTOR, '[data-firewall-agent-id="layout-firewall"]')
         page.wait(ec.element_to_be_clickable(row)).click()
         page.click('firewall-management-delete')

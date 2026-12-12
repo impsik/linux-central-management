@@ -129,20 +129,8 @@ function initAdminPanel() {
       const logoutItem = document.getElementById('logout-btn');
       if (!wrap || !btn || !dropdown) return;
 
-      const closeMenu = () => {
-        wrap.classList.remove('open');
-        btn.setAttribute('aria-expanded', 'false');
-      };
-
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        const willOpen = !wrap.classList.contains('open');
-        if (willOpen) {
-          wrap.classList.add('open');
-          btn.setAttribute('aria-expanded', 'true');
-        } else {
-          closeMenu();
-        }
+      const closeMenu = window.fleetMenus.bind(btn, dropdown, open => {
+        wrap.classList.toggle('open', open);
       });
 
       adminItem?.addEventListener('click', (e) => {
@@ -175,13 +163,5 @@ function initAdminPanel() {
           showToast('Signed out.', 'success');
         }
         setTimeout(() => { window.location.href = '/login'; }, 500);
-      });
-
-      document.addEventListener('click', (e) => {
-        if (!wrap.contains(e.target)) closeMenu();
-      });
-
-      document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') closeMenu();
       });
     }

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone, timedelta, time
+from datetime import date, datetime, time, timedelta, timezone
 
 import calendar
 import uuid
@@ -13,8 +13,9 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import require_ui_user
-from ..models import CronJob, CronJobRun, AppUser, AuditEvent, Job, JobRun
+from ..models import CVEPatchPolicy, CronJob, CronJobRun, AppUser, AuditEvent, Job, JobRun
 from ..services.audit import log_event
+from ..services.cve_patch_policy import POLICY_ID, lock_policy, policy_schedule_evidence
 from ..services.db_utils import transaction
 from ..services.user_scopes import filter_agent_ids_for_user
 from ..services.rbac import is_admin, require_admin
@@ -93,6 +94,7 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
                 reboots = maintenance_counts.setdefault(key, {})
                 reboots[reboot_status] = reboots.get(reboot_status, 0) + count
 
+    evidence = policy_schedule_evidence(db.get(CVEPatchPolicy, POLICY_ID), [c for c, _ in rows]) if is_admin(user) else {}
     items = []
     for c, owner_username in rows:
         last_run = latest.get(c.id)
@@ -108,10 +110,12 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
                 "run_at": c.run_at.isoformat() if c.run_at else None,
                 "action": c.action,
                 "cve": (c.payload or {}).get("cve"),
+                "related_cves": (c.payload or {}).get("related_cves", []),
                 "owner_username": owner_username,
                 "selector": c.selector,
                 "status": c.status,
                 "can_cancel": can_cancel,
+                "policy_evidence": evidence.get(str(c.id)),
                 "target_status_counts": counts,
                 "maintenance_status_counts": maintenance_counts.get(last_run.job_key, {}) if last_run else {},
                 "created_at": c.created_at.isoformat() if c.created_at else None,
@@ -185,14 +189,14 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
         except Exception:
             raise HTTPException(400, "invalid time_hhmm")
 
-        def _candidate_for_date(d):
-            return datetime(d.year, d.month, d.day, tod.hour, tod.minute, 0, tzinfo=tz)
+        def _candidate_for_date(d: date) -> datetime:
+            return datetime.combine(d, tod, tzinfo=tz).astimezone(timezone.utc)
 
         if schedule_kind == "daily":
             cand = _candidate_for_date(now_local.date())
-            if cand <= now_local:
+            if cand <= now_utc:
                 cand = _candidate_for_date(now_local.date() + timedelta(days=1))
-            run_at = cand.astimezone(timezone.utc)
+            run_at = cand
 
         elif schedule_kind == "weekly":
             if payload.weekday is None:
@@ -202,9 +206,9 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
             delta = (target_wd - now_local.weekday()) % 7
             cand_date = now_local.date() + timedelta(days=delta)
             cand = _candidate_for_date(cand_date)
-            if cand <= now_local:
+            if cand <= now_utc:
                 cand = _candidate_for_date(cand_date + timedelta(days=7))
-            run_at = cand.astimezone(timezone.utc)
+            run_at = cand
 
         elif schedule_kind == "monthly":
             if payload.day_of_month is None:
@@ -215,8 +219,8 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
             m = now_local.month
             last_day = calendar.monthrange(y, m)[1]
             day = min(dom, last_day)
-            cand = datetime(y, m, day, tod.hour, tod.minute, 0, tzinfo=tz)
-            if cand <= now_local:
+            cand = _candidate_for_date(date(y, m, day))
+            if cand <= now_utc:
                 # next month
                 m += 1
                 if m == 13:
@@ -224,8 +228,8 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
                     y += 1
                 last_day = calendar.monthrange(y, m)[1]
                 day = min(dom, last_day)
-                cand = datetime(y, m, day, tod.hour, tod.minute, 0, tzinfo=tz)
-            run_at = cand.astimezone(timezone.utc)
+                cand = _candidate_for_date(date(y, m, day))
+            run_at = cand
 
         else:
             raise HTTPException(400, "invalid schedule_kind")
@@ -275,6 +279,42 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
         )
 
     return {"id": str(cj.id), "status": cj.status}
+
+
+class CancelScheduled(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    absent_only: bool = False
+
+
+@router.post("/cancel-selected")
+def cancel_selected(body: CancelScheduled, request: Request, db: Session = Depends(get_db),
+                    user=Depends(require_ui_user)):
+    # Follow the dispatcher's lock order. Never cancel a replacement or a job
+    # already dispatched while the user was reviewing the selection.
+    ids = set(body.ids)
+    with transaction(db):
+        policy = lock_policy(db)
+        q = select(CronJob).where(CronJob.id.in_(ids)).order_by(CronJob.id).with_for_update()
+        if not is_admin(user):
+            q = q.where(CronJob.user_id == user.id)
+        crons = list(db.scalars(q.execution_options(populate_existing=True)))
+        if len(crons) != len(ids):
+            raise HTTPException(404, "One or more cronjobs are unavailable. Reload and retry.")
+        if any(c.status != "scheduled" for c in crons):
+            raise HTTPException(409, "The schedule changed. Reload and review your selection.")
+        if body.absent_only:
+            require_admin(user)
+            evidence = policy_schedule_evidence(policy, crons)
+            if any(evidence.get(str(c.id)) != "absent" for c in crons):
+                raise HTTPException(409, "Scan results changed. Review the latest findings.")
+        now = datetime.now(timezone.utc)
+        for cron in crons:
+            cron.status = "canceled"
+            cron.finished_at = now
+            log_event(db, action="cronjob.cancel", actor=user, request=request, target_type="cronjob",
+                      target_id=str(cron.id), target_name=cron.name,
+                      meta={"previous_status": "scheduled", "bulk": True})
+    return {"canceled": len(crons)}
 
 
 @router.post("/{cron_id}/cancel")

@@ -60,6 +60,7 @@ function setup({ canManage = true, items = [inactive, active] } = {}) {
   const browser = { document: { getElementById: id => elements[id.replace('firewall-management-', '')] || null },
     fetch, confirm: vi.fn(() => true), console: { error: vi.fn() }, setTimeout, clearTimeout, AbortController, Date };
   browser.window = browser;
+  vm.runInNewContext(fs.readFileSync(new URL('../../app/templates/fleet-phase3.js', import.meta.url), 'utf8'), browser);
   vm.runInNewContext(source, browser);
   const showToast = vi.fn();
   browser.fleetFirewallManagementUi.initFirewallManagementControls({ getCurrentPermissions: () => ({ can_manage_services: canManage }), showToast });
@@ -369,4 +370,33 @@ describe('firewall refresh continuity', () => {
     expect(s.elements.enable.disabled).toBe(false);
     expect(s.elements.delete.disabled).toBe(false);
   });
+});
+
+describe('single firewall rule editing', () => {
+  it.each([true, false])('only offers editable rules to authorized users (manage %s)', async canManage => {
+    const rules = [{ raw: '[ 1] 22/tcp ALLOW IN 192.0.2.1', edit: { key: 'example' } },
+      { raw: 'custom <rule>' }];
+    const s = setup({ canManage, items: [{ ...inactive, status: 'active', rules }] });
+    await s.scan();
+    const html = s.elements['table-body'].innerHTML;
+    expect(html.includes('data-edit-rule="0" data-edit-host="node-1"')).toBe(canManage);
+    expect(html).not.toContain('data-edit-rule="1"');
+    expect(html).toContain('custom &lt;rule&gt;');
+  });
+});
+
+it('offers a confirmation once per successful host while other hosts are still running', async () => {
+  vi.useFakeTimers();
+  const s = setup();
+  const trial = { trial_id: 'job-1', expires_ms: Date.now() + 60000 };
+  const host = { status: 'success', agent_id: 'node-1', stdout_tail: JSON.stringify(trial) };
+  s.fetch.mockResolvedValueOnce(response({ done: false, runs: [host, { status: 'running' }] }))
+    .mockResolvedValueOnce(response({ done: true, runs: [host, { status: 'failed' }] }));
+  const present = vi.fn();
+  const result = s.browser.fleetFirewallManagementUi.waitForJobDone('job-1', 70000, present);
+  await vi.advanceTimersByTimeAsync(50);
+  expect(present).toHaveBeenCalledWith('node-1', trial);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect((await result).done).toBe(true);
+  expect(present).toHaveBeenCalledTimes(1);
 });

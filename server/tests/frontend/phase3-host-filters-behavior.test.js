@@ -48,6 +48,7 @@ function createDocument(ids) {
 function run(filePath, win) {
   const code = fs.readFileSync(filePath, 'utf8');
   const ctx = vm.createContext(win);
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(filePath), 'fleet-phase3.js'), 'utf8'), ctx);
   vm.runInContext(code, ctx, { filename: filePath });
   return ctx;
 }
@@ -182,7 +183,7 @@ describe('phase3 host-filter behavior flows', () => {
       fetch: async (url) => {
         requests.push(url);
         return { ok: true, json: async () => [
-          { agent_id: 'affected', affected: true, checked_at: '2026-11-22T10:00:00Z' },
+          { agent_id: 'affected', affected: true, packages: ['krb5-libs.x86_64'], checked_at: '2026-11-22T10:00:00Z' },
           { agent_id: 'known', affected: false, checked_at: '2026-11-22T09:00:00Z' },
         ] };
       },
@@ -195,9 +196,14 @@ describe('phase3 host-filter behavior flows', () => {
       setState: (patch) => Object.assign(state, patch),
     });
     doc.getElementById('vuln-cve').value = 'CVE-2026-66046';
-    await api.applyVulnFilter();
+    const search = api.applyVulnFilter();
+    expect(doc.getElementById('vuln-status').classList.contains('is-busy')).toBe(true);
+    await search;
+    expect(doc.getElementById('vuln-status').classList.contains('is-busy')).toBe(false);
     expect(requests).toEqual(['/search/cve?cve=CVE-2026-66046&affected=false']);
     expect(Array.from(state.vulnFilteredAgentIds)).toEqual(['affected']);
+    expect(state.lastCveCheck.savedPackagesByAgent.get('affected')).toEqual(['krb5-libs.x86_64']);
+    expect(state.lastCveUnionPackages).toEqual([]);
     expect(Array.from(state.selectedAgentIds)).toEqual(['known']);
     expect(doc.getElementById('vuln-status').textContent).toContain('Recorded results: 2');
     expect(doc.getElementById('vuln-check-live').disabled).toBe(false);

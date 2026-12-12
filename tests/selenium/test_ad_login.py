@@ -137,7 +137,9 @@ def isolated_ad_portal(portal_ssh):
             args = ["-NT", "-oExitOnForwardFailure=yes", "-L", f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}"]
             with subprocess.Popen(ssh[:-2] + args + ssh[-2:]) as tunnel:
                 try:
-                    deadline = time.monotonic() + 15
+                    # Allow a cold test container to initialize on a busy portal.
+                    # Login itself still has one submission and its original deadline.
+                    deadline = time.monotonic() + 45
                     while time.monotonic() < deadline and tunnel.poll() is None:
                         try:
                             with urlopen(url + "/health", timeout=1):

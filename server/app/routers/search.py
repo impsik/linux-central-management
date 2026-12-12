@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
+import re
+
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import require_ui_user
-from ..models import Host, HostCVEStatus, HostPackage, CVEPackage
+from ..models import Host, HostCVEStatus, HostPackage, CVEPackage, Job, JobRun
 from ..services.user_scopes import filter_agent_ids_for_user
 from ..services.distro_release import release_key_for_host
 from ..services.package_manager import package_manager_for_os, package_version_is_vulnerable
@@ -18,7 +21,8 @@ router = APIRouter(prefix="/search", tags=["search"])
 @router.get("/packages")
 def search_packages(name: str, version: str | None = None, db: Session = Depends(get_db), user=Depends(require_ui_user)):
     stmt = (
-        select(Host.hostname, Host.agent_id, HostPackage.version, HostPackage.arch, Host.os_id, Host.os_version, HostPackage.manager)
+        select(Host.hostname, Host.agent_id, HostPackage.version, HostPackage.arch, Host.os_id, Host.os_version, HostPackage.manager,
+               HostPackage.source_name, HostPackage.source_version)
         .join(HostPackage, Host.id == HostPackage.host_id)
         .where(HostPackage.name == name)
     )
@@ -40,41 +44,55 @@ def search_packages(name: str, version: str | None = None, db: Session = Depends
             stmt = stmt.where(HostPackage.version == version)
     rows = db.execute(stmt).all()
     
-    # Pre-fetch CVE definitions for this package
-    cve_defs = db.execute(select(CVEPackage).where(CVEPackage.package_name == name)).scalars().all()
-    cve_map = {} # release -> [(cve_id, fixed_version)]
-    for c in cve_defs:
-        if c.release not in cve_map:
-            cve_map[c.release] = []
-        cve_map[c.release].append((c.cve_id, c.fixed_version))
-
-    allowed = None
     if not is_admin(user):
-        matched_agent_ids = [r[1] for r in rows]
-        allowed = set(filter_agent_ids_for_user(db, user, matched_agent_ids))
+        allowed = set(filter_agent_ids_for_user(db, user, [r.agent_id for r in rows]))
+        rows = [r for r in rows if r.agent_id in allowed]
+
+    def advisory_key(row):
+        if row.os_id == "debian" and row.source_name and row.source_version:
+            return row.source_name, row.source_version
+        return name, row.version
+
+    # Debian records source packages, Ubuntu records binary packages.
+    names = {advisory_key(row)[0] for row in rows}
+    cve_map = {}
+    if names:
+        for record in db.scalars(select(CVEPackage).where(
+            CVEPackage.package_name.in_(names), CVEPackage.status == "released"
+        )):
+            cve_map.setdefault((record.release, record.package_name), []).append(record)
 
     results = []
-    for r in rows:
-        if allowed is not None and r[1] not in allowed:
-            continue
-            
-        cves = []
-        release_key = release_key_for_host(r[4], r[5])
-
-        if release_key and release_key in cve_map:
-            for cve_id, fixed_ver in cve_map[release_key]:
-                if package_version_is_vulnerable(package_manager_for_os(r[4]) or r[6], r[2], fixed_ver):
-                    cves.append(cve_id)
-        
+    for row in rows:
+        package, installed = advisory_key(row)
+        release = release_key_for_host(row.os_id, row.os_version)
+        manager = package_manager_for_os(row.os_id) or row.manager
+        cves = sorted({c.cve_id for c in cve_map.get((release, package), [])
+                       if package_version_is_vulnerable(manager, installed, c.fixed_version)})
         results.append({
-            "hostname": r[0], 
-            "agent_id": r[1], 
-            "version": r[2], 
-            "arch": r[3],
-            "cves": cves
+            "hostname": row.hostname,
+            "agent_id": row.agent_id,
+            "version": row.version,
+            "arch": row.arch,
+            "cves": cves,
         })
-        
+
     return results
+
+
+def _checked_packages(stdout: str, cve: str) -> list[str]:
+    try:
+        data = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(data, dict) or data.get("cve") != cve or data.get("affected") is not True:
+        return []
+    packages = data.get("packages")
+    if not isinstance(packages, list):
+        return []
+    # APT can append candidate/fix annotations. Return only package tokens.
+    names = {p.partition(" (")[0].strip() for p in packages if isinstance(p, str)}
+    return sorted(name for name in names if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9+._:~-]*", name))
 
 
 @router.get("/cve")
@@ -83,9 +101,20 @@ def search_cve(cve: str, affected: bool = True, db: Session = Depends(get_db), u
     if not cve_norm.startswith("CVE-"):
         return []
 
+    # job_event sets finished_at and checked_at from the same timestamp.
+    # Join only that check, never an older result after a new scan or inventory.
+    checks = (
+        select(JobRun.agent_id, JobRun.finished_at, JobRun.stdout)
+        .join(Job, Job.id == JobRun.job_id)
+        .where(Job.job_type == "cve-check", Job.payload["cve"].as_string() == cve_norm,
+               JobRun.status == "success")
+        .subquery()
+    )
     stmt = (
-        select(Host.hostname, Host.agent_id, HostCVEStatus.affected, HostCVEStatus.checked_at)
+        select(Host.hostname, Host.agent_id, HostCVEStatus.affected, HostCVEStatus.checked_at, checks.c.stdout)
         .join(HostCVEStatus, Host.id == HostCVEStatus.host_id)
+        .outerjoin(checks, and_(HostCVEStatus.affected.is_(True), checks.c.agent_id == Host.agent_id,
+                                checks.c.finished_at == HostCVEStatus.checked_at))
         .where(HostCVEStatus.cve == cve_norm)
     )
     if affected:
@@ -96,8 +125,12 @@ def search_cve(cve: str, affected: bool = True, db: Session = Depends(get_db), u
     if not is_admin(user):
         matched_agent_ids = [r[1] for r in rows]
         allowed = set(filter_agent_ids_for_user(db, user, matched_agent_ids))
-    return [
-        {"hostname": r[0], "agent_id": r[1], "affected": bool(r[2]), "checked_at": r[3]}
-        for r in rows
-        if allowed is None or r[1] in allowed
-    ]
+    results = []
+    for hostname, agent_id, affected_flag, checked_at, stdout in rows:
+        if allowed is not None and agent_id not in allowed:
+            continue
+        row = {"hostname": hostname, "agent_id": agent_id, "affected": bool(affected_flag), "checked_at": checked_at}
+        if stdout and (packages := _checked_packages(stdout, cve_norm)):
+            row["packages"] = packages
+        results.append(row)
+    return results

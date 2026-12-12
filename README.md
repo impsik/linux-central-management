@@ -10,7 +10,7 @@ infrastructure. A Go `fleet-agent` service runs on each managed host.
 The web interface currently displays the name **Linux Guardian**; it is the UI
 of this project.
 
-**Version: 1.0.2.** Start with a pilot fleet and validate the operations you
+**Version: 1.4.0.** Start with a pilot fleet and validate the operations you
 need on your distributions before broader deployment. See the
 [changelog](CHANGELOG.md) and [distribution support](#linux-distribution-support).
 
@@ -100,13 +100,18 @@ and troubleshooting.
 | **CVE detection and patching** | Find affected hosts and available fixes. Plan targeted fixes with a fleet policy, verify affected services and report pending reboots. |
 | **Package and CVE history** | Search installed fixes and package transactions across hosts and distributions, including changes made outside the portal. Review dependencies and initiators when recorded, and export HTML or PDF reports. |
 | **Services and access** | Start, stop and enable systemd services; manage user accounts, SSH keys and sudo access. |
-| **Firewall management** | Inspect, add and remove rules, or enable and disable supported firewalls across selected hosts. |
+| **Firewall management** | Edit rules and switch supported firewalls on or off. Confirm access within 60 seconds or the host restores the previous configuration. |
 | **Ansible and scheduled jobs** | Run playbooks on selected hosts and schedule maintenance jobs with timezone and maintenance-window controls. |
 | **Job logs and audit history** | Inspect job progress, retry or cancel supported jobs, download logs and review audit history and backup-verification results. |
 | **Authentication and approvals** | Use local accounts, AD/LDAP or OIDC, with role-based access, host visibility scopes, privileged-user MFA and configured two-person approvals. |
 | **Browser terminal** | Open terminal sessions through the admin node using TLS/WSS; terminal access is optional and disabled by default. |
 
 ### Automated CVE patch policy
+
+See the [automation guide](docs/automation.md) for risk profiles, scoped exceptions,
+staged rollout, package grouping, host health checks, daily reports and optional
+Red Hat, NVD, KEV and EPSS data. Public lookups and external report delivery are
+opt-in. Review the data shared with providers before enabling them.
 
 Open **Automation → CVE patch policy** as a portal administrator. The policy
 starts in **Dry run** and plans fixes for all supported hosts, with host and CVE
@@ -133,6 +138,19 @@ time. A scheduled security campaign uses its one-hour window. The agent confirms
 a new boot and checks the affected services before reporting completion.
 Automatic reboot verification requires an updated agent. Use **Dry run** or
 **Disabled** to cancel pending work created by the automatic policy.
+
+Clearing the last approval in Apply mode and saving pauses the policy.
+To resume, tick **Allow patching** and choose **Save and resume patching**.
+If a paused policy already has approved hosts, review the selection and use
+**Resume patching**. The next scan rebuilds the schedule from current findings.
+Approvals in **Dry run** never enable installation.
+
+After a fresh scan, the portal removes a host from a future policy job only
+when the CVE is absent, package history records the fix and recent inventory
+confirms the fixed or newer version. Other targets stay scheduled. When all
+targets are verified the job is canceled. Manual schedules and running jobs
+are unaffected. Review the latest 100 changes in **Automation → Automatic
+schedule cleanup** or filter the audit log by `cve_policy.cleanup`.
 
 ## How it works
 

@@ -82,7 +82,7 @@ def _require_job_write_access(user) -> None:
 
 def _may_retry_job(user, job: Job) -> bool:
     permissions = permissions_for(user)
-    if job.job_type in {"pkg-autoremove", CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT}:
+    if job.job_type in {"pkg-autoremove", "firewall-control", CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT}:
         return False
     if job.job_type in {"agent-update", "pkg-remove"}:
         return permissions["role"] == "admin"

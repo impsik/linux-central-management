@@ -217,11 +217,12 @@ def collect_high_severity_findings(
     # Debian's security tracker keys advisories by source package. Upgraded
     # agents supply the source/version alongside the installed binary inventory.
     debian_ids = [host.id for host in hosts if host.os_id == "debian"]
-    use_source = include_unrated and bool(debian_ids)
-    lookup_name = case((HostPackage.host_id.in_(debian_ids), func.coalesce(HostPackage.source_name, HostPackage.name)),
-                       else_=HostPackage.name) if use_source else HostPackage.name
-    lookup_version = case((HostPackage.host_id.in_(debian_ids), func.coalesce(HostPackage.source_version, HostPackage.version)),
-                          else_=HostPackage.version) if use_source else HostPackage.version
+    lookup_name, lookup_version = HostPackage.name, HostPackage.version
+    if debian_ids:
+        source = and_(HostPackage.host_id.in_(debian_ids), HostPackage.source_name != "",
+                      HostPackage.source_version != "")
+        lookup_name = case((source, HostPackage.source_name), else_=HostPackage.name)
+        lookup_version = case((source, HostPackage.source_version), else_=HostPackage.version)
     all_pkg_names = sorted(db.execute(
         select(lookup_name).where(HostPackage.host_id.in_(host_ids)).distinct()
     ).scalars().all())
@@ -279,33 +280,23 @@ def collect_high_severity_findings(
         return or_(*(and_(model.host_id.in_(host_ids_by_release[release]), name.in_(sorted(names)))
                      for release, names in names_by_release.items()))
 
-    if include_unrated:
-        columns = (HostPackage.arch, lookup_name.label("lookup_name"), lookup_version.label("version"))
-    else:
-        columns = (HostPackage.version,)
+    columns = (HostPackage.arch, lookup_name.label("lookup_name"), lookup_version.label("version"))
     pkg_rows = db.execute(select(HostPackage.host_id, HostPackage.name, *columns)
                           .where(relevant_packages(HostPackage, lookup_name))).all()
     if not pkg_rows:
         return findings
-    if include_unrated:
-        update_names = {row.name for row in pkg_rows} | {f"{row.name}:{row.arch}" for row in pkg_rows}
-        relevant_updates = and_(HostPackageUpdate.host_id.in_(host_ids), HostPackageUpdate.name.in_(sorted(update_names)))
-    else:
-        relevant_updates = relevant_packages(HostPackageUpdate, HostPackageUpdate.name)
+    update_names = {row.name for row in pkg_rows} | {f"{row.name}:{row.arch}" for row in pkg_rows}
+    relevant_updates = and_(HostPackageUpdate.host_id.in_(host_ids), HostPackageUpdate.name.in_(sorted(update_names)))
     update_rows = db.execute(
         select(HostPackageUpdate.host_id, HostPackageUpdate.name, HostPackageUpdate.candidate_version)
         .where(relevant_updates, HostPackageUpdate.update_available.is_(True))
     ).all()
-    # Existing reports keep their single result per binary; automatic planning
-    # preserves the architecture when a matching candidate identifies it.
+    # Evaluate all installed architectures before deduplicating the report.
+    # An unaffected binary must never hide an affected architecture.
     by_host = {}
-    if include_unrated:
-        for row in pkg_rows:
-            by_host.setdefault(row.host_id, []).append(row)
-    else:
-        for row in pkg_rows:
-            by_host.setdefault(row.host_id, {})[row.name] = row
-        by_host = {host_id: list(rows.values()) for host_id, rows in by_host.items()}
+    reported = set()
+    for row in pkg_rows:
+        by_host.setdefault(row.host_id, []).append(row)
     upd_map = {(row.host_id, row.name): row.candidate_version for row in update_rows}
     # Repeated versions across hosts/CVEs need one comparison per request. Keep
     # the cache bounded and local so inventories and CVE changes are never stale.
@@ -319,14 +310,19 @@ def collect_high_severity_findings(
         version_lt = rpm_version_lt if package_manager_for_os(host.os_id) == "rpm" else deb_version_lt
         for pkg in by_host.get(host.id, []):
             pkg_name, installed_version = pkg.name, pkg.version
-            cve_package = pkg.lookup_name if include_unrated else pkg_name
+            cve_package = pkg.lookup_name
             records = by_release_pkg.get((release, cve_package), [])
             for cve_id, fixed_version, severity, vendor_severity in records:
                 if not version_lt(installed_version, fixed_version):
                     continue
-                qualified = f"{pkg.name}:{pkg.arch}" if include_unrated else pkg_name
-                candidate_version = upd_map.get((host.id, qualified)) if include_unrated else None
-                display_name = qualified if candidate_version else pkg_name
+                if not include_unrated:
+                    key = (host.id, pkg_name, cve_id)
+                    if key in reported:
+                        continue
+                    reported.add(key)
+                qualified = f"{pkg.name}:{pkg.arch}"
+                candidate_version = upd_map.get((host.id, qualified))
+                display_name = qualified if include_unrated and candidate_version else pkg_name
                 candidate_version = candidate_version or upd_map.get((host.id, pkg_name))
                 findings.append(
                     SeverityFinding(

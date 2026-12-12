@@ -28,7 +28,7 @@
     if (refreshBtn) refreshBtn.disabled = true;
     syncRunButton(ctx);
     try {
-      if (statusEl) statusEl.textContent = 'Loading playbooks...';
+      w.showActivity(statusEl, 'Loading playbooks…', 'Available playbooks will appear in the list.');
       const resp = await ansibleApiFetch('/ansible/playbooks');
       if (!resp.ok) throw new Error(resp.statusText);
       const data = await resp.json();
@@ -46,6 +46,7 @@
     } catch (e) {
       if (statusEl) statusEl.textContent = `Failed to load playbooks: ${e.message}`;
     } finally {
+      statusEl?.classList?.remove('is-busy');
       selectEl.disabled = false;
       if (refreshBtn) refreshBtn.disabled = false;
       syncRunButton(ctx);
@@ -182,7 +183,7 @@
 
     if (!await ctx.reviewHostTargets(targets, 'Run ' + playbookName)) return;
     runBtn.disabled = true;
-    statusEl.textContent = 'Running...';
+    w.showActivity(statusEl, 'Running playbook…', 'Ansible output will appear when the playbook finishes.');
     statusEl.classList.remove('error', 'success');
     logEl.textContent = '';
     if (logsStatusEl) logsStatusEl.textContent = '';
@@ -231,6 +232,7 @@
       }
       statusEl.classList.add('error');
     } finally {
+      statusEl.classList.remove('is-busy');
       runBtn.disabled = false;
     }
   }
@@ -239,7 +241,7 @@
     const logsStatusEl = document.getElementById('ansible-logs-status');
     const logsListEl = document.getElementById('ansible-logs-list');
     if (!logsStatusEl || !logsListEl) return;
-    logsStatusEl.textContent = 'Loading logs...';
+    logsStatusEl.innerHTML = w.activityNotice('Loading logs…', 'Fetching the playbook output.');
     logsListEl.innerHTML = '';
     try {
       const resp = await ansibleApiFetch('/ansible/logs?limit=5');
