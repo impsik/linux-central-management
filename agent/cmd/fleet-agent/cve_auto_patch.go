@@ -18,6 +18,8 @@ import (
 )
 
 type cveAutoPatchResult struct {
+	PreflightOK       bool         `json:"preflight_ok"`
+	HealthOK          bool         `json:"health_ok"`
 	VerifiedCVEs      []string     `json:"verified_cves,omitempty"`
 	Outcome           string       `json:"outcome"`
 	Summary           string       `json:"summary"`
@@ -373,7 +375,7 @@ func restartCVEServices(ctx context.Context, before, after []string) (restarted,
 }
 
 func cveAutoPatchEvent(ctx context.Context, client *http.Client, serverURL, token string, job *Job, event JobEvent) JobEvent {
-	result, output, err := runCVEAutoPatch(ctx, client, serverURL, token, job.CVE, job.RunBeforeUnix, internal.DetectPackageManager(), job.RelatedCVEs...)
+	result, output, err := checkedPatch(ctx, client, serverURL, token, job)
 	code := 0
 	event.Status = "success"
 	if err != nil {

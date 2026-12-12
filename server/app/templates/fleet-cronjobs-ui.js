@@ -213,6 +213,7 @@
         const related = (row.grouped_cves || []).filter(id => id !== row.cve);
         const why = row.reason ? `<details><summary>Why?</summary>
           <div>${esc(row.reason)}</div>
+          ${Number.isInteger(row.wave) ? '<div>Rollout wave ' + (row.wave + 1) + '</div>' : ''}
           ${row.deadline ? '<div>Target · ' + esc(formatInTimezone(row.deadline, timezone)) + '</div>' : ''}<div>${esc(row.source || '')}</div>
           ${related.length ? '<div>Same transaction · ' + esc(related.join(', ')) + '</div>' : ''}</details>` : '';
         return `<tr data-decision="${esc(row.decision)}">
@@ -875,6 +876,7 @@
         <td>${it.cve ? `Patch <code>${ctx.escapeHtml(it.cve)}</code>` : `<code>${ctx.escapeHtml(it.action || '')}</code>`}</td>
         <td title="${ctx.escapeHtml(names.join(', '))}">${ctx.escapeHtml(String(targets))}</td>
         <td>${cronTargetProgress(it) || ctx.escapeHtml(status)}
+          ${it.last_error ? '<div class="status-warn">' + ctx.escapeHtml(it.last_error) + '</div>' : ''}
           ${evidence ? `<div class="${it.policy_evidence === 'absent' ? 'status-warn' : 'status-muted'}">${evidence}</div>` : ''}</td>
         <td style="text-align:right;">
           ${(() => {

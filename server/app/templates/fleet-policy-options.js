@@ -54,6 +54,25 @@
                     <div data-exceptions></div>
                     <button type="button" class="btn" data-add-exception>Add exception</button>
                   </details>`;
+    if (!root.querySelector('[data-rollout]')) root.insertAdjacentHTML('beforeend', `
+      <details class="policy-options" data-rollout>
+        <summary>Staged rollout &amp; health checks</summary>
+        <p>Roll out each window in waves, starting with the first matching hosts by agent ID. A failed health check can pause remaining work. Requires agent 1.2.0+.</p>
+        <label><input type="checkbox" data-enable> Enable staged rollout</label>
+        <div class="policy-grid"></div>
+      </details>`);
+    const rollout = root.querySelector('[data-rollout]');
+    const enable = rollout.querySelector('[data-enable]');
+    enable.checked = Boolean(options.rollout);
+    const controls = rollout.querySelector('.policy-grid');
+    controls.replaceChildren();
+    for (const [key,label,initial,min,max] of [
+      ['canary','Canary hosts',1,1,500],['size','Parallel hosts',5,1,1000],
+      ['soak','Observation minutes',5,0,90],['failure_percent','Allowed failure %',0,0,99],
+    ]) control(controls,key,label,'number',options.rollout?.[key] ?? initial,{min,max});
+    enable.onchange = () => { controls.hidden = !enable.checked;
+      list(controls,'input').forEach(input => {input.disabled = !enable.checked;}); };
+    enable.onchange();
     const profiles = root.querySelector('[data-profiles]');
     const exceptions = root.querySelector('[data-exceptions]');
     const names = Object.fromEntries(hosts.map(h => [h.agent_id, h.hostname + (h.ip_address ? ' · ' + h.ip_address : '')]));
@@ -111,6 +130,7 @@
     root.querySelector('[data-add-exception]').onclick = () => exception({});
     return () => ({
       ...options,
+      rollout:enable.checked ? Object.fromEntries(list(controls,'input').map(i => [i.dataset.field,Number(i.value)])) : null,
       profiles:list(profiles,'.policy-profile').map(p => ({
         name:val(p,'name'), weekday:Number(val(p,'weekday')), unknown:val(p,'unknown'),
         agents:val(p,'scope') === 'all' ? [] : list(p,'.profile-choices input:checked').map(i => i.value),

@@ -43,7 +43,21 @@ class ExceptionRule(StrictModel):
     actor: str = ""
 
 
+class Rollout(StrictModel):
+    canary: int = Field(ge=1, le=500)
+    size: int = Field(ge=1, le=1000)
+    soak: int = Field(ge=0, le=90)
+    failure_percent: int = Field(ge=0, le=99)
+
+    @model_validator(mode="after")
+    def check_size(self):
+        if self.canary > self.size:
+            raise ValueError("Canary count exceeds concurrency limit")
+        return self
+
+
 class Options(StrictModel):
+    rollout: Rollout | None = None
     profiles: list[Profile] = Field(default_factory=list, max_length=50)
     exceptions: list[ExceptionRule] = Field(default_factory=list, max_length=1000)
 

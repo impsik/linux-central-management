@@ -710,3 +710,36 @@ def test_profiles_and_exception_expiry(db):
     assert plan(9)["decision"] == "excluded"
     now += timedelta(seconds=1)
     assert plan(9)["decision"] == "immediate"
+
+
+def test_staged_rollout_waits_for_confirmed_healthy_canary(db, monkeypatch):
+    from app.config import settings
+    from app.models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun
+    from app.services.cve_patch_policy import Candidate, _plan
+    from app.services.cronjobs import _dispatch_one
+
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="operator", role="admin", password_hash="fixture")
+    db.add(admin)
+    db.add_all(Host(agent_id=name, hostname=name, agent_version="1.2.0", last_seen=now) for name in "ab")
+    db.flush()
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id, policy.apply_agent_ids = "apply", admin.id, ["a", "b"]
+    policy.options = dict(rollout=dict(size=2, canary=1, soak=0, failure_percent=0))
+    monkeypatch.setattr(settings, "cve_patch_policy_scan_seconds", 300)
+    candidates = [Candidate(a, "CVE-2026-1234", "test", 9.0, packages={"rpm"}, has_fix=True) for a in "ab"]
+    rows = _plan(db, policy, candidates, {"a", "b"}, now)
+    db.commit()
+    assert [r["wave"] for r in rows] == [0, 1]
+    first, second = db.scalars(select(CronJob).order_by(CronJob.payload["wave"].as_integer())).all()
+    asyncio.run(_dispatch_one(db, second))
+    assert second.status == "scheduled"
+    asyncio.run(_dispatch_one(db, first))
+    run = db.scalars(select(JobRun)).one()
+    for status in ("queued", "failed", "success"):
+        run.status = status
+        run.result = {"outcome": "applied", "health_ok": status == "success", "preflight_ok": True}
+        db.commit()
+        asyncio.run(_dispatch_one(db, second))
+        assert second.status == ("done" if status == "success" else "scheduled")
+    assert len(list(db.scalars(select(Job)))) == 2

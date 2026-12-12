@@ -461,7 +461,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
         elif (previous := history.get((entry.cve, entry.agent_id))) is not None:
             state = cron_plan_state(previous, now)
             decision = state["decision"]
-            row.update(state, cron_id=str(previous.id), grouped_cves=job_cves(previous.payload))
+            row.update(state, cron_id=str(previous.id), grouped_cves=job_cves(previous.payload), wave=previous.payload.get("wave"))
         else:
             row["run_at"] = due.isoformat()
             if can_schedule:
@@ -470,18 +470,25 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
         row["decision"] = decision
         rows.append(row)
 
+    rollout = (policy.options or {}).get("rollout")
     groups = {}
-    for (_, due, _), bundle in bundles.items():
+    for (aid, due, _), bundle in bundles.items():
         for start in range(0, len(bundle), 32):
             batch = bundle[start:start + 32]
             ids = tuple(sorted({r["cve"] for r in batch}))
-            groups.setdefault((ids, due), []).extend(batch)
+            groups.setdefault((ids, due, aid if rollout else ""), []).extend(batch)
     created = 0
-    for (ids, due), planned in groups.items():
+    slots = {}
+    for ids, due, aid in sorted(groups, key=lambda group: (group[1], group[2])):
+        window = due.isoformat()
+        slot = slots.setdefault(window, {})
+        index = slot.setdefault(aid, len(slot))
+        wave = 0 if not rollout or index < rollout["canary"] else 1 + (index - rollout["canary"]) // rollout["size"]
+        planned = groups[ids, due, aid]
         cve = ids[0]
-        cron = mergeable.get((ids, utc(due)))
+        cron = None if rollout else mergeable.get((ids, utc(due)))
         if cron is None:
-            if created >= MAX_NEW_SCHEDULES:
+            if created >= MAX_NEW_SCHEDULES and not rollout:
                 for row in planned:
                     row["decision"] = "deferred"
                     row["run_at"] = None
@@ -490,7 +497,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             cron = CronJob(
                 user_id=owner.id, name=cve if len(ids) == 1 else f"{cve} (+{len(ids)-1} CVEs)", run_at=due, action=CVE_AUTO_PATCH,
                 selector={"agent_ids": sorted({row["agent_id"] for row in planned})},
-                payload={"cve": cve, "related_cves": list(ids[1:]), "policy_revision": policy.revision, "policy_lane": lane,
+                payload={"cve": cve, **({"wave": wave, "window": window} if rollout else {}), "related_cves": list(ids[1:]), "policy_revision": policy.revision, "policy_lane": lane,
                          "schedule": {"kind": "once", "timezone": policy.timezone}},
             )
             db.add(cron)
@@ -504,6 +511,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
         for row in planned:
             row["cron_id"] = str(cron.id)
             row["grouped_cves"] = list(ids)
+            row["wave"] = cron.payload.get("wave")
     return rows
 
 
