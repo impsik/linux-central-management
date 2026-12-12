@@ -87,6 +87,8 @@ def reconcile_schedules(db: Session, policy: CVEPatchPolicy, now: datetime, max_
     eligible_jobs = []
     for job in jobs:
         cve = job.payload.get("cve")
+        if job.payload.get("related_cves"):
+            continue  # Never retire a bundle based on evidence for only one fix.
         if (not cve or cve in policy.excluded_cves or job.payload.get("policy_lane") != "scheduled"
                 or (job.payload.get("schedule") or {}).get("kind") != "once"):
             continue

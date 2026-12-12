@@ -110,6 +110,7 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
                 "run_at": c.run_at.isoformat() if c.run_at else None,
                 "action": c.action,
                 "cve": (c.payload or {}).get("cve"),
+                "related_cves": (c.payload or {}).get("related_cves", []),
                 "owner_username": owner_username,
                 "selector": c.selector,
                 "status": c.status,

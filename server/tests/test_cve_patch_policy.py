@@ -642,3 +642,44 @@ def test_pause_then_resume_rebuilds_schedule_from_current_findings(db, scheduled
                         CronJob.payload["policy_revision"].as_integer() == active["config"].revision)).all()
         assert new.selector == {"agent_ids": ["a"]} and str(new.id) == finding["cron_id"]
     assert jobs[0].status == "canceled" and jobs[4].status == "scheduled"
+
+
+def test_grouped_decision_has_one_schedule_and_verified_history(db, monkeypatch):
+    from app.config import settings
+    from app.models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun, PolicyAdvisory, VerifiedRelatedFix
+    from app.services.cve_patch_policy import Candidate, _plan
+    from app.services.cve_patch_history import list_cve_patch_history
+    from app.services.policy_intelligence import redhat_score
+
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="operator", role="admin", password_hash="fixture")
+    db.add_all([admin, Host(agent_id="a", hostname="a", agent_version="1.0.3")])
+    ids = ["CVE-2026-103242", "CVE-2026-1234"]
+    for cve in ids:
+        info = {"name": cve, "cvss3": {"status": "verified", "cvss3_base_score": "7.1"}}
+        assert redhat_score(info, "unrelated") is None
+        db.add(PolicyAdvisory(cve=cve, data={"redhat": redhat_score(info, cve)}, checked_at=now))
+    db.flush()
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id, policy.apply_agent_ids = "apply", admin.id, ["a"]
+    monkeypatch.setattr(settings, "policy_public_feeds", True)
+    candidates = [Candidate("a", cve, "RPM repository", 6.9, "moderate", {"rpm"}, True) for cve in ids]
+    for _ in range(2):
+        findings = _plan(db, policy, candidates, {"a"}, now)
+        db.flush()
+        assert {r["severity"] for r in findings} == {7.1}
+        assert len({r["cron_id"] for r in findings}) == 1
+        assert db.scalars(select(CronJob)).one().payload["related_cves"] == ids[1:]
+    job = Job(job_key="batch", job_type="cve-auto-patch", selector={}, payload={"cve": ids[0]})
+    db.add(job)
+    db.flush()
+    run = JobRun(job_id=job.id, agent_id="a", status="success", finished_at=now,
+                 result={"outcome": "applied", "manager": "rpm", "packages": ["rpm"]})
+    db.add(run)
+    db.flush()
+    assert not list_cve_patch_history(db, admin, ids[1], limit=10)["total"]
+    db.add(VerifiedRelatedFix(run_id=run.id, cve=ids[1]))
+    db.flush()
+    for cve in ids:
+        assert list_cve_patch_history(db, admin, cve, limit=10)["items"][0]["cve"] == cve
+    assert list_cve_patch_history(db, admin, "", limit=10)["total"] == 2

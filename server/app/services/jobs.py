@@ -121,6 +121,8 @@ def build_agent_job_payload(job: Job, agent_id: str) -> dict:
     if job_type in {"cve-check", "cve-upgrade", CVE_AUTO_PATCH}:
         out["cve"] = payload.get("cve") or payload.get("package_name") or ""
 
+    if job_type == CVE_AUTO_PATCH and payload.get("related_cves"):
+        out["related_cves"] = payload["related_cves"]
     if job_type in (CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT):
         out["run_before_unix"] = payload.get("run_before_unix", 0)
     if job_type == CVE_MAINTENANCE_REBOOT:

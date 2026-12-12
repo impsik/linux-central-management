@@ -391,6 +391,10 @@ async def lifespan(app: FastAPI):
         task4 = None
 
     policy_task = None
+    intel_task = None
+    if settings.policy_public_feeds and settings.cve_patch_policy_scan_seconds > 0:
+        from .services.policy_intelligence import intelligence_loop
+        intel_task = asyncio.create_task(intelligence_loop(stop_event))
     if settings.cve_patch_policy_scan_seconds > 0:
         from .services.cve_patch_policy import policy_loop
         policy_task = asyncio.create_task(policy_loop(stop_event, settings.cve_patch_policy_scan_seconds))
@@ -422,6 +426,8 @@ async def lifespan(app: FastAPI):
     finally:
         stop_event.set()
         tasks = [task, retention_task]
+        if intel_task is not None:
+            tasks.append(intel_task)
         if policy_task is not None:
             tasks.append(policy_task)
         if telemetry_task is not None:

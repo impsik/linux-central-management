@@ -208,10 +208,16 @@
         const decision = cvePolicyLabels[row.decision] || row.decision;
         const time = upcoming.has(row.decision) && row.run_at
           ? `<time datetime="${esc(row.run_at)}">${esc(formatInTimezone(row.run_at, timezone))}</time>` : '—';
+        const url = row.source === 'RPM repository' ? 'https://access.redhat.com/security/cve/' : 'https://www.cve.org/CVERecord?id=';
+        const risk = row.severity == null ? '' : 'CVSS ' + row.severity;
+        const related = (row.grouped_cves || []).filter(id => id !== row.cve);
+        const why = row.reason ? `<details><summary>Why?</summary>
+          <div>${esc(row.reason)}</div><div>${esc(row.source || '')}</div>
+          ${related.length ? '<div>Same transaction · ' + esc(related.join(', ')) + '</div>' : ''}</details>` : '';
         return `<tr data-decision="${esc(row.decision)}">
-          <td><code>${esc(row.cve)}</code></td><td>${esc(host?.hostname || row.agent_id)}</td>
-          <td>${esc(String(row.vendor_severity || (row.severity ?? 'Unrated')))}</td>
-          <td>${esc((row.packages || []).join(', '))}</td><td>${esc(decision)}</td><td>${time}</td>
+          <td><a href="${url}${encodeURIComponent(row.cve)}" target="_blank" rel="noopener noreferrer"><code>${esc(row.cve)}</code></a></td><td>${esc(host?.hostname || row.agent_id)}</td>
+          <td>${esc([risk, row.vendor_severity].filter(Boolean).join(' · ') || 'Unrated')}</td>
+          <td>${esc((row.packages || []).join(', '))}</td><td>${esc(decision)}${why}</td><td>${time}</td>
         </tr>`;
       }).join('');
     }
@@ -811,7 +817,7 @@
     const matching = cronItems.filter(item => {
       if (status !== 'all' && status !== cronListGroup(item) && status !== item.policy_evidence) return false;
       const targets = (item.selector?.agent_ids || []).flatMap(id => [id, hosts.get(id)?.hostname, hosts.get(id)?.ip_address]);
-      return !term || [item.name, item.cve, item.owner_username, ...targets]
+      return !term || [item.name, item.cve, ...(item.related_cves || []), item.owner_username, ...targets]
         .some(value => String(value || '').toLowerCase().includes(term));
     });
     if (status === 'scheduled') matching.sort((a, b) => Date.parse(a.run_at) - Date.parse(b.run_at));

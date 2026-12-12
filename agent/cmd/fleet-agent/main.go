@@ -101,6 +101,7 @@ type Job struct {
 	Action               string              `json:"action,omitempty"`
 	PackageName          string              `json:"package_name,omitempty"`
 	Refresh              bool                `json:"refresh,omitempty"`
+	RelatedCVEs          []string            `json:"related_cves,omitempty"`
 	CVE                  string              `json:"cve,omitempty"`
 	Port                 int                 `json:"port,omitempty"`
 	Protocol             string              `json:"protocol,omitempty"`

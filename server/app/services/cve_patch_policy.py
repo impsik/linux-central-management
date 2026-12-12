@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import SessionLocal
-from ..models import AppUser, CronJob, CVEPackage, CVEPatchPolicy, Host, HostPackage, Job, JobRun
+from ..models import PolicyAdvisory, AppUser, CronJob, CVEPackage, CVEPatchPolicy, Host, HostPackage, Job, JobRun
 from .audit import log_event
 from .background import run_blocking
 from .cve_patch_history import CVE_ID
@@ -80,6 +81,15 @@ def pending_policy_filter():
     )
 
 
+def job_cves(payload):
+    return [payload.get("cve"), *payload.get("related_cves", [])]
+
+
+def supports_grouping(version):
+    parsed = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", version or "")
+    return bool(parsed and tuple(map(int, parsed.groups())) >= (1, 0, 3))
+
+
 def policy_schedule_evidence(policy: CVEPatchPolicy | None, crons: list[CronJob]) -> dict[str, str]:
     """Compare entire jobs with the latest scan. Missing evidence is not proof of installation."""
     report = (policy.report or {}) if policy else {}
@@ -97,8 +107,8 @@ def policy_schedule_evidence(policy: CVEPatchPolicy | None, crons: list[CronJob]
         state = "unverified"
         if (complete and targets and targets <= ready and policy.revision == payload["policy_revision"]
                 and payload.get("cve")):
-            matches = sum((payload["cve"], aid) in pairs for aid in targets)
-            if matches == len(targets):
+            matches = sum((cve, aid) in pairs for aid in targets for cve in job_cves(payload))
+            if matches == len(targets) * len(job_cves(payload)):
                 state = "matched"
             elif not matches:
                 state = "absent"
@@ -227,12 +237,13 @@ def upcoming_package_patches(db: Session, agent: str, cves: set[str], now: datet
         CronJob.action == CVE_AUTO_PATCH, CronJob.status == "scheduled", CronJob.run_at > now,
         CronJob.user_id == policy.owner_id,
         CronJob.payload["policy_revision"].as_integer() == policy.revision,
-        CronJob.payload["cve"].as_string().in_(cves - set(policy.excluded_cves)),
+
     ).order_by(CronJob.run_at))
     scheduled = {}
     for payload, selector, run_at in rows:
         if agent in selector.get("agent_ids", []):
-            scheduled.setdefault(payload["cve"], utc(run_at).isoformat())
+            for cve in set(job_cves(payload)) & cves - set(policy.excluded_cves):
+                scheduled.setdefault(cve, utc(run_at).isoformat())
     return scheduled
 
 
@@ -243,7 +254,7 @@ def dispatch_block_reason(policy: CVEPatchPolicy | None, cron: CronJob, now: dat
     if (policy is None or policy.mode != "apply" or policy.revision != payload.get("policy_revision")
             or policy.owner_id != cron.user_id):
         return "CVE patch policy replaced or disabled"
-    if payload.get("cve") in policy.excluded_cves:
+    if set(job_cves(payload)).intersection(policy.excluded_cves):
         return "CVE excluded by policy"
     targets = set((cron.selector or {}).get("agent_ids", []))
     allowed = set(policy.apply_agent_ids) - set(policy.excluded_agent_ids)
@@ -378,12 +389,13 @@ def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime)
         if state["decision"] == "missed_window":
             continue
         if state["decision"] == "scheduled":
-            mergeable.setdefault((cve, utc(cron.run_at)), cron)
+            mergeable.setdefault((tuple(job_cves(cron.payload)), utc(cron.run_at)), cron)
         for aid in (cron.selector or {}).get("agent_ids", []):
-            key = (cve, aid)
-            previous = by_pair.get(key)
-            if previous is None or (cron.status == "scheduled" and previous.status != "scheduled"):
-                by_pair[key] = cron
+            for planned in job_cves(cron.payload):
+                key = (planned, aid)
+                previous = by_pair.get(key)
+                if previous is None or (cron.status == "scheduled" and previous.status != "scheduled"):
+                    by_pair[key] = cron
     return by_pair, mergeable
 
 
@@ -394,25 +406,41 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
     owner = db.get(AppUser, policy.owner_id) if policy.mode == "apply" and policy.owner_id is not None else None
     can_schedule = owner is not None and owner.is_active and is_admin(owner)
     history, mergeable = _recent_policy_schedules(db, policy, now) if can_schedule else ({}, {})
-    groups = {}
+    intelligence = {item.cve: item.data for item in db.scalars(select(PolicyAdvisory).where(
+        PolicyAdvisory.checked_at >= now - timedelta(hours=36),
+        PolicyAdvisory.cve.in_({item.cve for item in candidates})
+    ))} if settings.policy_public_feeds else {}
+    capable = {aid for aid, version in db.execute(select(Host.agent_id, Host.agent_version))
+               if supports_grouping(version)}
+    bundles = {}
     rows = []
     guard = is_action_guarded(CVE_AUTO_PATCH)
     for entry in sorted(candidates, key=lambda x: (-(x.score if x.score is not None else -1), x.cve, x.agent_id)):
-        immediate = (
-            entry.vendor_severity == "critical" if entry.vendor_severity
-            else entry.score is not None and entry.score >= policy.immediate_score
-        )
+        intel = intelligence.get(entry.cve, {})
+        score = None if entry.vendor_severity else entry.score
+        origin = "Distribution" if score is not None else None
+        if score is None:
+            for source, label in (("redhat", "Red Hat"), ("nvd", "NVD")):
+                if source == "redhat" and entry.source != "RPM repository":
+                    continue
+                if intel.get(source) is not None:
+                    score, origin = intel[source], label
+                    break
+        immediate = score >= policy.immediate_score if score is not None else entry.vendor_severity == "critical"
+        reason = (f"{origin} CVSS {score:g} {'≥' if immediate else '<'} {policy.immediate_score}"
+                  if score is not None else f"Vendor rating: {entry.vendor_severity or 'unrated'}")
         due = now if immediate else night
         if immediate and guard and not is_within_maintenance_window(due):
             due = next_maintenance_window_start(due) or due
         decision = "immediate" if immediate and due <= now else "scheduled"
-        row = dict(cve=entry.cve, agent_id=entry.agent_id, source=entry.source, severity=None if entry.vendor_severity else entry.score,
+        row = dict(cve=entry.cve, agent_id=entry.agent_id, source=entry.source, severity=score,
+                   score_source=origin, reason=reason,
                    vendor_severity=entry.vendor_severity, packages=sorted(entry.packages), run_at=None)
         if entry.cve in excluded:
             decision = "excluded"
         elif not entry.has_fix:
             decision = "awaiting_fix"
-        elif entry.score is None:
+        elif score is None and not entry.vendor_severity:
             decision = "review"
         elif entry.agent_id not in eligible:
             decision = "awaiting_fresh_metadata"
@@ -423,17 +451,25 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
         elif (previous := history.get((entry.cve, entry.agent_id))) is not None:
             state = cron_plan_state(previous, now)
             decision = state["decision"]
-            row.update(state, cron_id=str(previous.id))
+            row.update(state, cron_id=str(previous.id), grouped_cves=job_cves(previous.payload))
         else:
             row["run_at"] = due.isoformat()
             if can_schedule:
-                groups.setdefault((entry.cve, due), []).append(row)
+                key = tuple(sorted(entry.packages)) if entry.agent_id in capable and entry.packages else (entry.cve,)
+                bundles.setdefault((entry.agent_id, due, key), []).append(row)
         row["decision"] = decision
         rows.append(row)
 
+    groups = {}
+    for (_, due, _), bundle in bundles.items():
+        for start in range(0, len(bundle), 32):
+            batch = bundle[start:start + 32]
+            ids = tuple(sorted({r["cve"] for r in batch}))
+            groups.setdefault((ids, due), []).extend(batch)
     created = 0
-    for (cve, due), planned in groups.items():
-        cron = mergeable.get((cve, utc(due)))
+    for (ids, due), planned in groups.items():
+        cve = ids[0]
+        cron = mergeable.get((ids, utc(due)))
         if cron is None:
             if created >= MAX_NEW_SCHEDULES:
                 for row in planned:
@@ -442,9 +478,9 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
                 continue
             lane = "immediate" if due <= now else "scheduled"
             cron = CronJob(
-                user_id=owner.id, name=cve, run_at=due, action=CVE_AUTO_PATCH,
-                selector={"agent_ids": [row["agent_id"] for row in planned]},
-                payload={"cve": cve, "policy_revision": policy.revision, "policy_lane": lane,
+                user_id=owner.id, name=cve if len(ids) == 1 else f"{cve} (+{len(ids)-1} CVEs)", run_at=due, action=CVE_AUTO_PATCH,
+                selector={"agent_ids": sorted({row["agent_id"] for row in planned})},
+                payload={"cve": cve, "related_cves": list(ids[1:]), "policy_revision": policy.revision, "policy_lane": lane,
                          "schedule": {"kind": "once", "timezone": policy.timezone}},
             )
             db.add(cron)
@@ -457,6 +493,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             cron.selector = {"agent_ids": sorted(set(cron.selector["agent_ids"]) | {r["agent_id"] for r in planned})}
         for row in planned:
             row["cron_id"] = str(cron.id)
+            row["grouped_cves"] = list(ids)
     return rows
 
 

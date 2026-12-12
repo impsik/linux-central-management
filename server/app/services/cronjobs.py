@@ -302,6 +302,7 @@ def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
         policy_payload = {}
         if policy_revision is not None:
             policy_payload["policy_revision"] = policy_revision
+            policy_payload["related_cves"] = cron.payload.get("related_cves", [])
         created = create_job_with_runs(
             db=db, job_type=CVE_AUTO_PATCH, agent_ids=targets, created_by=owner.username, commit=False,
             payload={
