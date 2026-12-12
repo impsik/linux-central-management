@@ -446,6 +446,7 @@ def test_pause_and_bulk_review_policy_schedules(open_role_portal):
         assert page.browser.execute_script("return window.scheduleTest.writes[0]") == {
             "ids": [f"test-{i}" for i in range(16)], "absent_only": True}
         allow = page.browser.find_element(By.CSS_SELECTOR, '#cve-policy-hosts [name="apply_agent_ids"]:checked')
+        page.browser.execute_script("arguments[0].scrollIntoView({block: 'center'})", allow)
         allow.click()
         page.text("cve-policy-host-count", "cancel 1 scheduled policy job")
         allow.click()
