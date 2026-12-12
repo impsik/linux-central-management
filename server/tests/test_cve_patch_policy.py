@@ -466,3 +466,135 @@ def test_rpm_discovery_cannot_replan_from_before_patch(db, scheduled_policy):
     assert not report["findings"]
     assert report["discovery_pending"]
     assert report["hosts"][0]["state"] == "awaiting_repository_scan"
+
+
+def _cleanup_case(db, scheduled_policy, *, apt=False):
+    from app.models import CVEDefinition, CVEPackage, CVEPackageHistory, Host, HostPackage, Job, JobRun
+    from app.services.cve_patch_policy import APT_REFRESH, RPM_DISCOVERY
+
+    admin, policy, jobs = scheduled_policy
+    host = db.scalar(select(Host).where(Host.agent_id == "a"))
+    now = datetime.now(timezone.utc)
+    policy.next_scan_at = now
+    job = jobs[0]
+    job.created_at = now - timedelta(minutes=20)
+    job.payload = {**job.payload, "policy_lane": "scheduled", "schedule": {"kind": "once"}}
+    if apt:
+        host.os_id, host.os_version = "ubuntu", "24.04"
+        host.package_updates_checked_at = now - timedelta(minutes=2)
+        from app.services.distro_release import release_key_for_host
+        db.add(CVEDefinition(cve_id=job.name, definition_data={}))
+        db.flush()
+        db.add(CVEPackage(cve_id=job.name, package_name="libtest", status="released", fixed_version="2",
+                          release=release_key_for_host(host.os_id, host.os_version)))
+    manager, arch, suffix = ("dpkg", "amd64", ":amd64") if apt else ("rpm", "x86_64", ".x86_64")
+    package = HostPackage(host_id=host.id, manager=manager, name="libtest", arch=arch, version="3",
+                          collected_at=now - timedelta(minutes=1))
+    proof = CVEPackageHistory(id="proof", agent_id="a", cve=job.name, package="libtest" + suffix,
+                              installed_at=now - timedelta(minutes=21), before_version="1",
+                              fixed_version="2", after_version="2", source="dpkg" if apt else "dnf",
+                              manager=manager, host_snapshot={"os_id": host.os_id, "os_version": host.os_version})
+    probe = Job(job_key="cleanup-check", job_type=APT_REFRESH if apt else RPM_DISCOVERY,
+                payload={"policy_discovery": True}, selector={}, created_at=now - timedelta(minutes=3))
+    db.add_all([package, probe, proof])
+    db.flush()
+    run = JobRun(job_id=probe.id, agent_id="a", status="success", finished_at=now - timedelta(minutes=2),
+                 stdout="[]")
+    db.add(run)
+    db.commit()
+    return now, job, run, package, proof
+
+
+@pytest.mark.parametrize("apt", [False, True])
+def test_cleanup_after_verified_patch(db, scheduled_policy, apt):
+    from app.models import AuditEvent
+    from app.routers.cve_patch_policy import get_policy
+    from app.services.cve_patch_policy import scan_policy, Candidate, _plan
+    from app.services.cve_schedule_cleanup import CLEANUP_ACTION
+
+    admin, policy, jobs = scheduled_policy
+    now, job, run, package, proof = _cleanup_case(db, scheduled_policy, apt=apt)
+    db.autoflush = False
+    for _ in range(2):
+        scan_policy(db, now, 300, force=True)
+    assert [j.status for j in jobs] == ["canceled", "scheduled", "scheduled", "done", "scheduled"]
+    [event] = list(db.scalars(select(AuditEvent).where(AuditEvent.action == CLEANUP_ACTION)))
+    assert event.target_id == str(job.id) and event.meta["canceled"] is True
+    assert event.meta["removed"][0]["packages"][0]["version"] == "3"
+    report = get_policy(db, admin)["report"]
+    assert report["pending_cronjobs"] == 2
+    assert report["recent_cleanup"][0]["cve"] == job.name
+    # A downgrade can make this CVE actionable again within 24 hours.
+    item = Candidate("a", job.name, "repository", 7.0, packages={"libtest"}, has_fix=True)
+    [row] = _plan(db, policy, [item], {"a"}, now)
+    assert row["decision"] == "scheduled" and row["cron_id"] != str(job.id)
+
+
+@pytest.mark.parametrize("case", [
+    "offline", "failed", "incomplete", "stale", "partial", "downgrade", "no_history",
+    "old_history", "before_install", "other_arch", "other_release", "dry-run", "manual",
+    "running", "old_revision", "already_due", "still_affected", "probe_before_schedule",
+])
+def test_cleanup_requires_positive_fresh_evidence(db, scheduled_policy, case):
+    from app.models import AuditEvent, Host, Job
+    from app.services.cve_patch_policy import scan_policy
+    from app.services.cve_schedule_cleanup import CLEANUP_ACTION
+
+    admin, policy, _ = scheduled_policy
+    now, job, run, package, proof = _cleanup_case(db, scheduled_policy)
+    if case == "offline":
+        db.scalar(select(Host)).last_seen = now - timedelta(days=1)
+    elif case == "failed":
+        run.status = "failed"
+    elif case == "incomplete":
+        run.stdout = '[{"cve":"invalid"}]'
+    elif case == "stale":
+        package.collected_at = now - timedelta(hours=2)
+    elif case == "partial":
+        run.status = "running"
+    elif case == "downgrade":
+        package.version = "1"
+    elif case == "no_history":
+        db.delete(proof)
+    elif case == "old_history":
+        proof.installed_at = now - timedelta(days=30)
+    elif case == "before_install":
+        proof.installed_at = now - timedelta(minutes=2)
+    elif case == "other_arch":
+        proof.package = "libtest.i686"
+    elif case == "other_release":
+        proof.host_snapshot = {"os_id": "rhel", "os_version": "8.9"}
+    elif case == "dry-run":
+        policy.mode = "dry-run"
+    elif case == "manual":
+        job.payload = {"cve": job.name}
+    elif case == "running":
+        job.status = "running"
+    elif case == "old_revision":
+        policy.revision += 1
+    elif case == "already_due":
+        job.run_at = now
+    elif case == "still_affected":
+        run.stdout = '[{"cve":"%s","severity":"moderate","packages":["libtest.x86_64"]}]' % job.name
+    elif case == "probe_before_schedule":
+        db.get(Job, run.job_id).created_at = now - timedelta(minutes=22)
+    db.commit()
+    scan_policy(db, now, 300, force=True)
+    assert job.status == ("running" if case == "running" else "scheduled")
+    assert not db.scalar(select(AuditEvent).where(AuditEvent.action == CLEANUP_ACTION))
+
+
+def test_cleanup_keeps_other_targets(db, scheduled_policy):
+    from app.models import AuditEvent
+    from app.services.cve_patch_policy import scan_policy
+    from app.services.cve_schedule_cleanup import CLEANUP_ACTION
+
+    admin, policy, _ = scheduled_policy
+    now, job, *_ = _cleanup_case(db, scheduled_policy)
+    job.selector = {"agent_ids": ["a", "b"]}
+    policy.apply_agent_ids = ["a", "b"]
+    db.commit()
+    scan_policy(db, now, 300, force=True)
+    assert job.status == "scheduled" and job.selector == {"agent_ids": ["b"]}
+    event = db.scalar(select(AuditEvent).where(AuditEvent.action == CLEANUP_ACTION))
+    assert event.meta["remaining"] == ["b"] and not event.meta["canceled"]

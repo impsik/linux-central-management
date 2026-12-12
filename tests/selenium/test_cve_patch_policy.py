@@ -464,3 +464,35 @@ def test_pause_and_bulk_review_policy_schedules(open_role_portal):
         Select(page.element("cron-filter-status")).select_by_value("all")
         page.wait(ec.visibility_of_element_located((By.CSS_SELECTOR, '#cronjobs-table [data-history-id="test-17"]')))
         assert not page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table [data-cron-select]")
+
+
+def test_policy_cleanup_log_filters_verified_targets(open_role_portal):
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        page.browser.execute_script("""
+            const data = arguments[0], original = window.fetch;
+            data.config.revision++;
+            data.report.recent_cleanup = [true, false].map((canceled, i) => ({
+                at: new Date().toISOString(), scheduled_at: new Date(Date.now()+3600000).toISOString(),
+                cve: 'CVE-2026-9849' + i, canceled, hosts: ['verified-' + i],
+            }));
+            window.fetch = function(input, options) {
+                if (input === '/cve-patch-policy' && (options?.method || 'GET') === 'GET') {
+                    return Promise.resolve(Response.json(data));
+                }
+                return original.call(this, input, options);
+            };
+        """, page.get("/cve-patch-policy")["body"])
+        page.click("cve-policy-refresh")
+        page.text("cve-policy-cleanup", "2 recent changes")
+        from selenium.webdriver.common.keys import Keys
+        page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-cleanup summary").send_keys(Keys.ENTER)
+        page.text("cve-policy-cleanup", "Schedule canceled")
+        page.text("cve-policy-cleanup", "Other hosts kept")
+        page.enter("cve-policy-cleanup-filter", "verified-1")
+        page.text("cve-policy-cleanup-count", "1 of 2")
+        assert "Schedule canceled" not in page.element("cve-policy-cleanup").text
+        page.enter("cve-policy-cleanup-filter", "CVE-2026-98490")
+        page.text("cve-policy-cleanup", "Schedule canceled")
+        assert "Other hosts kept" not in page.element("cve-policy-cleanup").text

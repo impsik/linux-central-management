@@ -18,6 +18,7 @@ from .audit import log_event
 from .background import run_blocking
 from .cve_patch_history import CVE_ID
 from .cve_reporting import collect_high_severity_findings
+from .cve_schedule_cleanup import CLEANUP_REASON, reconcile_schedules
 from .db_utils import transaction
 from .distro_release import release_key_for_host
 from .hosts import is_host_online
@@ -180,16 +181,17 @@ def _rpm_candidates(agent: str, run: JobRun) -> list[Candidate] | None:
     result = []
     for item in entries:
         if not isinstance(item, dict):
-            continue
+            return None
         cve = item.get("cve")
         if not isinstance(cve, str) or not CVE_ID.fullmatch(cve):
-            continue
+            return None
         raw_packages = item.get("packages")
         packages = set(sanitize_package_list(raw_packages)) if isinstance(raw_packages, list) else set()
-        if packages:
-            severity = str(item.get("severity") or "").lower()
-            result.append(Candidate(agent, cve, "RPM repository", VENDOR_RISK.get(severity),
-                                    severity if severity in VENDOR_RISK else None, packages, True))
+        if not packages or any(not isinstance(value, str) or value not in packages for value in raw_packages):
+            return None
+        severity = str(item.get("severity") or "").lower()
+        result.append(Candidate(agent, cve, "RPM repository", VENDOR_RISK.get(severity),
+                                severity if severity in VENDOR_RISK else None, packages, True))
     return result
 
 
@@ -276,6 +278,7 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
     apt_hosts = []
     rpm_candidates = []
     eligible = set()
+    checked = {}
     states = []
     queue = {APT_REFRESH: [], RPM_DISCOVERY: []}
     min_probe_age = timedelta(minutes=1) if policy.next_scan_at is None else DISCOVERY_INTERVAL
@@ -331,6 +334,9 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
             if needs_probe and not active and sum(map(len, queue.values())) < MAX_NEW_PROBE_TARGETS:
                 queue[kind].append(aid)
 
+        if aid in eligible:
+            # Use when the probe was requested, not when this cached result was read.
+            checked[aid] = utc(previous[1])
         status = {"agent_id": aid, "hostname": host.hostname, "state": state}
         if state == "discovery_failed" and previous:
             status["detail"] = (previous[0].error or previous[0].stderr or "Package metadata unavailable")[:500]
@@ -340,7 +346,7 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
         if agents:
             create_job_with_runs(db=db, job_type=job_type, agent_ids=agents, created_by="cve-policy",
                                  payload={"refresh": True, "policy_discovery": True}, commit=False)
-    return _find_apt_candidates(db, apt_hosts) + rpm_candidates, eligible, states, pending or any(queue.values())
+    return _find_apt_candidates(db, apt_hosts) + rpm_candidates, checked, states, pending or any(queue.values())
 
 
 def cron_plan_state(cron: CronJob, now: datetime) -> dict:
@@ -364,6 +370,9 @@ def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime)
         or_(CronJob.status == "scheduled", CronJob.created_at >= now - REPLAN_AFTER),
     ).order_by(CronJob.created_at.desc(), CronJob.id))
     for cron in rows:
+        # A reappearing CVE (e.g. after a downgrade) needs a new plan immediately.
+        if cron.status == "canceled" and cron.last_error == CLEANUP_REASON:
+            continue
         cve = (cron.payload or {}).get("cve")
         state = cron_plan_state(cron, now)
         if state["decision"] == "missed_window":
@@ -459,8 +468,12 @@ def scan_policy(db: Session, now: datetime, interval_seconds: int, *, force: boo
         if not force and policy.next_scan_at and utc(policy.next_scan_at) > now:
             return policy
         hosts = list(db.scalars(select(Host).order_by(Host.agent_id)))
-        candidates, eligible, hosts_report, pending = _discover(db, hosts, now, policy)
-        rows = _plan(db, policy, candidates, eligible, now)
+        candidates, checked, hosts_report, pending = _discover(db, hosts, now, policy)
+        if not pending:
+            # Use the full in-memory scan, never the truncated display report.
+            reconcile_schedules(db, policy, now, METADATA_MAX_AGE, checked,
+                                {(item.agent_id, item.cve) for item in candidates})
+        rows = _plan(db, policy, candidates, set(checked), now)
         counts: dict[str, int] = {}
         for row in rows:
             name = row["decision"]

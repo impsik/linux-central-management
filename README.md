@@ -134,6 +134,13 @@ a new boot and checks the affected services before reporting completion.
 Automatic reboot verification requires an updated agent. Use **Dry run** or
 **Disabled** to cancel pending work created by the automatic policy.
 
+After a fresh scan, the portal removes a host from a future policy job only
+when the CVE is absent, package history records the fix and recent inventory
+confirms the fixed or newer version. Other targets stay scheduled. When all
+targets are verified the job is canceled. Manual schedules and running jobs
+are unaffected. Review the latest 100 changes in **Automation → Automatic
+schedule cleanup** or filter the audit log by `cve_policy.cleanup`.
+
 ## How it works
 
 ```mermaid

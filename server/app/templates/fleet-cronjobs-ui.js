@@ -390,6 +390,8 @@
       const waiting = issues.some(host => host.state.startsWith('awaiting_') || host.state === 'discovery_failed');
       const reboots = report.reboot_required || [];
       const recent = report.recent_runs || [];
+      const cleanup = report.recent_cleanup || [];
+      const previousFilter = byId('cleanup-filter')?.value || '';
       const summary = report.generated_at
         ? `<p>Last scan ${esc(formatInTimezone(report.generated_at, timezone))} ${esc(timezone)}${counts.length ? ' · ' + esc(counts.join(' · ')) : waiting ? '' : ' · No confirmed matching CVEs'}</p>`
         : '';
@@ -403,6 +405,24 @@
         ${reboots.length ? `<p><b>${reboots.length} hosts require a reboot</b> · ${esc(reboots.map(host => host.hostname).join(', '))}</p>` : ''}
         ${issues.length ? `<details id="cve-policy-coverage"><summary>Host coverage (${issues.length} need attention)</summary><ul>${issues.map(host =>
           `<li>${esc(host.hostname)} · ${esc(label(host.state))}${host.detail ? ` · ${esc(host.detail)}` : ''}</li>`).join('')}</ul></details>` : ''}
+        ${cleanup.length ? `<details id="cve-policy-cleanup" style="margin-top:0.75rem;">
+          <summary>Automatic schedule cleanup · ${cleanup.length} recent changes</summary>
+          <p class="status-muted">Package history and inventory confirmed the fix after a new scan. Only verified targets were removed. All changes are recorded in the audit log under <code>cve_policy.cleanup</code>.</p>
+          <div class="automation-list-controls">
+            <label>Find CVE or host<input type="search" class="host-search" id="cve-policy-cleanup-filter" placeholder="CVE ID or hostname"></label>
+            <span class="status-muted" id="cve-policy-cleanup-count" role="status"></span>
+          </div>
+          <div class="automation-table-scroll" style="max-height:20rem;">
+            <table><thead><tr><th>CVE</th><th>Verified hosts</th><th>Result</th><th>Removed at</th><th>Originally scheduled</th></tr></thead>
+              <tbody>${cleanup.map(item => `<tr>
+                <td><code>${esc(item.cve)}</code></td><td>${esc(item.hosts.join(', '))}</td>
+                <td>${item.canceled ? 'Schedule canceled' : 'Other hosts kept'}</td>
+                <td>${esc(formatInTimezone(item.at, timezone))}</td>
+                <td>${esc(formatInTimezone(item.scheduled_at, timezone))}</td>
+              </tr>`).join('')}</tbody>
+            </table>
+          </div>
+        </details>` : ''}
         ${recent.length ? `<details id="cve-policy-recent" style="margin-top:0.75rem;"><summary>Recent patch results</summary><ul>${recent.slice(0, 5).map(run =>
           `<li>${esc(run.cve)} · ${esc(hostnames.get(run.agent_id) || run.agent_id)} · ${esc(run.result?.outcome || run.status)}
             · <a href="/jobs/${encodeURIComponent(run.job_id)}/logs.zip">Logs</a>
@@ -419,7 +439,22 @@
         filter.focus();
         filter.scrollIntoView({ block: 'center' });
       });
-      root.hidden = !jobs && !summary && !recent.length && !reboots.length && !issues.length;
+      const filterCleanup = byId('cleanup-filter');
+      if (filterCleanup) {
+        const filterChanges = () => {
+          const term = filterCleanup.value.trim().toLowerCase();
+          let count = 0;
+          byId('cleanup').querySelectorAll('tbody tr').forEach((row, i) => {
+            row.hidden = ![cleanup[i].cve, ...cleanup[i].hosts].some(value => value.toLowerCase().includes(term));
+            if (!row.hidden) count++;
+          });
+          byId('cleanup-count').textContent = `${count} of ${cleanup.length}`;
+        };
+        filterCleanup.value = previousFilter;
+        filterCleanup.addEventListener('input', filterChanges);
+        filterChanges();
+      }
+      root.hidden = !cleanup.length && !jobs && !summary && !recent.length && !reboots.length && !issues.length;
       root.querySelectorAll('details').forEach(section => {
         section.open = openSections.has(section.id);
       });

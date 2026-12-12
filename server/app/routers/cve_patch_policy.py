@@ -14,12 +14,13 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..deps import require_ui_user
-from ..models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun
+from ..models import AppUser, AuditEvent, CronJob, CVEPatchPolicy, Host, Job, JobRun
 from ..services.audit import log_event
 from ..services.cve_patch_history import CVE_ID
 from ..services.cve_patch_policy import (
     POLICY_ID, cancel_policy_work, cron_plan_state, lock_policy, next_policy_nightly_run, pending_policy_summary, utc,
 )
+from ..services.cve_schedule_cleanup import CLEANUP_ACTION
 from ..services.db_utils import transaction
 from ..services.jobs import CVE_AUTO_PATCH
 from ..services.rbac import require_admin
@@ -71,6 +72,15 @@ def _report(db: Session, policy: CVEPatchPolicy) -> dict:
                     counts[old] = counts.get(old, 0) - 1
                     counts[state["decision"]] = counts.get(state["decision"], 0) + 1
             report.update(findings=updated, counts={key: count for key, count in counts.items() if count > 0})
+    # Preserve the last cleanup decisions across subsequent scans.
+    cleanups = db.scalars(select(AuditEvent).where(AuditEvent.action == CLEANUP_ACTION)
+                          .order_by(AuditEvent.created_at.desc(), AuditEvent.target_name).limit(100))
+    report["recent_cleanup"] = [
+        {"at": utc(event.created_at).isoformat(), "cve": event.target_name, "cron_id": event.target_id,
+         "scheduled_at": event.meta["scheduled_at"], "canceled": event.meta["canceled"],
+         "hosts": [entry["hostname"] or entry["agent_id"] for entry in event.meta["removed"]]}
+        for event in cleanups
+    ]
     runs = db.execute(select(Job, JobRun).join(JobRun, Job.id == JobRun.job_id).where(
         Job.job_type == CVE_AUTO_PATCH,
         Job.payload["policy_revision"].as_integer().is_not(None),
