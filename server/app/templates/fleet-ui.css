@@ -2689,3 +2689,11 @@ html:has(#hosts-table-tab.active) {
 .profile-choices label { display:flex; align-items:center; overflow-wrap:anywhere; }
 .policy-profile, .policy-exception { border-left:3px solid var(--primary); padding:4px 12px; margin-bottom:12px; }
 #cve-policy-decisions details[open] { min-width:min(220px,40vw); max-width:32ch; white-space:normal; overflow-wrap:anywhere; }
+#patch-digest { margin:12px 0; overflow-wrap:anywhere; }
+#patch-digest .admin-card-title { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }
+#patch-digest [data-counts] { grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); margin:0; color:var(--muted-2); font-size:.84rem; }
+#patch-digest strong { display:block; font-size:1.28rem; font-variant-numeric:tabular-nums; }
+#patch-digest summary { cursor:pointer; font-size:.88rem; }
+#patch-digest [data-trends]>div { display:grid; grid-template-columns: minmax(75px,9rem) 1fr 4rem; align-items:center; gap:8px; font-size:.85rem; }
+#patch-digest [data-trends]>div>div { display:flex; height:40px; align-items:end; gap:2px; margin:4px 0; border-bottom:1px solid var(--border); }
+#patch-digest [data-trends] span { background:var(--primary); flex:1; max-width:32px; border-radius:3px 3px 0 0; }

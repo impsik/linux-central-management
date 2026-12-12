@@ -73,6 +73,34 @@
     enable.onchange = () => { controls.hidden = !enable.checked;
       list(controls,'input').forEach(input => {input.disabled = !enable.checked;}); };
     enable.onchange();
+    if (!document.getElementById('patch-navigation')) {
+      const nav = document.createElement('nav');
+      nav.className = 'automation-list-controls';
+      nav.id = 'patch-navigation';
+      nav.setAttribute('aria-label','Patch automation');
+      const jump = (id,group) => {
+        const node = document.getElementById(id);
+        if (!node) return;
+        if (group) {
+          node.value = group;
+          node.dispatchEvent(new Event('change'));
+        }
+        node.scrollIntoView({block:'center'});
+        node.focus();
+      };
+      button(nav,'Overview',() => jump('cve-policy-report'));
+      button(nav,'Patch policy',() => jump('cve-policy-mode'));
+      button(nav,'Maintenance windows',() => {root.querySelector('details').open=true; jump('cve-policy-time');});
+      button(nav,'Exceptions',() => {
+        const section = root.querySelector('[data-exceptions]').closest('details');
+        section.open=true;
+        section.scrollIntoView({block:'center'});
+      });
+      for (const [key,label] of Object.entries({scheduled:'Scheduled jobs',active:'Running jobs',history:'History'})) {
+        button(nav,label,() => jump('cron-filter-status',key));
+      }
+      root.closest('form').before(nav);
+    }
     const profiles = root.querySelector('[data-profiles]');
     const exceptions = root.querySelector('[data-exceptions]');
     const names = Object.fromEntries(hosts.map(h => [h.agent_id, h.hostname + (h.ip_address ? ' · ' + h.ip_address : '')]));

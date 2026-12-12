@@ -276,6 +276,75 @@
     }
   }
 
+  function renderPatchOverview(data) {
+    const title = document.getElementById('guardian-last-updated')?.parentElement?.parentElement?.parentElement;
+    if (!title?.after) return;
+    let card = document.getElementById('patch-digest');
+    if (!data) { card?.remove(); return; }
+    if (!card) {
+      card = document.createElement('section');
+      card.className = 'admin-card';
+      card.id = 'patch-digest';
+      card.innerHTML = `<div class="admin-card-title">Automatic patching · Last 24 hours
+        <a class="btn" href="/cve-patch-policy/daily.pdf">Daily PDF</a></div>
+        <div class="admin-card-body">
+          <div class="policy-grid" data-counts></div><div data-issues></div>
+          <details><summary>30-day trends &amp; report delivery</summary>
+          <p class="status-muted">Daily snapshots from 07:00 in the policy time zone. A dash means there was insufficient evidence. Compliance counts scoped, scanned hosts without outstanding policy work.</p>
+          <div data-trends></div><p data-delivery></p></details>
+        </div>`;
+      title.after(card);
+    }
+    const cells = card.querySelector('[data-counts]');
+    cells.replaceChildren();
+    for (const [label, value, warn] of [
+      ['Hosts scanned', data.ready + ' / ' + data.total],
+      ['Critical findings', data.critical, data.critical > 0],
+      ['Hosts patched', data.patched], ['CVE fixes by host', data.resolved],
+      ['Reboots verified', data.verified], ['Runs needing attention', data.failed, data.failed > 0],
+      ['Past target', data.overdue, data.overdue > 0],
+    ]) {
+      const cell = document.createElement('div');
+      const count = document.createElement('strong');
+      count.className = warn ? 'status-warn' : '';
+      count.textContent = value ?? '–';
+      cell.append(count,document.createTextNode(label));
+      cells.append(cell);
+    }
+    const issues = card.querySelector('[data-issues]');
+    issues.replaceChildren();
+    const status = document.createElement('p');
+    status.className = 'status-muted';
+    status.textContent = 'Mode · ' + data.mode + '   /   Last scan · ' + formatDateSafe(data.scanned)
+      + '   /   Services restarted · ' + data.services + (data.complete ? '' : '   /   Scan incomplete');
+    issues.append(status);
+    for (const item of data.issues) {
+      const line = document.createElement('p');
+      line.className = 'status-warn';
+      line.textContent = [item.host, item.cve, item.error].join(' · ');
+      issues.append(line);
+    }
+    const trends = card.querySelector('[data-trends]');
+    trends.replaceChildren();
+    for (const [name, title] of Object.entries({findings:'Open findings',resolved:'Verified fixes',compliance:'Compliance %',success_rate:'Success %',mean_seconds:'Mean run time (s)'})) {
+      const line = document.createElement('div');
+      const scale = name.endsWith('rate') || name === 'compliance' ? 100 : Math.max(1,...data.days.map(d => d[name] || 0));
+      const bars = document.createElement('div');
+      for (const day of data.days) {
+        const bar = document.createElement('span');
+        bar.title = day.day + ' · ' + (day[name] ?? '–');
+        bar.setAttribute('aria-label',bar.title);
+        bar.style.height = (day[name] == null ? 0 : Math.max(2, day[name]*100/scale)) + '%';
+        bars.append(bar);
+      }
+      line.append(document.createTextNode(title),bars,document.createTextNode(data.days.at(-1)?.[name] ?? '–'));
+      trends.append(line);
+    }
+    const last = data.days.at(-1);
+    card.querySelector('[data-delivery]').textContent = last ? last.day + ' · ' +
+      (Object.entries(last.delivery).map(pair => pair.join(' ')).join(' · ') || 'Local report only') : 'Waiting for first daily snapshot';
+  }
+
   async function loadFleetOverview(ctx, forceLive, backgroundRefresh) {
     if (overviewLoadPromise) return overviewLoadPromise;
     if (backgroundRefresh && (document.hidden || ctx.getCurrentAgentId?.()
@@ -316,6 +385,7 @@
       }
       const d = await r.json();
 
+      renderPatchOverview(d?.patch_overview);
       const hostsTotal = d?.hosts?.total ?? 0;
       const hostsOnline = d?.hosts?.online ?? 0;
       const hostsOffline = d?.hosts?.offline ?? Math.max(0, hostsTotal - hostsOnline);

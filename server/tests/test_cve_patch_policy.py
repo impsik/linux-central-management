@@ -743,3 +743,18 @@ def test_staged_rollout_waits_for_confirmed_healthy_canary(db, monkeypatch):
         asyncio.run(_dispatch_one(db, second))
         assert second.status == ("done" if status == "success" else "scheduled")
     assert len(list(db.scalars(select(Job)))) == 2
+
+
+def test_daily_digest_is_local_by_default_and_idempotent(db, monkeypatch):
+    from app.models import PolicySummary
+    from app.services import policy_digest as digest
+    from contextlib import nullcontext
+    now = datetime.now(timezone.utc).replace(hour=10)
+    calls = []
+    monkeypatch.setattr(digest, "SessionLocal", lambda: nullcontext(db))
+    monkeypatch.setattr(digest, "deliver", lambda data: calls.append(data) or {})
+    digest.tick(now)
+    digest.tick(now)
+    assert len(calls) == 1
+    assert digest.pdf(calls[0]).startswith(b"%PDF")
+    assert db.scalars(select(PolicySummary)).one().data["compliance"] is None

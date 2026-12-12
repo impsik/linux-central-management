@@ -209,3 +209,14 @@ def download_report(db: Session = Depends(get_db), user: AppUser = Depends(_requ
         "Content-Disposition": 'attachment; filename="cve-patch-report.json"',
         "Cache-Control": "no-store",
     })
+
+
+@router.get("/daily.pdf")
+def daily_pdf(db: Session = Depends(get_db), user: AppUser = Depends(_require_policy_admin)):
+    from fastapi.responses import Response
+    from ..services.policy_digest import pdf, summary
+    policy = db.get(CVEPatchPolicy, POLICY_ID)
+    if not policy:
+        raise HTTPException(503, "CVE patch policy has not been initialized")
+    return Response(pdf(summary(db, policy, datetime.now(timezone.utc))), media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="guardian-daily.pdf"', "Cache-Control":"no-store"})
