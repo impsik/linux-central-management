@@ -413,7 +413,9 @@
             <span class="status-muted" id="cve-policy-cleanup-count" role="status"></span>
           </div>
           <div class="automation-table-scroll" style="max-height:20rem;">
-            <table><thead><tr><th>CVE</th><th>Verified hosts</th><th>Result</th><th>Removed at</th><th>Originally scheduled</th></tr></thead>
+            <table class="process-table" aria-label="Automatic schedule cleanup">
+              <thead><tr><th scope="col">CVE</th><th scope="col">Verified hosts</th><th scope="col">Result</th>
+                <th scope="col">Removed at</th><th scope="col">Originally scheduled</th></tr></thead>
               <tbody>${cleanup.map(item => `<tr>
                 <td><code>${esc(item.cve)}</code></td><td>${esc(item.hosts.join(', '))}</td>
                 <td>${item.canceled ? 'Schedule canceled' : 'Other hosts kept'}</td>

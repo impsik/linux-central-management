@@ -490,6 +490,10 @@ def test_policy_cleanup_log_filters_verified_targets(open_role_portal):
         page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-cleanup summary").send_keys(Keys.ENTER)
         page.text("cve-policy-cleanup", "Schedule canceled")
         page.text("cve-policy-cleanup", "Other hosts kept")
+        assert page.browser.execute_script("""
+            const cells = [...document.querySelectorAll('#cve-policy-cleanup tbody tr:first-child td')];
+            return cells.length === 5 && cells.every(cell => parseFloat(getComputedStyle(cell).paddingLeft) > 0);
+        """)
         page.enter("cve-policy-cleanup-filter", "verified-1")
         page.text("cve-policy-cleanup-count", "1 of 2")
         assert "Schedule canceled" not in page.element("cve-policy-cleanup").text
