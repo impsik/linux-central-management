@@ -371,3 +371,16 @@ describe('firewall refresh continuity', () => {
     expect(s.elements.delete.disabled).toBe(false);
   });
 });
+
+describe('single firewall rule editing', () => {
+  it.each([true, false])('only offers editable rules to authorized users (manage %s)', async canManage => {
+    const rules = [{ raw: '[ 1] 22/tcp ALLOW IN 192.0.2.1', edit: { key: 'example' } },
+      { raw: 'custom <rule>' }];
+    const s = setup({ canManage, items: [{ ...inactive, status: 'active', rules }] });
+    await s.scan();
+    const html = s.elements['table-body'].innerHTML;
+    expect(html.includes('data-edit-rule="0" data-edit-host="node-1"')).toBe(canManage);
+    expect(html).not.toContain('data-edit-rule="1"');
+    expect(html).toContain('custom &lt;rule&gt;');
+  });
+});

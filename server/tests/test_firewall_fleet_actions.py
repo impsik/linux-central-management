@@ -248,3 +248,106 @@ def test_ambiguous_port_and_profile_are_rejected(firewall_api, action):
     assert response.status_code == 400
     assert "Choose either" in response.json()["detail"]
     assert_no_jobs(firewall_api)
+
+
+def ufw_rule(source, number=1, action="ALLOW"):
+    return {"id": str(number), "raw": f"[ {number}] 22/tcp                {action} IN    {source}"}
+
+
+def ufw_scan(*rules):
+    from app.services.firewall_edit import describe_rules
+    return describe_rules({"backend": "ufw", "status": "active", "rules": list(rules)})
+
+
+def test_editable_fields_are_lossless_for_supported_firewalls():
+    from app.services.firewall_edit import describe_rules
+    data = ufw_scan(ufw_rule("Anywhere"), {"id": "2", "raw": "[ 2] 443/tcp (v6) ALLOW IN Anywhere (v6)"},
+                    ufw_rule("192.0.2.3 # note"), ufw_rule("Anywhere", action="LIMIT"),
+                    {"id": "5", "raw": "[ 5] 22/tcp on eth0 ALLOW IN Anywhere", "edit": {"key": "fake"}})
+    assert [r["edit"]["source"] for r in data["rules"] if "edit" in r] == ["0.0.0.0/0", "::/0"]
+    saved = describe_rules({"backend": "ufw", "status": "inactive", "rules": [
+        {"id": "saved:1", "raw": "ufw deny from 192.0.2.4 to any port 53 proto udp"},
+        {"id": "saved:2", "raw": "ufw allow 443/tcp"},
+    ]})["rules"]
+    assert saved[0]["edit"]["protocol"] == "udp" and saved[0]["edit"]["source"] == "192.0.2.4"
+    assert saved[1]["edit"]["port"] == 443
+    rules = describe_rules({"backend": "firewalld", "status": "running", "zone": "public", "rules": [
+        {"raw": "ssh", "service": "ssh", "scope": "runtime + saved"},
+        {"raw": 'rule family="ipv4" source address="192.0.2.8/32" port port="2222" protocol="tcp" accept',
+         "scope": "runtime + saved"},
+        {"raw": "443/tcp", "scope": "runtime"},
+        {"raw": 'rule priority="9" service name="ssh" reject', "scope": "runtime + saved"},
+    ]})["rules"]
+    assert rules[0]["edit"]["service"] == "ssh"
+    assert rules[1]["edit"]["source"] == "192.0.2.8" and rules[1]["edit"]["port"] == 2222
+    assert all("edit" not in r for r in rules[2:])
+
+
+def edit_request():
+    rule = ufw_scan(ufw_rule("192.0.2.1"))["rules"][0]["edit"]
+    return {"key": rule["key"], "replacement": {"action": "allow", "port": 22, "source": "192.0.2.2/32"}}
+
+
+@pytest.mark.parametrize("role,host,status", [("readonly", "owned", 403), ("operator", "foreign", 404),
+                                              ("operator", "offline", 404)])
+def test_edit_checks_scope_before_query(firewall_api, role, host, status):
+    firewall_api.actor.role = role
+    response = firewall_api.client.post(f"/reports/firewall-rules/{host}/edit", json=edit_request())
+    assert response.status_code == status
+    assert_no_jobs(firewall_api)
+
+
+@pytest.mark.parametrize("invalid", [{"source": "192.0.2.1/24"}, {"source": "any"}, {"port": 65536},
+                                      {"service": "ssh"}, {"action": "delete-rules"}])
+def test_bad_edit_never_dispatches(firewall_api, invalid):
+    payload = edit_request()
+    payload["replacement"].update(invalid)
+    assert firewall_api.client.post("/reports/firewall-rules/owned/edit", json=payload).status_code == 422
+    assert_no_jobs(firewall_api)
+
+
+@pytest.mark.parametrize("scenario", ["ok", "stale", "conflict", "add_failed", "unverified", "delete_failed", "in_place"])
+def test_firewall_edit_verifies_before_removing(firewall_api, monkeypatch, scenario):
+    import json
+    from app.routers import reports
+
+    api = firewall_api
+    original = ufw_rule("192.0.2.1")
+    added = ufw_rule("192.0.2.2", 2)
+    snapshots = [[original], [original, added], [ufw_rule("192.0.2.2")]]
+    request = edit_request()
+    if scenario == "stale":
+        snapshots[0] = [ufw_rule("192.0.2.5")]
+    if scenario == "conflict":
+        snapshots[0].append(added)
+    if scenario == "unverified":
+        snapshots[1] = [original]
+    if scenario == "in_place":
+        request["replacement"].update(action="deny", source="192.0.2.1")
+        snapshots[1] = [ufw_rule("192.0.2.1", action="DENY")]
+
+    async def wait(*, job_id, agent_ids, timeout_s, poll_interval_s=0.5):
+        host, wire = api.dispatched[-1]
+        assert agent_ids == [host] == ["owned"]
+        with api.sessions() as db:
+            assert db.get(api.models.Job, job_id).job_key == wire["job_id"]
+        if wire["type"] == "query-firewall":
+            stdout = json.dumps({"backend": "ufw", "status": "active", "rules": snapshots.pop(0)})
+            return [SimpleNamespace(status="success", agent_id=host, stdout=stdout)]
+        if (scenario, wire["action"]) in [("add_failed", "allow"), ("delete_failed", "delete-rules")]:
+            return [SimpleNamespace(status="failed", error="failed")]
+        return [SimpleNamespace(status="success")]
+
+    monkeypatch.setattr(reports, "_wait_for_job_runs", wait)
+    response = api.client.post("/reports/firewall-rules/owned/edit", json=request)
+    expected = 200 if scenario in ("ok", "in_place") else 409
+    assert response.status_code == expected, response.text
+    actions = [wire for _, wire in api.dispatched if wire["type"] == "firewall-control"]
+    if scenario in ("stale", "conflict"):
+        assert not actions
+    elif scenario in ("ok", "delete_failed"):
+        assert [row["action"] for row in actions] == ["allow", "delete-rules"]
+        assert actions[0]["source"] == "192.0.2.2"
+        assert actions[1]["rules"] == [{"backend": "ufw", "zone": "", **original}]
+    else:
+        assert len(actions) == 1 and actions[0]["action"] != "delete-rules"

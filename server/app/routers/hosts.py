@@ -27,6 +27,7 @@ from ..services.jobs import (
     push_job_to_agents,
 )
 from ..services.hosts import is_host_online, join_pending_package_updates, reboot_state, record_package_update_check, seconds_since_seen
+from ..services.firewall_edit import describe_rules
 from ..services.job_wait import wait_for_job_run
 from ..services.maintenance import assert_action_allowed_now
 from ..services.audit import log_event
@@ -1588,7 +1589,7 @@ async def get_firewall(agent_id: str, wait: bool = True, db: Session = Depends(g
 
     from ..services.json_utils import loads_or
 
-    return loads_or(run.stdout, {})
+    return describe_rules(loads_or(run.stdout, {}))
 
 
 @router.post("/{agent_id}/firewall/rules")

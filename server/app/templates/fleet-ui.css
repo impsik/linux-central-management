@@ -2610,3 +2610,44 @@ html:has(#hosts-table-tab.active) {
   align-items: center;
   margin-top: 0.6rem;
 }
+
+.firewall-edit-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 3px 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.firewall-edit-link small { color: var(--primary); }
+.firewall-edit-link:is(:hover, :focus-visible) span { text-decoration: underline; }
+.firewall-edit-dialog {
+  box-sizing: border-box;
+  width: min(540px, 94vw);
+  padding: clamp(14px, 4vw, 24px);
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+}
+.firewall-original {
+  padding: 12px;
+  margin-bottom: 16px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.firewall-original small { color: var(--muted); }
+.firewall-original code { display: block; margin-top: 6px; white-space: normal; }
+.firewall-edit-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 12px;
+}
+.firewall-edit-dialog .host-search { display: block; min-width: 0; box-sizing: border-box; margin: 4px 0 12px; }
+.firewall-edit-dialog [data-warning] { color: var(--warning); }
+.firewall-edit-dialog [role=status]:not(:empty) { margin-top: 12px; }
+.firewall-edit-dialog [role=status]:not(.is-busy) { color: var(--danger); }
+.firewall-edit-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }

@@ -287,11 +287,12 @@
       }
 
       list.innerHTML = summary + rules.map((rule, ruleIndex) => {
-        const text = formatFirewallRule(rule);
+        const text = w.escapeHtml(formatFirewallRule(rule));
+        const title = canManage && rule.edit ? w.fleetFirewallManagementUi.editButton(agentId, rule, ruleIndex, text) : text;
         return `
           <div class="service-card">
             <div class="service-info">
-              <div class="service-name">${w.escapeHtml(text)}</div>
+              <div class="service-name">${title}</div>
               <div class="service-details">${w.escapeHtml(rule.raw || '')}</div>
             </div>
             <div class="service-actions">
@@ -301,6 +302,13 @@
         `;
       }).join('');
 
+      list.querySelectorAll('button[data-edit-rule]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (pendingFirewallHosts.has(agentId) || !ctx.getCurrentPermissions()?.can_manage_services) return;
+          const rule = rules[Number(btn.dataset.editRule)];
+          if (rule?.edit) w.fleetFirewallManagementUi.openRuleEditor({ ...data, agent_id: agentId }, rule, () => loadFirewall(ctx, agentId));
+        });
+      });
       list.querySelectorAll('button[data-firewall-delete]').forEach((btn) => {
         btn.addEventListener('click', (e) => {
           e.preventDefault();

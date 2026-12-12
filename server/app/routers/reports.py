@@ -21,6 +21,7 @@ from ..services.package_history import PACKAGE_HISTORY_EXPORT_LIMIT, PackageHist
 from ..services.cve_reporting import collect_high_severity_findings, merge_findings_by_package
 from ..services.db_utils import transaction
 from ..services.audit import log_event
+from ..services.firewall_edit import RuleEdit, describe_rules, replace_rule
 from ..services.hosts import is_host_online, package_update_check_state, reboot_state
 from ..services.background import run_blocking
 from ..services.jobs import create_job_with_runs, push_job_to_agents
@@ -777,6 +778,10 @@ async def firewall_rules_report(
     user=Depends(require_ui_user),
 ):
     hosts, skipped_offline = _visible_online_hosts(db=db, user=user, max_hosts=max_hosts)
+    return await _scan_firewalls(db, hosts, skipped_offline)
+
+
+async def _scan_firewalls(db, hosts, skipped_offline):
     targets = [h.agent_id for h in hosts]
     if not targets:
         return {
@@ -812,7 +817,7 @@ async def firewall_rules_report(
         if run.status != "success" or not run.stdout:
             failed_hosts.append(run.agent_id)
             continue
-        data = loads_or(run.stdout, {})
+        data = describe_rules(loads_or(run.stdout, {}))
         rules = data.get("rules") if isinstance(data, dict) else []
         items.append(
             {
@@ -852,6 +857,11 @@ async def firewall_rules_action(
     db: Session = Depends(get_db),
     user=Depends(require_ui_user),
 ):
+    result, _ = await _queue_firewall_action(action, payload, request, db, user)
+    return result
+
+
+async def _queue_firewall_action(action, payload, request, db, user):
     perms = permissions_for(user)
     if not perms.get("can_manage_services"):
         raise HTTPException(403, "Insufficient permissions to manage firewall rules")
@@ -879,6 +889,7 @@ async def firewall_rules_action(
             commit=False,
         )
 
+    run_job_id = created.job.id
     await push_job_to_agents(
         agent_ids=targets,
         job_payload_builder=lambda aid: {
@@ -918,7 +929,40 @@ async def firewall_rules_action(
         "targets": targets,
         "skipped_offline": sorted(skipped_offline),
         "unknown_or_unavailable": unknown_or_unavailable,
-    }
+    }, run_job_id
+
+
+@router.post("/firewall-rules/{agent_id}/edit")
+async def edit_firewall_rule(
+    agent_id: str, payload: RuleEdit, request: Request,
+    db: Session = Depends(get_db), user=Depends(require_ui_user),
+):
+    if not permissions_for(user).get("can_manage_services"):
+        raise HTTPException(403, "Insufficient permissions to manage firewall rules")
+
+    async def scan():
+        hosts, _ = _visible_online_hosts(db=db, user=user, agent_ids=[agent_id])
+        if len(hosts) != 1 or hosts[0].agent_id != agent_id:
+            raise HTTPException(404, "Online host not found")
+        report = await _scan_firewalls(db, hosts, [])
+        if not report["items"]:
+            raise HTTPException(503, "Could not read the current firewall rules.")
+        return report["items"][0]
+
+    async def apply(action, fields):
+        if action == "delete-rules":
+            fields = {"rules_by_agent": {agent_id: [fields]}}
+        change = FirewallFleetActionRequest(agent_ids=[agent_id], **fields)
+        # Reuse the same visibility checks, audit events and durable jobs as fleet actions.
+        job, run_job_id = await _queue_firewall_action(action, change, request, db, user)
+        runs = await _wait_for_job_runs(job_id=run_job_id, agent_ids=[agent_id], timeout_s=65)
+        if not runs or runs[0].status not in ("failed", "success"):
+            raise HTTPException(504, f"Firewall job {job['job_id']} may still be running.")
+        if runs[0].status != "success":
+            raise HTTPException(409, runs[0].error or "Firewall change failed.")
+
+    await replace_rule(payload, scan, apply)
+    return {"message": "Rule updated and verified."}
 
 
 @router.post("/user-presence/{action}")
