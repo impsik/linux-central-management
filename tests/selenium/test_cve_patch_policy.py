@@ -377,3 +377,89 @@ def test_cve_policy_and_cronjob_lists_filter_and_page_real_schedules(open_role_p
                   return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
                 });
             """), f"Search controls overflowed their cards at {width}px"
+
+
+def test_pause_and_bulk_review_policy_schedules(open_role_portal):
+    """Only simulate writes. Never cancel real pending patches during UI tests."""
+    with open_role_portal("admin") as page:
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        baseline = page.get("/cve-patch-policy")["body"]
+        page.browser.execute_script("""
+            const data = arguments[0], original = window.fetch, target = data.hosts[0].agent_id;
+            data.config = {...data.config, mode: 'apply', revision: data.config.revision + 1,
+                apply_agent_ids: [target], excluded_agent_ids: []};
+            data.report = {mode: 'apply', generated_at: new Date().toISOString(), pending_cronjobs: 17,
+                absent_cronjobs: 16, findings: [], counts: {scheduled: 1}};
+            const mock = window.scheduleTest = {writes: [], paused: false};
+            let items = Array.from({length: 18}, (_, i) => ({
+                id: 'test-' + i, status: i === 17 ? 'done' : 'scheduled',
+                action: 'cve-auto-patch', name: 'sample-' + i, selector: {agent_ids: [target]},
+                run_at: new Date(Date.now()+3600000).toISOString(),
+                policy_evidence: i < 16 ? 'absent' : i === 16 ? 'matched' : null,
+                latest_run: i === 17 ? {status:'success'} : null
+            }));
+            window.fetch = async function(input, options) {
+                if (input === '/cronjobs/cancel-selected') {
+                    const body = JSON.parse(options.body);
+                    mock.writes.push(body);
+                    items = items.filter(item => !body.ids.includes(item.id));
+                    data.report.pending_cronjobs = 1;
+                    data.report.absent_cronjobs = 0;
+                    return Response.json({canceled: body.ids.length});
+                }
+                if (input === '/cronjobs') return Response.json({items, can_schedule_cve_patch: true});
+                if (input === '/cve-patch-policy') {
+                    if (options?.method === 'PUT') {
+                        const draft = JSON.parse(options.body);
+                        mock.writes.push(draft);
+                        data.config = {...draft, revision: draft.revision + 1, mode: 'disabled'};
+                        data.report = {pending_cronjobs: 0};
+                        data.next_scan_at = data.next_nightly_run_at = null;
+                        data.canceled_cronjobs = 1;
+                        items = items.filter(it => it.latest_run);
+                    }
+                    return Response.json(data);
+                }
+                return original.call(this, input, options);
+            };
+        """, baseline)
+        page.click("cve-policy-refresh")
+        page.text("cve-policy-pending", "17 scheduled")
+        page.click("cron-refresh")
+        page.click("cron-review-absent")
+        page.text("cron-list-summary", "1–15 of 16")
+        assert not page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table [data-history-id]")
+        page.browser.find_element(By.CSS_SELECTOR, "#cronjobs-table [data-cron-select]").click()
+        page.text("cron-cancel-selected", "(1)")
+        page.click("cron-select-matching")
+        page.text("cron-cancel-selected", "(16)")
+        page.click("cron-list-next")
+        assert page.browser.find_element(By.CSS_SELECTOR, "#cronjobs-table [data-cron-select]").is_selected()
+        page.click("cron-cancel-selected")
+        page.wait(ec.alert_is_present()).dismiss()
+        assert not page.browser.execute_script("return window.scheduleTest.writes.length")
+        page.click("cron-cancel-selected")
+        page.wait(ec.alert_is_present()).accept()
+        page.text("cron-list-summary", "0 matching")
+        page.text("cve-policy-pending", "1 scheduled")
+        assert page.browser.execute_script("return window.scheduleTest.writes[0]") == {
+            "ids": [f"test-{i}" for i in range(16)], "absent_only": True}
+        allow = page.browser.find_element(By.CSS_SELECTOR, '#cve-policy-hosts [name="apply_agent_ids"]:checked')
+        allow.click()
+        page.text("cve-policy-host-count", "cancel 1 scheduled policy job")
+        allow.click()
+        page.text("cve-policy-host-count", "1 approved")
+        allow.click()
+        save = page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-form button[type=submit]")
+        assert save.text == "Save and pause policy"
+        save.click()
+        page.text("cve-policy-headline", "paused")
+        page.text("cve-policy-pending", "0 scheduled")
+        assert page.element("cve-policy-mode").get_attribute("value") == "disabled"
+        assert not page.element("cve-policy-scan").is_enabled()
+        assert page.browser.execute_script("return window.scheduleTest.writes[1].apply_agent_ids") == []
+        from selenium.webdriver.support.ui import Select
+        Select(page.element("cron-filter-status")).select_by_value("all")
+        page.wait(ec.visibility_of_element_located((By.CSS_SELECTOR, '#cronjobs-table [data-history-id="test-17"]')))
+        assert not page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table [data-cron-select]")

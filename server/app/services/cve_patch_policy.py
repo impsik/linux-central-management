@@ -71,17 +71,56 @@ def lock_policy(db: Session) -> CVEPatchPolicy | None:
     )
 
 
-def cancel_policy_work(db: Session, now: datetime) -> None:
-    # Called under the singleton policy lock. Running work may finish.
-    db.execute(update(CronJob).where(
-        CronJob.action == CVE_AUTO_PATCH, CronJob.status == "scheduled",
+def pending_policy_filter():
+    return (
+        CronJob.action == CVE_AUTO_PATCH,
+        CronJob.status == "scheduled",
         CronJob.payload["policy_revision"].as_integer().is_not(None),
-    ).values(status="canceled", finished_at=now, last_error="CVE policy replaced or disabled")
-    .execution_options(synchronize_session=False))
+    )
+
+
+def policy_schedule_evidence(policy: CVEPatchPolicy | None, crons: list[CronJob]) -> dict[str, str]:
+    """Compare entire jobs with the latest scan. Missing evidence is not proof of installation."""
+    report = (policy.report or {}) if policy else {}
+    findings = report.get("findings", [])
+    complete = (report.get("mode") == "apply" and report.get("generated_at")
+                and not report.get("discovery_pending") and report.get("total") == len(findings))
+    ready = {host["agent_id"] for host in report.get("hosts", []) if host.get("state") == "ready"}
+    pairs = {(row["cve"], row["agent_id"]) for row in findings}
+    evidence = {}
+    for cron in crons:
+        payload = cron.payload or {}
+        if cron.action != CVE_AUTO_PATCH or cron.status != "scheduled" or not payload.get("policy_revision"):
+            continue
+        targets = set((cron.selector or {}).get("agent_ids", []))
+        state = "unverified"
+        if (complete and targets and targets <= ready and policy.revision == payload["policy_revision"]
+                and payload.get("cve")):
+            matches = sum((payload["cve"], aid) in pairs for aid in targets)
+            if matches == len(targets):
+                state = "matched"
+            elif not matches:
+                state = "absent"
+        evidence[str(cron.id)] = state
+    return evidence
+
+
+def pending_policy_summary(db: Session, policy: CVEPatchPolicy) -> dict:
+    crons = list(db.scalars(select(CronJob).where(*pending_policy_filter())))
+    evidence = policy_schedule_evidence(policy, crons)
+    return {"pending_cronjobs": len(crons), "absent_cronjobs": sum(v == "absent" for v in evidence.values())}
+
+
+def cancel_policy_work(db: Session, now: datetime) -> int:
+    # Called under the singleton policy lock. Running work may finish.
+    canceled = db.execute(update(CronJob).where(*pending_policy_filter()).values(
+        status="canceled", finished_at=now, last_error="CVE policy replaced or disabled",
+    ).execution_options(synchronize_session=False))
     fail_queued_cve_patches(
         db, select(Job.id).where(Job.payload["policy_revision"].as_integer().is_not(None)),
         "Cancelled by a change to the CVE patch policy", now,
     )
+    return canceled.rowcount
 
 
 @dataclass
@@ -225,6 +264,15 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
     inventory_times = dict(db.execute(select(HostPackage.host_id, func.max(HostPackage.collected_at))
                                      .where(HostPackage.host_id.in_(apt_host_ids))
                                      .group_by(HostPackage.host_id)).all()) if apt_host_ids else {}
+    # A single RPM upgrade (notably a kernel) can resolve many other CVEs.
+    # Do not plan more work from a probe that predates that transaction.
+    rpm_ids = [h.agent_id for h in hosts if package_manager_for_os(h.os_id) == "rpm"]
+    patched_at = dict(db.execute(
+        select(JobRun.agent_id, func.max(JobRun.finished_at)).join(Job, Job.id == JobRun.job_id)
+        .where(Job.job_type == CVE_AUTO_PATCH, JobRun.agent_id.in_(rpm_ids),
+               JobRun.finished_at >= now - METADATA_MAX_AGE)
+        .group_by(JobRun.agent_id)
+    ).all()) if rpm_ids else {}
     apt_hosts = []
     rpm_candidates = []
     eligible = set()
@@ -241,6 +289,8 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
         probe_fresh = (previous is not None and previous[0].status == "success"
                      and previous[0].finished_at is not None
                      and now - utc(previous[0].finished_at) <= METADATA_MAX_AGE)
+        patched_since_probe = (previous is not None and aid in patched_at
+                               and utc(patched_at[aid]) >= utc(previous[1]))
         apt_fresh = (probe_fresh and host.package_updates_checked_at is not None
                      and now - utc(host.package_updates_checked_at) <= METADATA_MAX_AGE)
         release = release_key_for_host(host.os_id, host.os_version) if manager == "dpkg" else None
@@ -254,9 +304,13 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
             state = "unsupported"
         else:
             if manager == "rpm":
-                if probe_fresh:
-                    rpm_candidates.extend(_rpm_candidates(aid, previous[0]) or [])
-                    eligible.add(aid)
+                if probe_fresh and not patched_since_probe:
+                    entries = _rpm_candidates(aid, previous[0])
+                    if entries is None:
+                        state = "discovery_failed"
+                    else:
+                        rpm_candidates.extend(entries)
+                        eligible.add(aid)
                 else:
                     state = ("discovery_failed" if previous and previous[0].status == "failed"
                              else "awaiting_repository_scan")
@@ -272,7 +326,8 @@ def _discover(db: Session, hosts: list[Host], now: datetime, policy: CVEPatchPol
                     state = ("discovery_failed" if previous and previous[0].status == "failed"
                              else "awaiting_package_metadata")
             pending = pending or active
-            needs_probe = previous is None or now - utc(previous[1]) >= min_probe_age
+            probe_age = timedelta(minutes=1) if patched_since_probe else min_probe_age
+            needs_probe = previous is None or now - utc(previous[1]) >= probe_age
             if needs_probe and not active and sum(map(len, queue.values())) < MAX_NEW_PROBE_TARGETS:
                 queue[kind].append(aid)
 

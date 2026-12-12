@@ -352,3 +352,117 @@ def test_packages_use_host_dnf_evidence_and_only_live_policy_schedules(db, monke
     db.commit()
     assert packages()["rpm_cves_checked_at"] is not None
     assert packages()["scheduled_cves"] == {}
+
+
+@pytest.fixture
+def scheduled_policy(db):
+    from app.models import AppUser, CronJob, CVEPatchPolicy, Host
+    from app.services.jobs import CVE_AUTO_PATCH
+
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="policy-owner", role="admin", password_hash="fixture")
+    db.add_all([admin, Host(agent_id="a", hostname="rhel10", last_seen=now, os_id="rhel", os_version="9.9")])
+    db.flush()
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id, policy.apply_agent_ids = "apply", admin.id, ["a"]
+    jobs = []
+    for i, status in enumerate(["scheduled", "scheduled", "scheduled", "done", "scheduled"]):
+        cve = f"CVE-2026-9849{i}"
+        payload = {"cve": cve}
+        if i != 4:
+            payload["policy_revision"] = policy.revision
+        jobs.append(CronJob(name=cve, user_id=admin.id, status=status, action=CVE_AUTO_PATCH,
+                            run_at=now + timedelta(days=1), payload=payload, selector={"agent_ids": ["a"]}))
+    db.add_all(jobs)
+    db.flush()
+    policy.report = {"generated_at": now.isoformat(), "mode": "apply", "total": 1,
+                     "hosts": [{"agent_id": "a", "state": "ready"}], "counts": {"scheduled": 1},
+                     "findings": [{"agent_id": "a", "cve": jobs[0].name, "decision": "scheduled",
+                                   "cron_id": str(jobs[0].id)}]}
+    db.commit()
+    return admin, policy, jobs
+
+
+def test_clear_last_approval_pauses_only_policy_work(db, scheduled_policy):
+    from fastapi import HTTPException
+    from app.routers import cve_patch_policy as api
+    from app.services.cve_patch_policy import scan_policy
+
+    admin, policy, jobs = scheduled_policy
+    data = api.get_policy(db, admin)
+    assert data["report"]["pending_cronjobs"] == 3
+    assert data["report"]["absent_cronjobs"] == 2
+    body = data["config"].model_dump(exclude={"apply_agent_ids"})
+    with pytest.raises(HTTPException) as missing:
+        api.save_policy(api.PolicyConfig(**body), None, db, admin)
+    assert missing.value.status_code == 422
+    draft = api.PolicyConfig(**body, apply_agent_ids=[])
+    saved = api.save_policy(draft, None, db, admin)
+    assert saved["config"].mode == "disabled"
+    assert saved["config"].apply_agent_ids == []
+    assert saved["canceled_cronjobs"] == 3
+    assert saved["report"]["pending_cronjobs"] == 0
+    assert not saved["report"].get("findings")
+    assert saved["next_nightly_run_at"] is saved["next_scan_at"] is None
+    scan_policy(db, datetime.now(timezone.utc), 60, force=True)
+    assert [job.status for job in jobs] == ["canceled"] * 3 + ["done", "scheduled"]
+    with pytest.raises(HTTPException) as stale:
+        api.save_policy(draft, None, db, admin)
+    assert stale.value.status_code == 409
+    dry = saved["config"].model_copy(update={"mode": "dry-run"})
+    assert api.save_policy(dry, None, db, admin)["config"].mode == "dry-run"
+
+
+def test_bulk_cancel_is_scoped_atomic_and_rechecks_scan(db, scheduled_policy):
+    from fastapi import HTTPException
+    from app.models import AppUser, AuditEvent
+    from app.routers.cronjobs import CancelScheduled, cancel_selected, list_cronjobs
+
+    admin, policy, jobs = scheduled_policy
+    other = AppUser(username="other", role="operator", password_hash="fixture")
+    db.add(other)
+    db.commit()
+    states = {c["name"]: c["policy_evidence"] for c in list_cronjobs(db, admin)["items"]}
+    assert [states[c.name] for c in jobs] == ["matched", "absent", "absent", None, None]
+    ids = [job.id for job in jobs]
+    for user, chosen, absent, code in [(other, [1], False, 404), (admin, [1, 3], False, 409),
+                                       (admin, [1, 0], True, 409)]:
+        with pytest.raises(HTTPException) as error:
+            cancel_selected(CancelScheduled(ids=[ids[i] for i in chosen], absent_only=absent), None, db, user)
+        assert error.value.status_code == code
+        assert jobs[1].status == "scheduled"
+    report = policy.report
+    for changes in ({"total": 1001}, {"discovery_pending": True}, {"hosts": [{"agent_id": "a", "state": "offline"}]}):
+        policy.report = {**report, **changes}
+        db.commit()
+        with pytest.raises(HTTPException) as error:
+            cancel_selected(CancelScheduled(ids=ids[1:3], absent_only=True), None, db, admin)
+        assert error.value.status_code == 409
+    policy.report = report
+    db.commit()
+    result = cancel_selected(CancelScheduled(ids=ids[1:3], absent_only=True), None, db, admin)
+    assert result == {"canceled": 2}
+    assert [job.status for job in jobs] == ["scheduled", "canceled", "canceled", "done", "scheduled"]
+    assert policy.mode == "apply"
+    assert len(list(db.scalars(select(AuditEvent).where(AuditEvent.action == "cronjob.cancel")))) == 2
+
+
+def test_rpm_discovery_cannot_replan_from_before_patch(db, scheduled_policy):
+    from app.models import Job, JobRun
+    from app.services.cve_patch_policy import RPM_DISCOVERY, scan_policy
+    from app.services.jobs import CVE_AUTO_PATCH
+
+    now = datetime.now(timezone.utc)
+    for job_type, age in [(RPM_DISCOVERY, 15), (CVE_AUTO_PATCH, 2)]:
+        started = now - timedelta(minutes=age)
+        job = Job(job_key=job_type, job_type=job_type, payload={"policy_discovery": True},
+                  selector={}, created_at=started)
+        db.add(job)
+        db.flush()
+        db.add(JobRun(job_id=job.id, agent_id="a", status="success", finished_at=started + timedelta(seconds=5),
+                      stdout='[{"cve":"CVE-2026-98499","packages":["kernel.x86_64"],"severity":"important"}]'))
+    db.commit()
+    report = scan_policy(db, now, 300, force=True).report
+    assert not report["findings"]
+    assert report["discovery_pending"]
+    assert report["hosts"][0]["state"] == "awaiting_repository_scan"

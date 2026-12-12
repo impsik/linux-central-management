@@ -18,7 +18,7 @@ from ..models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun
 from ..services.audit import log_event
 from ..services.cve_patch_history import CVE_ID
 from ..services.cve_patch_policy import (
-    POLICY_ID, cancel_policy_work, cron_plan_state, lock_policy, next_policy_nightly_run, utc,
+    POLICY_ID, cancel_policy_work, cron_plan_state, lock_policy, next_policy_nightly_run, pending_policy_summary, utc,
 )
 from ..services.db_utils import transaction
 from ..services.jobs import CVE_AUTO_PATCH
@@ -46,6 +46,7 @@ def _require_policy_admin(user: AppUser = Depends(require_ui_user)) -> AppUser:
 
 def _report(db: Session, policy: CVEPatchPolicy) -> dict:
     report = dict(policy.report or {})
+    report.update(pending_policy_summary(db, policy))
     if report.get("mode") == "apply":
         # The planner stores a snapshot. Use live cron states when serving it
         # so a dispatched or expired appointment never appears as upcoming.
@@ -122,16 +123,23 @@ def save_policy(body: PolicyConfig, request: Request, db: Session = Depends(get_
     exceptions = {cve.upper() for cve in body.excluded_cves}
     if any(not CVE_ID.fullmatch(cve) for cve in exceptions):
         raise HTTPException(422, "Enter valid CVE IDs for exceptions")
-    if body.mode == "apply" and not allowed - excluded:
-        raise HTTPException(422, "Choose at least one host for automatic patching")
+    if body.mode == "apply" and "apply_agent_ids" not in body.model_fields_set:
+        raise HTTPException(422, "Provide the host selection explicitly")
+    if body.mode == "apply" and allowed & excluded:
+        raise HTTPException(422, "A host cannot be approved and excluded at the same time")
     if allowed or excluded:
         known = set(db.scalars(select(Host.agent_id).where(Host.agent_id.in_(allowed | excluded))))
         if (allowed | excluded) - known:
             raise HTTPException(422, "The policy contains unknown hosts. Refresh the host list.")
     config = body.model_dump(exclude={"revision"})
+    # Clearing the final approval is an explicit pause. Dry run would scan
+    # every non-excluded host and still display proposed schedules.
+    if body.mode == "apply" and not allowed:
+        config["mode"] = "disabled"
     config.update(apply_agent_ids=sorted(allowed), excluded_agent_ids=sorted(excluded),
                   excluded_cves=sorted(exceptions))
     now = datetime.now(timezone.utc)
+    canceled = 0
     with transaction(db):
         policy = lock_policy(db)
         if policy is None:
@@ -139,9 +147,9 @@ def save_policy(body: PolicyConfig, request: Request, db: Session = Depends(get_
         if body.revision != policy.revision:
             raise HTTPException(409, "The policy changed. Refresh and retry.")
         if any(getattr(policy, key) != value for key, value in config.items()) or (
-            body.mode == "apply" and policy.owner_id != user.id
+            config["mode"] == "apply" and policy.owner_id != user.id
         ):
-            cancel_policy_work(db, now)
+            canceled = cancel_policy_work(db, now)
             for key, value in config.items():
                 setattr(policy, key, value)
             policy.owner_id = user.id
@@ -149,8 +157,8 @@ def save_policy(body: PolicyConfig, request: Request, db: Session = Depends(get_
             policy.report = {}
             policy.next_scan_at = None
             log_event(db, action="cve_policy.update", actor=user, request=request,
-                      target_type="cve_patch_policy", target_id=str(POLICY_ID), meta=config)
-    return get_policy(db, user)
+                      target_type="cve_patch_policy", target_id=str(POLICY_ID), meta={**config, "canceled_cronjobs": canceled})
+    return {**get_policy(db, user), "canceled_cronjobs": canceled}
 
 
 @router.post("/scan", status_code=202)

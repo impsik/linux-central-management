@@ -13,8 +13,9 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import require_ui_user
-from ..models import CronJob, CronJobRun, AppUser, AuditEvent, Job, JobRun
+from ..models import CVEPatchPolicy, CronJob, CronJobRun, AppUser, AuditEvent, Job, JobRun
 from ..services.audit import log_event
+from ..services.cve_patch_policy import POLICY_ID, lock_policy, policy_schedule_evidence
 from ..services.db_utils import transaction
 from ..services.user_scopes import filter_agent_ids_for_user
 from ..services.rbac import is_admin, require_admin
@@ -93,6 +94,7 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
                 reboots = maintenance_counts.setdefault(key, {})
                 reboots[reboot_status] = reboots.get(reboot_status, 0) + count
 
+    evidence = policy_schedule_evidence(db.get(CVEPatchPolicy, POLICY_ID), [c for c, _ in rows]) if is_admin(user) else {}
     items = []
     for c, owner_username in rows:
         last_run = latest.get(c.id)
@@ -112,6 +114,7 @@ def list_cronjobs(db: Session = Depends(get_db), user=Depends(require_ui_user)):
                 "selector": c.selector,
                 "status": c.status,
                 "can_cancel": can_cancel,
+                "policy_evidence": evidence.get(str(c.id)),
                 "target_status_counts": counts,
                 "maintenance_status_counts": maintenance_counts.get(last_run.job_key, {}) if last_run else {},
                 "created_at": c.created_at.isoformat() if c.created_at else None,
@@ -275,6 +278,42 @@ def create_cronjob(payload: CronJobCreate, request: Request, db: Session = Depen
         )
 
     return {"id": str(cj.id), "status": cj.status}
+
+
+class CancelScheduled(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    absent_only: bool = False
+
+
+@router.post("/cancel-selected")
+def cancel_selected(body: CancelScheduled, request: Request, db: Session = Depends(get_db),
+                    user=Depends(require_ui_user)):
+    # Follow the dispatcher's lock order. Never cancel a replacement or a job
+    # already dispatched while the user was reviewing the selection.
+    ids = set(body.ids)
+    with transaction(db):
+        policy = lock_policy(db)
+        q = select(CronJob).where(CronJob.id.in_(ids)).order_by(CronJob.id).with_for_update()
+        if not is_admin(user):
+            q = q.where(CronJob.user_id == user.id)
+        crons = list(db.scalars(q.execution_options(populate_existing=True)))
+        if len(crons) != len(ids):
+            raise HTTPException(404, "One or more cronjobs are unavailable. Reload and retry.")
+        if any(c.status != "scheduled" for c in crons):
+            raise HTTPException(409, "The schedule changed. Reload and review your selection.")
+        if body.absent_only:
+            require_admin(user)
+            evidence = policy_schedule_evidence(policy, crons)
+            if any(evidence.get(str(c.id)) != "absent" for c in crons):
+                raise HTTPException(409, "Scan results changed. Review the latest findings.")
+        now = datetime.now(timezone.utc)
+        for cron in crons:
+            cron.status = "canceled"
+            cron.finished_at = now
+            log_event(db, action="cronjob.cancel", actor=user, request=request, target_type="cronjob",
+                      target_id=str(cron.id), target_name=cron.name,
+                      meta={"previous_status": "scheduled", "bulk": True})
+    return {"canceled": len(crons)}
 
 
 @router.post("/{cron_id}/cancel")

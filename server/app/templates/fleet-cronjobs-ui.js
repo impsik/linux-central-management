@@ -237,7 +237,8 @@
   function policyActivity(data, pending, now = Date.now()) {
     const { config, report, scanner_enabled: enabled, next_scan_at: next } = data;
     if (!enabled) return ['warning', 'Policy scanning is disabled by the server configuration.'];
-    if (config.mode === 'disabled') return ['idle', 'Policy scanning is paused.'];
+    if (config.mode === 'disabled') return ['idle', 'Automatic patching and policy scans are paused.',
+      'To resume, choose Apply to selected hosts, approve at least one host and save the policy.'];
     const first = !report.generated_at;
     const queued = first || next === null || (pending && pending.previous === report.generated_at);
     const hosts = report.hosts || [];
@@ -302,6 +303,8 @@
     let lastReport;
     let completedAt;
     let reportRequest;
+    const saveButton = form.querySelector('button[type="submit"]');
+    const scopeNote = byId('host-count');
     const updateHelp = () => {
       help.textContent = {
         'dry-run': 'Plans patches for all supported hosts except exclusions. Only package metadata is refreshed.',
@@ -317,7 +320,15 @@
     const updateHostCount = () => {
       const approved = hostList.querySelectorAll('[name="apply_agent_ids"]:checked').length;
       const excluded = hostList.querySelectorAll('[name="excluded_agent_ids"]:checked').length;
-      byId('host-count').textContent = `${approved} approved for Apply mode · ${excluded} excluded`;
+      const pause = mode.value === 'apply' && !approved;
+      const count = lastReport?.report.pending_cronjobs;
+      const pending = Number.isInteger(count) ? `${count} scheduled policy job${count === 1 ? '' : 's'}` : 'scheduled policy jobs';
+      scopeNote.classList.toggle('status-warn', pause);
+      scopeNote.classList.toggle('status-muted', !pause);
+      scopeNote.textContent = pause
+        ? `No hosts approved. Saving will pause automatic patching and scans, and cancel ${pending}. Running and manual jobs will be kept.`
+        : `${approved} approved for Apply mode · ${excluded} excluded`;
+      saveButton.textContent = pause ? 'Save and pause policy' : 'Save policy';
     };
     const renderHostChoices = (hosts, config) => {
       const fragment = document.createDocumentFragment();
@@ -382,7 +393,13 @@
       const summary = report.generated_at
         ? `<p>Last scan ${esc(formatInTimezone(report.generated_at, timezone))} ${esc(timezone)}${counts.length ? ' · ' + esc(counts.join(' · ')) : waiting ? '' : ' · No confirmed matching CVEs'}</p>`
         : '';
-      root.innerHTML = `${summary}
+      const absent = report.absent_cronjobs;
+      const review = Number.isInteger(absent) && absent > 0
+        ? `<p class="status-warn">${absent} scheduled but no longer listed in the latest scan.
+            <button type="button" class="btn" id="cron-review-absent">Review jobs</button></p>` : '';
+      const jobs = Number.isInteger(report.pending_cronjobs)
+        ? `<p id="cve-policy-pending"><b>${report.pending_cronjobs}</b> scheduled policy job${report.pending_cronjobs === 1 ? '' : 's'} across all scans</p>` : '';
+      root.innerHTML = `${jobs}${summary}${review}
         ${reboots.length ? `<p><b>${reboots.length} hosts require a reboot</b> · ${esc(reboots.map(host => host.hostname).join(', '))}</p>` : ''}
         ${issues.length ? `<details id="cve-policy-coverage"><summary>Host coverage (${issues.length} need attention)</summary><ul>${issues.map(host =>
           `<li>${esc(host.hostname)} · ${esc(label(host.state))}${host.detail ? ` · ${esc(host.detail)}` : ''}</li>`).join('')}</ul></details>` : ''}
@@ -394,7 +411,15 @@
               : run.result?.reboot_check?.reboot_required ? ' · reboot required' : ''}
             ${run.result?.manual_services?.length ? ` · check ${esc(run.result.manual_services.join(', '))}` : ''}</li>`).join('')}</ul></details>` : ''}
       `;
-      root.hidden = !summary && !recent.length && !reboots.length && !issues.length;
+      root.querySelector('#cron-review-absent')?.addEventListener('click', () => {
+        const filter = document.getElementById('cron-filter-status');
+        document.getElementById('cron-filter-search').value = '';
+        filter.value = 'absent';
+        filter.dispatchEvent(new Event('change'));
+        filter.focus();
+        filter.scrollIntoView({ block: 'center' });
+      });
+      root.hidden = !jobs && !summary && !recent.length && !reboots.length && !issues.length;
       root.querySelectorAll('details').forEach(section => {
         section.open = openSections.has(section.id);
       });
@@ -420,6 +445,7 @@
       }
       byId('fields').disabled = saving;
       lastReport = data;
+      updateHostCount();
       if (!scannerEnabled || savedMode === 'disabled') pendingScan = null;
       else if (!pendingScan && (!nextScan || data.next_scan_at === null)) {
         pendingScan = { previous: nextScan, since: Date.now() };
@@ -451,7 +477,7 @@
     const load = () => {
       if (!reportRequest) {
         reportRequest = request().then(data => {
-          if (!saving && !requestingScan) update(data);
+          if (!saving && !requestingScan && (revision == null || data.config.revision >= revision)) update(data);
         }).finally(() => { reportRequest = null; });
       }
       return reportRequest;
@@ -465,7 +491,10 @@
     const refresh = () => load().catch(() => {
       if (!saving && !requestingScan) notice('error', 'Could not refresh the scan status.', 'Use Refresh report to try again.');
     });
-    mode.addEventListener('change', updateHelp);
+    mode.addEventListener('change', () => {
+      updateHelp();
+      updateHostCount();
+    });
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (saving || requestingScan) return;
@@ -476,21 +505,28 @@
         apply_agent_ids: choices.getAll('apply_agent_ids'), excluded_agent_ids: choices.getAll('excluded_agent_ids'),
         excluded_cves: byId('excluded-cves').value.trim().split(/\s+/).filter(Boolean),
       };
-      if (body.mode === 'apply' && !body.apply_agent_ids.length) {
-        error.hidden = false;
-        error.textContent = 'Tick Allow patching for at least one host before saving Apply mode.';
-        return;
-      }
+      const pausing = body.mode === 'disabled' || (body.mode === 'apply' && !body.apply_agent_ids.length);
       try {
         saving = true;
         error.hidden = true;
-        notice('busy', 'Saving patch policy…', 'The next scan will use the saved settings.');
+        notice('busy', 'Saving patch policy…', pausing
+          ? 'Pausing scans and canceling pending policy jobs.' : 'The next scan will use the saved settings.');
         byId('fields').disabled = true;
         const data = await request('', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         const awaitingScan = data.scanner_enabled && data.config.mode !== 'disabled' && !data.report.generated_at;
         update(data);
-        ctx.showToast(awaitingScan ? 'Policy saved. Scan queued.' : 'Policy saved.', 'success');
-        void loadCronjobs(ctx, false, true);
+        if (data.config.mode === 'disabled') {
+          // A no-op save while already paused keeps the same revision.
+          mode.value = data.config.mode;
+          updateHelp();
+          updateHostCount();
+          ctx.showToast(`Policy paused. Scheduled jobs canceled: ${data.canceled_cronjobs}.`, 'success');
+        } else {
+          ctx.showToast(awaitingScan ? 'Policy saved. Scan queued.' : 'Policy saved.', 'success');
+        }
+        // A background poll started before the save may still contain the old
+        // schedule. Always fetch again after it, even when polling has stopped.
+        void loadCronjobs(ctx);
       } catch (err) {
         showError(err);
       } finally {
@@ -572,6 +608,53 @@
   const cronListPageSize = 15;
   let cronItems = [];
   let cronPage = 0;
+  const cronSelection = new Set();
+  let selectableIds = [];
+  let canceling = false;
+
+  function updateCronSelection() {
+    const button = document.getElementById('cron-cancel-selected');
+    button.disabled = canceling || !cronSelection.size;
+    button.textContent = canceling ? 'Canceling…' : `Cancel selected (${cronSelection.size})`;
+    const select = document.getElementById('cron-select-matching');
+    select.disabled = canceling || !selectableIds.length;
+    const all = cronSelection.size && cronSelection.size === selectableIds.length;
+    select.textContent = all ? 'Clear selection' : `Select all matching scheduled (${selectableIds.length})`;
+    for (const box of document.querySelectorAll('#cronjobs-table [data-cron-select]')) {
+      box.checked = cronSelection.has(box.dataset.cronSelect);
+      box.disabled = canceling;
+    }
+  }
+
+  async function cancelSelected(ctx) {
+    if (canceling || !cronSelection.size) return;
+    const ids = [...cronSelection];
+    const chosen = cronItems.filter(item => cronSelection.has(item.id));
+    const absentOnly = chosen.every(item => item.policy_evidence === 'absent');
+    const message = [`Cancel ${ids.length} scheduled job(s) across all selected pages?`,
+      'Running jobs and past results will be kept.'].concat(
+      chosen.some(it => it.schedule?.kind && it.schedule.kind !== 'once') ? ['Recurring schedules will stop.'] : [],
+      chosen.some(it => it.policy_evidence) ? ['The policy remains active and may schedule these CVEs again.'] : []);
+    if (!window.confirm(message.join('\n'))) return;
+    canceling = true;
+    updateCronSelection();
+    try {
+      const response = await fetch('/cronjobs/cancel-selected', {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, absent_only: absentOnly }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Cancellation failed');
+      ctx.showToast(`Scheduled jobs canceled: ${result.canceled}.`, 'success');
+    } catch (error) {
+      ctx.showToast(error.message, 'error');
+    } finally {
+      cronSelection.clear();
+      await loadCronjobs(ctx);
+      canceling = false;
+      updateCronSelection();
+    }
+  }
 
   function cronListGroup(item) {
     const counts = item.target_status_counts || {};
@@ -588,6 +671,8 @@
           <select class="host-search" id="cron-filter-status">
             <option value="all">All cronjobs</option>
             <option value="scheduled">Upcoming and due</option>
+            <option value="matched">Scheduled · in latest scan</option>
+            <option value="absent">Scheduled · absent from latest scan</option>
             <option value="active">In progress</option>
             <option value="history">Completed</option>
           </select>
@@ -595,7 +680,10 @@
         <label>Find cronjob
           <input class="host-search" id="cron-filter-search" type="search" placeholder="Name, CVE ID, owner or host">
         </label>
-      </div>`);
+        <button class="btn" type="button" id="cron-select-matching"></button>
+        <button class="btn" type="button" id="cron-cancel-selected" disabled>Cancel selected</button>
+      </div>
+      <p class="status-muted" id="cron-absent-help" hidden>These jobs were scheduled by an earlier scan. The latest scan did not list the CVE on any target. Check patch history before canceling.</p>`);
     table.insertAdjacentHTML('afterend', `<div class="automation-list-footer">
         <span class="status-muted" id="cron-list-summary" role="status"></span>
         <div class="automation-page-buttons" id="cron-list-pages" hidden>
@@ -603,7 +691,20 @@
           <button class="btn" id="cron-list-next" type="button">Next</button>
         </div>
       </div>`);
-    const resetCronPage = () => { cronPage = 0; drawCronjobs(ctx); };
+    const resetCronPage = () => { cronSelection.clear(); cronPage = 0; drawCronjobs(ctx); };
+    tbody.addEventListener('change', event => {
+      const id = event.target.dataset.cronSelect;
+      if (!id || !selectableIds.includes(id)) return;
+      if (event.target.checked) cronSelection.add(id);
+      else cronSelection.delete(id);
+      updateCronSelection();
+    });
+    document.getElementById('cron-select-matching').addEventListener('click', () => {
+      if (cronSelection.size === selectableIds.length) cronSelection.clear();
+      else selectableIds.forEach(id => cronSelection.add(id));
+      updateCronSelection();
+    });
+    document.getElementById('cron-cancel-selected').addEventListener('click', () => cancelSelected(ctx));
     document.getElementById('cron-filter-status').addEventListener('change', resetCronPage);
     document.getElementById('cron-filter-search').addEventListener('input', resetCronPage);
     document.getElementById('cron-list-prev').addEventListener('click', () => {
@@ -623,12 +724,17 @@
     const term = document.getElementById('cron-filter-search').value.trim().toLowerCase();
     const hosts = new Map((ctx.getAllHosts() || []).map(host => [host.agent_id, host]));
     const matching = cronItems.filter(item => {
-      if (status !== 'all' && status !== cronListGroup(item)) return false;
+      if (status !== 'all' && status !== cronListGroup(item) && status !== item.policy_evidence) return false;
       const targets = (item.selector?.agent_ids || []).flatMap(id => [id, hosts.get(id)?.hostname, hosts.get(id)?.ip_address]);
       return !term || [item.name, item.cve, item.owner_username, ...targets]
         .some(value => String(value || '').toLowerCase().includes(term));
     });
     if (status === 'scheduled') matching.sort((a, b) => Date.parse(a.run_at) - Date.parse(b.run_at));
+    document.getElementById('cron-absent-help').hidden = status !== 'absent';
+    const selectable = item => cronListGroup(item) === 'scheduled' && item.can_cancel !== false;
+    selectableIds = matching.filter(selectable).map(item => item.id);
+    for (const id of cronSelection) if (!selectableIds.includes(id)) cronSelection.delete(id);
+    updateCronSelection();
     const lastPage = Math.max(0, Math.ceil(matching.length / cronListPageSize) - 1);
     cronPage = Math.min(cronPage, lastPage);
     const offset = cronPage * cronListPageSize;
@@ -640,7 +746,8 @@
     document.getElementById('cron-list-pages').hidden = lastPage === 0;
     document.getElementById('cron-list-prev').disabled = cronPage === 0;
     document.getElementById('cron-list-next').disabled = cronPage === lastPage;
-    const signature = JSON.stringify({ items, length: cronItems.length });
+    const signature = JSON.stringify({ items, length: cronItems.length, names: items.map(item =>
+      item.selector?.agent_ids?.map(id => hosts.get(id)?.hostname)) });
     if (signature === tbody.dataset.cronSignature) return;
     tbody.dataset.cronSignature = signature;
     if (!items.length) {
@@ -655,16 +762,20 @@
       tr.dataset.cronId = it.id;
       const when = scheduleLabel(it);
       const owner = String(it.owner_username || '').trim();
-      const targets = Array.isArray(it.selector?.agent_ids) ? it.selector.agent_ids.length : '–';
+      const names = (it.selector?.agent_ids || []).map(id => hosts.get(id)?.hostname || id);
+      const targets = names.length ? names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : '') : '–';
+      const evidence = { matched: 'In latest scan', absent: 'Absent from latest scan', unverified: 'Scan not conclusive' }[it.policy_evidence];
       const status = it.status || '–';
       tr.innerHTML = `
         <td class="status-muted" title="${ctx.escapeHtml(when.utc)}">${ctx.escapeHtml(when.primary)}${when.secondary ? `<div style="font-size:0.78rem;">Local: ${ctx.escapeHtml(when.secondary)}</div>` : ''}</td>
-        <td>${ctx.escapeHtml(it.name || '')}</td>
+        <td>${selectable(it) ? `<input type="checkbox" data-cron-select="${ctx.escapeHtml(it.id)}" aria-label="Select ${ctx.escapeHtml(it.name || it.action)}">` : ''}
+          ${ctx.escapeHtml(it.name || '')}</td>
         <td>${owner ? `<code>${ctx.escapeHtml(owner)}</code>` : '<span class="status-muted">—</span>'}</td>
         <td class="status-muted">${ctx.escapeHtml(ctx.formatShortTime(it.created_at))}</td>
         <td>${it.cve ? `Patch <code>${ctx.escapeHtml(it.cve)}</code>` : `<code>${ctx.escapeHtml(it.action || '')}</code>`}</td>
         <td>${ctx.escapeHtml(String(targets))}</td>
-        <td>${cronTargetProgress(it) || ctx.escapeHtml(status)}</td>
+        <td>${cronTargetProgress(it) || ctx.escapeHtml(status)}
+          ${evidence ? `<div class="${it.policy_evidence === 'absent' ? 'status-warn' : 'status-muted'}">${evidence}</div>` : ''}</td>
         <td style="text-align:right;">
           ${(() => {
             const jk = it.latest_run?.job_key || '';
@@ -674,12 +785,13 @@
             return '';
           })()}
           ${(it.can_cancel ?? status === 'scheduled') ? ` <button class="btn" data-cancel-id="${ctx.escapeHtml(it.id)}">Cancel</button>` : ''}
-          <button class="btn" data-history-id="${ctx.escapeHtml(it.id)}">History</button>
+          ${it.latest_run ? `<button class="btn" data-history-id="${ctx.escapeHtml(it.id)}">History</button>` : ''}
         </td>
       `;
       tbody.appendChild(tr);
       if (historyRows.has(it.id)) tbody.appendChild(historyRows.get(it.id));
     }
+    updateCronSelection();
     tbody.querySelectorAll('button[data-cancel-id]').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         e.preventDefault();
@@ -764,6 +876,9 @@
       // Keep scan feedback current even if the cron list request fails.
       if (background) void document.getElementById('cve-policy-card')?.reloadPolicy?.();
       if (!background || tbody.dataset.cronSignature === undefined) {
+        cronSelection.clear();
+        selectableIds = [];
+        if (document.getElementById('cron-cancel-selected')) updateCronSelection();
         delete tbody.dataset.cronSignature;
         ctx.setTableState(tbody, 8, 'error', e.message || String(e));
       }
