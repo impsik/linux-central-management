@@ -763,7 +763,9 @@
       const when = scheduleLabel(it);
       const owner = String(it.owner_username || '').trim();
       const names = (it.selector?.agent_ids || []).map(id => hosts.get(id)?.hostname || id);
-      const targets = names.length ? names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : '') : '–';
+      const targets = it.policy_evidence && names.length
+        ? names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2}` : '')
+        : Array.isArray(it.selector?.agent_ids) ? names.length : '–';
       const evidence = { matched: 'In latest scan', absent: 'Absent from latest scan', unverified: 'Scan not conclusive' }[it.policy_evidence];
       const status = it.status || '–';
       tr.innerHTML = `
@@ -773,7 +775,7 @@
         <td>${owner ? `<code>${ctx.escapeHtml(owner)}</code>` : '<span class="status-muted">—</span>'}</td>
         <td class="status-muted">${ctx.escapeHtml(ctx.formatShortTime(it.created_at))}</td>
         <td>${it.cve ? `Patch <code>${ctx.escapeHtml(it.cve)}</code>` : `<code>${ctx.escapeHtml(it.action || '')}</code>`}</td>
-        <td>${ctx.escapeHtml(String(targets))}</td>
+        <td title="${ctx.escapeHtml(names.join(', '))}">${ctx.escapeHtml(String(targets))}</td>
         <td>${cronTargetProgress(it) || ctx.escapeHtml(status)}
           ${evidence ? `<div class="${it.policy_evidence === 'absent' ? 'status-warn' : 'status-muted'}">${evidence}</div>` : ''}</td>
         <td style="text-align:right;">
