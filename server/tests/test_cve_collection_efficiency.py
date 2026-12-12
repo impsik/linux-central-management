@@ -134,7 +134,8 @@ def test_only_matching_package_rows_are_loaded_and_version_comparisons_are_reuse
             result = super().execute(statement, *args, **kwargs)
             if getattr(statement, "is_select", False):
                 keys = tuple(result.keys())
-                if keys in (("host_id", "name", "version"), ("host_id", "name", "candidate_version")):
+                if keys in (("host_id", "name", "arch", "lookup_name", "version"),
+                            ("host_id", "name", "candidate_version")):
                     frozen = result.freeze()
                     target = loaded_packages if keys[-1] == "version" else loaded_updates
                     target.extend(frozen().all())

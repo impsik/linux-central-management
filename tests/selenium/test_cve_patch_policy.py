@@ -357,11 +357,28 @@ def test_cve_policy_and_cronjob_lists_filter_and_page_real_schedules(open_role_p
 
         Select(page.element("cron-filter-status")).select_by_value("scheduled")
         page.enter("cron-filter-search", hostname)
-        page.text("cron-list-summary", "1–15 of")
-        page.click("cron-list-next")
-        page.text("cron-list-summary", "16–")
-        page.enter("cron-filter-search", cve)
-        page.text("cronjobs-table", cve)
+        # Several CVEs can now share one scheduled transaction. Check the
+        # actual job IDs, even when the findings span more pages than the jobs.
+        expected = {str(row["cron_id"]) for row in schedules}
+        visible = set()
+        while True:
+            jobs = page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table tr[data-cron-id]")
+            assert 0 < len(jobs) <= 15
+            ids = {job.get_attribute("data-cron-id") for job in jobs}
+            assert not (visible & ids)
+            visible.update(ids)
+            if not page.element("cron-list-next").is_enabled():
+                break
+            page.click("cron-list-next")
+        assert expected <= visible
+        grouped = next((r for r in schedules if len(r.get("grouped_cves", [])) > 1), None)
+        member = grouped["grouped_cves"][-1] if grouped else cve
+        page.enter("cron-filter-search", member)
+        if grouped:
+            from selenium.webdriver.common.keys import Keys
+            selector = f'#cronjobs-table tr[data-cron-id="{grouped["cron_id"]}"] .patch-members summary'
+            page.wait(ec.element_to_be_clickable((By.CSS_SELECTOR, selector))).send_keys(Keys.ENTER)
+        page.text("cronjobs-table", member)
         assert len(page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table tr[data-cron-id]")) <= 15
 
         for width in (320, 1280):
