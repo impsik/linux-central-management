@@ -27,6 +27,7 @@ from .jobs import CVE_AUTO_PATCH, create_job_with_runs, fail_queued_cve_patches
 from .maintenance import is_action_guarded, is_within_maintenance_window, next_maintenance_window_start
 from .package_manager import package_manager_for_os
 from .package_names import sanitize_package_list
+from .policy_rules import evaluate, exception_for, weekday_start
 from .rbac import is_admin
 
 logger = logging.getLogger(__name__)
@@ -257,6 +258,8 @@ def dispatch_block_reason(policy: CVEPatchPolicy | None, cron: CronJob, now: dat
     if set(job_cves(payload)).intersection(policy.excluded_cves):
         return "CVE excluded by policy"
     targets = set((cron.selector or {}).get("agent_ids", []))
+    if any(exception_for(policy.options or {}, aid, cve, now) for aid in targets for cve in job_cves(payload)):
+        return "Active exception for a scheduled CVE"
     allowed = set(policy.apply_agent_ids) - set(policy.excluded_agent_ids)
     if not targets or not targets <= allowed:
         return "Targets outside the CVE patch policy scope"
@@ -400,7 +403,8 @@ def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime)
 
 
 def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], eligible: set[str], now: datetime) -> list[dict]:
-    night = next_policy_nightly_run(now, policy)
+    night = next_nightly_run(now, policy.timezone, policy.night_time)
+    seen = {(r["agent_id"], r["cve"]): r.get("first_seen") for r in (policy.report or {}).get("findings", [])}
     allow = set(policy.apply_agent_ids)
     excluded = set(policy.excluded_cves)
     owner = db.get(AppUser, policy.owner_id) if policy.mode == "apply" and policy.owner_id is not None else None
@@ -426,22 +430,28 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
                 if intel.get(source) is not None:
                     score, origin = intel[source], label
                     break
-        immediate = score >= policy.immediate_score if score is not None else entry.vendor_severity == "critical"
-        reason = (f"{origin} CVSS {score:g} {'≥' if immediate else '<'} {policy.immediate_score}"
-                  if score is not None else f"Vendor rating: {entry.vendor_severity or 'unrated'}")
+        action, weekday, hours, rule = evaluate(policy.options or {}, entry, score, policy.immediate_score, now)
+        immediate = action == "immediate"
+        evidence = f"{origin} CVSS {score:g}" if score is not None else f"Vendor rating: {entry.vendor_severity or 'unrated'}"
+        reason = f"{evidence} · {rule} · {action}"
+        first = seen.get((entry.agent_id, entry.cve)) or now.isoformat()
+        deadline = datetime.fromisoformat(first) + timedelta(hours=hours) if hours else None
         due = now if immediate else night
-        if immediate and guard and not is_within_maintenance_window(due):
+        if action == "weekly":
+            due = weekday_start(night, weekday, policy.timezone)
+        if guard and not is_within_maintenance_window(due):
             due = next_maintenance_window_start(due) or due
         decision = "immediate" if immediate and due <= now else "scheduled"
         row = dict(cve=entry.cve, agent_id=entry.agent_id, source=entry.source, severity=score,
-                   score_source=origin, reason=reason,
+                   score_source=origin, reason=reason, first_seen=first,
+                   deadline=deadline.isoformat() if deadline else None, action=action,
                    vendor_severity=entry.vendor_severity, packages=sorted(entry.packages), run_at=None)
-        if entry.cve in excluded:
+        if entry.cve in excluded or action == "excluded":
             decision = "excluded"
         elif not entry.has_fix:
             decision = "awaiting_fix"
-        elif score is None and not entry.vendor_severity:
-            decision = "review"
+        elif action in {"review", "report"}:
+            decision = action
         elif entry.agent_id not in eligible:
             decision = "awaiting_fresh_metadata"
         elif policy.mode == "apply" and not can_schedule:

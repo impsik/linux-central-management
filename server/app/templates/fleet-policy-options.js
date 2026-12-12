@@ -1,0 +1,125 @@
+(() => {
+  'use strict';
+  const defaults = [
+    {minimum: 9, action: 'immediate', hours: 2},
+    {minimum: 7, action: 'nightly', hours: 24},
+    {minimum: 4, action: 'weekly', hours: 168},
+    {minimum: 0, action: 'report', hours: 720},
+  ];
+  const actions = {immediate: 'Immediately', nightly: 'Nightly', weekly: 'Weekly', review: 'Manual review', report: 'Report only'};
+  const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+  const list = (root, selector) => Array.from(root.querySelectorAll(selector));
+  const field = (root, name) => root.querySelector('[data-field="' + name + '"]');
+  const val = (root, name) => field(root, name).value;
+  const control = (parent, name, title, type, value, props = {}) => {
+    const label = document.createElement('label');
+    label.textContent = title;
+    const input = document.createElement(typeof type === 'string' ? 'input' : 'select');
+    if (typeof type === 'string') input.type = type;
+    else for (const [key, text] of Object.entries(type)) input.add(new Option(text, key));
+    input.className = 'host-search';
+    input.dataset.field = name;
+    input.required = true;
+    Object.assign(input, props);
+    if (value != null) input.value = value;
+    label.append(input);
+    parent.append(label);
+    return input;
+  };
+  function row(parent, kind) {
+    const el = document.createElement('div');
+    el.className = 'policy-grid ' + kind;
+    parent.append(el);
+    return el;
+  }
+  function button(parent, text, click) {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.textContent = text;
+    el.className = 'btn';
+    el.addEventListener('click', click);
+    parent.append(el);
+  }
+  window.guardianPolicyOptions = (root, hosts, options = {}) => {
+    if (!root.childElementCount) root.innerHTML = `<details class="policy-options">
+                    <summary>Risk profiles &amp; maintenance windows</summary>
+                    <p class="status-muted">Profiles override the immediate threshold for scored CVEs on matching hosts. The first matching band wins. Enter descending thresholds ending at zero. Weekly and nightly runs use the configured local time. Target hours are advisory.</p>
+                    <p class="status-muted">Without a numeric score only a Critical vendor rating triggers immediate installation. Profiles never approve hosts.</p>
+                    <div data-profiles></div>
+                    <button class="btn" type="button" data-add-profile>Add profile</button>
+                  </details>
+                  <details class="policy-options">
+                    <summary>Temporary exceptions</summary>
+                    <p class="status-muted">Skip a specific CVE on one host until expiry. Other updates may also fix it as a side effect.</p>
+                    <div data-exceptions></div>
+                    <button type="button" class="btn" data-add-exception>Add exception</button>
+                  </details>`;
+    const profiles = root.querySelector('[data-profiles]');
+    const exceptions = root.querySelector('[data-exceptions]');
+    const names = Object.fromEntries(hosts.map(h => [h.agent_id, h.hostname + (h.ip_address ? ' · ' + h.ip_address : '')]));
+    profiles.replaceChildren();
+    exceptions.replaceChildren();
+    function profile(p) {
+      const group = document.createElement('section');
+      group.className = 'policy-profile';
+      profiles.append(group);
+      const header = row(group, 'profile-header');
+      control(header, 'name', 'Profile', 'text', p.name, {maxLength:128});
+      const scope = control(header, 'scope', 'Applies to', {group:'Specific hosts', all:'All other hosts'}, p.agents.length ? 'group':'all');
+      control(header, 'weekday', 'Weekly start day', days, p.weekday);
+      control(header, 'unknown', 'No risk rating', {review:'Manual review', report:'Report only'}, p.unknown);
+      const choices = row(group, 'profile-choices');
+      for (const [aid, name] of Object.entries(names)) {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        Object.assign(input, {type:'checkbox', value:aid, checked:p.agents.includes(aid)});
+        label.append(input, document.createTextNode(name));
+        choices.append(label);
+      }
+      const update = () => {
+        choices.hidden = scope.value === 'all';
+        scope.setCustomValidity(!choices.hidden && !choices.querySelector('input:checked') ? 'Select at least one host.' : '');
+      };
+      scope.onchange = choices.onchange = update;
+      update();
+      for (const band of p.bands) {
+        const cells = row(group, 'policy-band');
+        control(cells, 'minimum', 'CVSS from', 'number', band.minimum, {min:0,max:10,step:0.1});
+        control(cells, 'action', 'Action', actions, band.action);
+        control(cells, 'hours', 'Target hours', 'number', band.hours, {min:1,max:8760});
+      }
+      button(group, 'Remove profile', () => group.remove());
+    }
+    function exception(e) {
+      const cells = row(exceptions, 'policy-exception');
+      control(cells, 'cve', 'CVE ID', 'text', e.cve, {placeholder:'CVE-2026-1234', maxLength:64});
+      control(cells, 'agent', 'Host', {'':'Choose a host', ...names}, e.agent);
+      control(cells, 'reason', 'Reason', 'text', e.reason, {maxLength:128});
+      const stamp = e.until ? new Date(e.until) : null;
+      const date = stamp && new Date(stamp.getTime() - stamp.getTimezoneOffset()*60000).toISOString().slice(0,16);
+      control(cells,'until','Until · browser time','datetime-local',date);
+      if (e.actor) {
+        const note = document.createElement('small');
+        note.textContent = (stamp < new Date() ? 'Expired · ' : 'Approved by ') + e.actor;
+        cells.append(note);
+      }
+      button(cells, 'Remove exception', () => cells.remove());
+    }
+    for (const p of options.profiles || []) profile(p);
+    for (const e of options.exceptions || []) exception(e);
+    root.querySelector('[data-add-profile]').onclick = () => profile({agents:[''],name:'',weekday:6,bands:defaults});
+    root.querySelector('[data-add-exception]').onclick = () => exception({});
+    return () => ({
+      ...options,
+      profiles:list(profiles,'.policy-profile').map(p => ({
+        name:val(p,'name'), weekday:Number(val(p,'weekday')), unknown:val(p,'unknown'),
+        agents:val(p,'scope') === 'all' ? [] : list(p,'.profile-choices input:checked').map(i => i.value),
+        bands:list(p,'.policy-band').map(b => ({minimum:Number(val(b,'minimum')),action:val(b,'action'),hours:Number(val(b,'hours'))})),
+      })),
+      exceptions:list(exceptions,'.policy-exception').map(e => ({
+        cve:val(e,'cve').trim().toUpperCase(), agent:val(e,'agent'), reason:val(e,'reason'),
+        until:new Date(val(e,'until')).toISOString(),
+      })),
+    });
+  };
+})();

@@ -683,3 +683,30 @@ def test_grouped_decision_has_one_schedule_and_verified_history(db, monkeypatch)
     for cve in ids:
         assert list_cve_patch_history(db, admin, cve, limit=10)["items"][0]["cve"] == cve
     assert list_cve_patch_history(db, admin, "", limit=10)["total"] == 2
+
+
+def test_profiles_and_exception_expiry(db):
+    from app.models import CVEPatchPolicy
+    from app.services.cve_patch_policy import Candidate, _plan
+    from app.services.policy_rules import Options
+    from pydantic import ValidationError
+
+    now = datetime(2026, 12, 12, 21, tzinfo=timezone.utc)
+    policy = db.get(CVEPatchPolicy, 1)
+    bands = [{"minimum": score, "action": action, "hours": 24}
+             for score, action in [(9, "immediate"), (7, "nightly"), (4, "weekly"), (0, "report")]]
+    profile = {"agents": ["a"], "name": "Canary", "bands": bands, "weekday": 0}
+    with pytest.raises(ValidationError):
+        Options(profiles=[profile, profile])
+    policy.options = Options(profiles=[profile]).model_dump(mode="json")
+    def plan(score):
+        item = Candidate("a", "CVE-2026-103242", "test", score, packages={"rpm"}, has_fix=True)
+        return _plan(db, policy, [item], {"a"}, now)[0]
+    assert [plan(n)["action"] for n in (9.1, 9.0, 8.9, 6.9, 0, None)] == [
+        "immediate", "immediate", "nightly", "weekly", "report", "review"]
+    assert datetime.fromisoformat(plan(6)["run_at"]).weekday() == 0
+    policy.options["exceptions"] = [dict(agent="a", cve="CVE-2026-103242", actor="admin",
+                                         reason="QA", until=(now + timedelta(seconds=1)).isoformat())]
+    assert plan(9)["decision"] == "excluded"
+    now += timedelta(seconds=1)
+    assert plan(9)["decision"] == "immediate"

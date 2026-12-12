@@ -23,6 +23,7 @@ from ..services.cve_patch_policy import (
 from ..services.cve_schedule_cleanup import CLEANUP_ACTION
 from ..services.db_utils import transaction
 from ..services.jobs import CVE_AUTO_PATCH
+from ..services.policy_rules import Options
 from ..services.rbac import require_admin
 
 router = APIRouter(prefix="/cve-patch-policy", tags=["cve-patch-policy"])
@@ -35,6 +36,7 @@ class PolicyConfig(BaseModel):
     mode: Literal["disabled", "dry-run", "apply"]
     timezone: str = Field(min_length=1, max_length=64)
     night_time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    options: Options = Field(default_factory=Options)
     immediate_score: int = Field(ge=1, le=10)
     apply_agent_ids: list[ShortText] = Field(default_factory=list, max_length=1000)
     excluded_agent_ids: list[ShortText] = Field(default_factory=list, max_length=1000)
@@ -137,11 +139,13 @@ def save_policy(body: PolicyConfig, request: Request, db: Session = Depends(get_
         raise HTTPException(422, "Provide the host selection explicitly")
     if body.mode == "apply" and allowed & excluded:
         raise HTTPException(422, "A host cannot be approved and excluded at the same time")
-    if allowed or excluded:
-        known = set(db.scalars(select(Host.agent_id).where(Host.agent_id.in_(allowed | excluded))))
-        if (allowed | excluded) - known:
+    scoped = {aid for p in body.options.profiles for aid in p.agents}
+    scoped.update(e.agent for e in body.options.exceptions)
+    if allowed or excluded or scoped:
+        known = set(db.scalars(select(Host.agent_id).where(Host.agent_id.in_(allowed | excluded | scoped))))
+        if (allowed | excluded | scoped) - known:
             raise HTTPException(422, "The policy contains unknown hosts. Refresh the host list.")
-    config = body.model_dump(exclude={"revision"})
+    config = body.model_dump(mode="json", exclude={"revision", "options"})
     # Clearing the final approval is an explicit pause. Dry run would scan
     # every non-excluded host and still display proposed schedules.
     if body.mode == "apply" and not allowed:
@@ -156,6 +160,17 @@ def save_policy(body: PolicyConfig, request: Request, db: Session = Depends(get_
             raise HTTPException(503, "CVE patch policy has not been initialized")
         if body.revision != policy.revision:
             raise HTTPException(409, "The policy changed. Refresh and retry.")
+        if "options" in body.model_fields_set:
+            options = body.options.model_dump(mode="json", exclude_defaults=True)
+            existing = (policy.options or {}).get("exceptions", [])
+            for item in options.get("exceptions", []):
+                old = next((e for e in existing if all(e.get(k) == item[k] for k in ("agent", "cve", "until", "reason"))), None)
+                if old is None and datetime.fromisoformat(item["until"]) <= now:
+                    raise HTTPException(422, "New exceptions must expire in the future")
+                item["actor"] = old["actor"] if old else user.username
+            for profile in options.get("profiles", []):
+                profile.setdefault("unknown", "review")
+            config["options"] = options
         if any(getattr(policy, key) != value for key, value in config.items()) or (
             config["mode"] == "apply" and policy.owner_id != user.id
         ):
@@ -188,7 +203,7 @@ def download_report(db: Session = Depends(get_db), user: AppUser = Depends(_requ
     policy = db.get(CVEPatchPolicy, POLICY_ID)
     if policy is None:
         raise HTTPException(503, "CVE patch policy has not been initialized")
-    report = {"policy": PolicyConfig.model_validate(policy, from_attributes=True).model_dump(),
+    report = {"policy": PolicyConfig.model_validate(policy, from_attributes=True).model_dump(mode="json"),
               **_report(db, policy)}
     return JSONResponse(report, headers={
         "Content-Disposition": 'attachment; filename="cve-patch-report.json"',

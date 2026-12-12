@@ -2680,3 +2680,12 @@ html:has(#hosts-table-tab.active) {
 .firewall-clock:not([hidden]) { display: flex; align-items: center; gap: 12px; }
 .firewall-clock progress { flex: 1; min-width: 0; accent-color: var(--primary); }
 .firewall-clock [role=timer] { font-variant-numeric: tabular-nums; }
+
+.policy-options { border:1px solid var(--border); padding:12px; margin:12px 0; border-radius:6px; }
+.policy-options summary, #cve-policy-decisions summary { cursor:pointer; color:var(--primary); }
+.policy-grid:not([hidden]) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr)); gap:10px; align-items:end; margin:10px 0; }
+.policy-grid label { display:grid; gap:4px; font-size:0.88rem; min-width:0; }
+.policy-grid .host-search { width:100%; min-width:0; box-sizing:border-box; }
+.profile-choices label { display:flex; align-items:center; overflow-wrap:anywhere; }
+.policy-profile, .policy-exception { border-left:3px solid var(--primary); padding:4px 12px; margin-bottom:12px; }
+#cve-policy-decisions details[open] { min-width:min(220px,40vw); max-width:32ch; white-space:normal; overflow-wrap:anywhere; }

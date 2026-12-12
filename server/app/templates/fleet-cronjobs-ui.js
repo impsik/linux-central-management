@@ -49,7 +49,7 @@
     immediate: 'Immediate', scheduled: 'Scheduled', excluded: 'Excluded',
     dispatch_pending: 'Awaiting dispatch', missed_window: 'Dispatch window missed',
     dispatched: 'Dispatched', retry_held: 'Retry deferred',
-    awaiting_fix: 'Waiting for an available fix', review: 'Risk rating needs review',
+    awaiting_fix: 'Waiting for an available fix', review: 'Manual review', report: 'Report only',
     awaiting_fresh_metadata: 'Waiting for current package metadata', owner_unavailable: 'Policy owner unavailable',
     outside_apply_scope: 'Host outside apply scope',
     deferred: 'Waiting for next planning pass', ready: 'Ready', offline: 'Offline', unsupported: 'Unsupported OS',
@@ -212,7 +212,8 @@
         const risk = row.severity == null ? '' : 'CVSS ' + row.severity;
         const related = (row.grouped_cves || []).filter(id => id !== row.cve);
         const why = row.reason ? `<details><summary>Why?</summary>
-          <div>${esc(row.reason)}</div><div>${esc(row.source || '')}</div>
+          <div>${esc(row.reason)}</div>
+          ${row.deadline ? '<div>Target · ' + esc(formatInTimezone(row.deadline, timezone)) + '</div>' : ''}<div>${esc(row.source || '')}</div>
           ${related.length ? '<div>Same transaction · ' + esc(related.join(', ')) + '</div>' : ''}</details>` : '';
         return `<tr data-decision="${esc(row.decision)}">
           <td><a href="${url}${encodeURIComponent(row.cve)}" target="_blank" rel="noopener noreferrer"><code>${esc(row.cve)}</code></a></td><td>${esc(host?.hostname || row.agent_id)}</td>
@@ -307,6 +308,7 @@
     const activeModeNote = byId('active-mode');
     const hostList = byId('hosts');
     const form = byId('form');
+    let readOptions;
     let revision;
     let generatedAt;
     let scannerEnabled = false;
@@ -524,6 +526,7 @@
         byId('zone').value = config.timezone;
         byId('excluded-cves').value = config.excluded_cves.join('\n');
         renderHostChoices(data.hosts, config);
+        readOptions = window.guardianPolicyOptions?.(byId("options"), data.hosts, config.options);
         updateHelp();
       }
       byId('fields').disabled = saving;
@@ -586,12 +589,16 @@
       mode.dispatchEvent(new Event('change'));
       form.requestSubmit();
     });
+    form.addEventListener('invalid', event => {
+      const section = event.target.closest('details');
+      if (section) section.open = true;
+    }, true);
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (saving || requestingScan) return;
       const choices = new FormData(form);
       const body = {
-        revision, mode: mode.value, immediate_score: Number(byId('threshold').value),
+        options: readOptions?.(), revision, mode: mode.value, immediate_score: Number(byId('threshold').value),
         night_time: byId('time').value, timezone: byId('zone').value.trim(),
         apply_agent_ids: choices.getAll('apply_agent_ids'), excluded_agent_ids: choices.getAll('excluded_agent_ids'),
         excluded_cves: byId('excluded-cves').value.trim().split(/\s+/).filter(Boolean),
