@@ -265,6 +265,23 @@ def test_firewall_management_scan(page):
     assert not page.element("firewall-management-port").is_enabled()
 
 
+def cancel_test_schedule(page, row):
+    # The policy report can resize during polling. Re-find the named test
+    # row and wait for an unobstructed native click, even at the viewport edge.
+    def ready(driver):
+        return driver.execute_script("""
+            const row = document.evaluate(arguments[0], document, null,
+                XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+            const button = row?.querySelector('button[data-cancel-id]');
+            if (!button || button.disabled) return null;
+            button.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+            const rect = button.getBoundingClientRect();
+            const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            return button.contains(top) ? button : null;
+        """, row[1])
+    page.wait(ready, message="Cancel button is obscured").click()
+
+
 def test_automation_host_picker_and_schedule(page):
     page.nav("nav-cronjobs", "cronjobs-tab")
     Select(page.element("cron-schedule-kind")).select_by_value("weekly")
@@ -311,7 +328,7 @@ def test_automation_host_picker_and_schedule(page):
         assert "scheduled" in scheduled.text and "inventory-now" in scheduled.text
         assert scheduled.find_elements(By.TAG_NAME, "td")[5].text == "1"
     finally:
-        scheduled.find_element(By.CSS_SELECTOR, "button[data-cancel-id]").click()
+        cancel_test_schedule(page, row)
     page.text("toast-container", "Cronjob canceled")
     page.wait(ec.invisibility_of_element_located(row), message="Canceled test schedule is still listed")
 
@@ -351,7 +368,7 @@ def test_automation_can_schedule_a_cve_with_maintenance_reboot_notice(open_role_
             assert "scheduled" in scheduled.text
             assert scheduled.find_elements(By.TAG_NAME, "td")[5].text == "1"
         finally:
-            scheduled.find_element(By.CSS_SELECTOR, "button[data-cancel-id]").click()
+            cancel_test_schedule(page, row)
         page.wait(ec.invisibility_of_element_located(row))
 
 
