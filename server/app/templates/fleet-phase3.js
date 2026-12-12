@@ -218,13 +218,33 @@
     }
   }
 
+  // Keep the text safe for both static labels and values from the search form.
+  function activityCopy(title, detail) {
+    return '<span class="activity-copy"><strong>' + escapeHtml(title) +
+      '</strong><span class="activity-detail">' + escapeHtml(detail) + '</span></span>';
+  }
+
+  // Existing status regions retain their request-specific completion/clear logic.
+  function showActivity(status, title, detail) {
+    if (!status) return;
+    status.classList?.toggle('is-busy', true);
+    status.innerHTML = activityCopy(title, detail);
+  }
+
+  // Lists and tables replace this entire node with the result or error.
+  function activityNotice(title, detail = 'Results will appear here automatically.') {
+    return '<span class="scan-notice is-busy" role="status" aria-atomic="true">' +
+      activityCopy(title, detail) + '</span>';
+  }
+
   function setTableState(tbody, colspan, kind, message) {
     if (!tbody) return;
     const esc = typeof w.escapeHtml === 'function'
       ? w.escapeHtml
       : function (s) { return String(s == null ? '' : s); };
     const color = kind === 'error' ? 'var(--danger)' : 'var(--muted-2)';
-    tbody.innerHTML = '<tr><td colspan="' + String(colspan) + '" style="text-align:center;color:' + color + ';">' + esc(message) + '</td></tr>';
+    const content = kind === 'loading' ? activityNotice(message) : esc(message);
+    tbody.innerHTML = '<tr><td colspan="' + String(colspan) + '" style="text-align:center;color:' + color + ';">' + content + '</td></tr>';
   }
 
   function bindSortableHeader(id, handler) {
@@ -1027,6 +1047,8 @@
   w.formatTimeLabel = w.formatTimeLabel || formatTimeLabel;
   w.describeServiceAutostart = describeServiceAutostart;
   w.setButtonBusy = setButtonBusy;
+  w.showActivity = showActivity;
+  w.activityNotice = activityNotice;
   w.setTableState = setTableState;
   w.bindSortableHeader = bindSortableHeader;
   w.updateReportSortIndicators = updateReportSortIndicators;

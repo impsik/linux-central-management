@@ -73,6 +73,9 @@ class RebootCheck(BaseModel):
 
 
 class CVEAutoPatchResult(BaseModel):
+    preflight_ok: bool | None = None
+    health_ok: bool | None = None
+    verified_cves: list[str] = Field(default_factory=list, max_length=31)
     outcome: Literal["applied", "awaiting_fix", "no_change", "unconfirmed", "failed"]
     summary: str = ""
     manager: Literal["dpkg", "rpm", ""]

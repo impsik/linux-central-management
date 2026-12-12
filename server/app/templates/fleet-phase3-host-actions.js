@@ -204,7 +204,8 @@
       const buttons = [dryBtn, applyBtn].filter(Boolean);
       try {
         buttons.forEach((btn) => { btn.disabled = true; });
-        if (statusEl) statusEl.textContent = dryRun ? 'Checking cleanup…' : 'Running cleanup…';
+        w.showActivity(statusEl, dryRun ? 'Checking cleanup…' : 'Running cleanup…',
+          dryRun ? 'Estimating how much space can be freed.' : 'The cleanup summary will appear below.');
         if (outputEl) {
           outputEl.style.display = 'block';
           outputEl.textContent = '';
@@ -233,6 +234,7 @@
         }
         if (typeof w.showToast === 'function') w.showToast(msg, 'error');
       } finally {
+        statusEl?.classList?.remove('is-busy');
         buttons.forEach((btn) => { btn.disabled = false; });
       }
     }
@@ -328,7 +330,8 @@
       updateOwnerChoices(original.owner);
       const canManage = canManageHostAssignments(ctx);
       for (const control of [name, team, owner]) control.disabled = !canManage;
-      ownerStatus.textContent = canManage ? 'Loading active users…' : 'An administrator can change the display name, team and owner.';
+      if (canManage) ownerStatus.innerHTML = w.activityNotice('Loading active users…', 'Available owners will appear in the list.');
+      else ownerStatus.textContent = 'An administrator can change the display name, team and owner.';
       const envList = document.getElementById('host-meta-env-list');
       envList.replaceChildren();
       Object.entries(labels.env_vars || {}).forEach(([key, value]) => appendEnvRow(key, value));

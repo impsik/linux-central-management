@@ -52,9 +52,14 @@
       return Array.from(bodyEl.querySelectorAll('input[data-user-agent-id]:enabled:checked'));
     }
 
-    function setStatus(message) {
+    function setStatus(message, busy = false, detail = 'Account status will refresh automatically.') {
       if (!statusEl) return;
-      statusEl.textContent = message;
+      if (busy) {
+        window.showActivity(statusEl, message, detail);
+      } else {
+        statusEl.classList?.toggle('is-busy', false);
+        statusEl.textContent = message;
+      }
       statusEl.hidden = !message;
     }
 
@@ -124,10 +129,12 @@
         return;
       }
       const request = ++searchRequest;
-      const message = liveScan ? 'Refreshing live…' : 'Searching…';
-      bodyEl.innerHTML = `<tr><td colspan="8" class="status-muted" style="text-align:center;">${message}</td></tr>`;
+      const message = liveScan ? 'Scanning online hosts…' : 'Searching accounts…';
+      bodyEl.innerHTML = '';
       updateActionState();
-      setStatus(message);
+      setStatus(message, true, liveScan
+        ? `Checking the current status of accounts matching “${username}”.`
+        : `Looking for accounts matching “${username}” in the saved inventory.`);
       try {
         const qs = new URLSearchParams({
           username,
@@ -173,7 +180,7 @@
       actionInProgress = true;
       searchControls.forEach(control => { control.disabled = true; });
       updateActionState();
-      setStatus(`${label} job queueing…`);
+      setStatus(`${label} job queueing…`, true);
       try {
         const r = await fetch(`/reports/user-presence/${encodeURIComponent(action)}`, {
           method: 'POST',
@@ -186,7 +193,7 @@
         }
         const data = await r.json();
         const skipped = Array.isArray(data.skipped_offline) && data.skipped_offline.length ? `; skipped offline: ${data.skipped_offline.join(', ')}` : '';
-        setStatus(`${label} queued for ${data.targets?.length || 0} host(s)${skipped}`);
+        setStatus(`${label} queued for ${data.targets?.length || 0} host(s)${skipped}`, true);
         const summary = await waitForJobDone(data.job_id);
         const refreshed = await searchUsers(false, true, Array.isArray(data.targets) ? data.targets : agentIds);
         const result = summary.done

@@ -5,7 +5,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import case, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -121,6 +121,8 @@ def build_agent_job_payload(job: Job, agent_id: str) -> dict:
     if job_type in {"cve-check", "cve-upgrade", CVE_AUTO_PATCH}:
         out["cve"] = payload.get("cve") or payload.get("package_name") or ""
 
+    if job_type == CVE_AUTO_PATCH and payload.get("related_cves"):
+        out["related_cves"] = payload["related_cves"]
     if job_type in (CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT):
         out["run_before_unix"] = payload.get("run_before_unix", 0)
     if job_type == CVE_MAINTENANCE_REBOOT:
@@ -145,9 +147,21 @@ def build_agent_job_payload(job: Job, agent_id: str) -> dict:
         out["service_name"] = payload.get("username") or payload.get("service_name") or ""
 
     if job_type == "firewall-control":
+        # Old agents reject trial-prefixed actions instead of silently applying
+        # permanent changes without a watchdog.
+        if payload.get("trial_id"):
+            out["trial_id"] = payload["trial_id"]
+        if payload.get("action") not in ("confirm", "rollback"):
+            created = job.created_at
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            out["run_before_unix"] = int(created.timestamp()) + 120
+            out["action"] = "trial-" + payload["action"]
+        else:
+            out["action"] = payload["action"]
         if payload.get("action") == "delete-rules":
             out["rules"] = (payload.get("rules_by_agent") or {}).get(agent_id, [])
-        for key in ("action", "port", "protocol", "source", "service"):
+        for key in ("port", "protocol", "source", "service"):
             if payload.get(key) is not None:
                 out[key] = payload.get(key)
 
@@ -208,7 +222,12 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
             continue
 
         retry_count = int(getattr(run, "retry_count", 0) or 0)
-        if job_type == "pkg-autoremove":
+        if job_type == "firewall-control":
+            run.status = "failed"
+            run.finished_at = now
+            run.error = "Firewall result unavailable. Scan again before making a new change."
+            failed += 1
+        elif job_type == "pkg-autoremove":
             run.status = "failed"
             run.finished_at = now
             run.error = "The cleanup result could not be confirmed. Run a new preview before trying again."
@@ -306,7 +325,9 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
             select(JobRun, Job)
             .join(Job, Job.id == JobRun.job_id)
             .where(JobRun.agent_id == agent_id, JobRun.status == "queued")
-            .order_by(Job.created_at.asc())
+            .order_by(case(((Job.job_type == "firewall-control") &
+                            Job.payload["action"].as_string().in_(("confirm", "rollback")), 0),
+                           else_=1), Job.created_at.asc())
             .limit(1)
         )
         if job_key:

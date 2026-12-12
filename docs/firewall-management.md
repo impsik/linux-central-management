@@ -1,12 +1,31 @@
 # Firewall management
 
-Update both the Master and managed agents from the checkout containing these
-features. Running `INSTALL_REF=cleanup ./install.sh` updates the Master and then
-attempts to update registered agents using the Master's existing SSH access and
-passwordless sudo. Check its per-host update report: unreachable nodes or nodes
-without SSH/sudo access still need attention. Older agents may not support the
-saved-rule and exact-removal workflow. A release number can be the same for
-different builds; the updater compares binary hashes.
+[Update the portal and agents](installation.md#update-an-existing-installation) together.
+The standard root agent and systemd are required for automatic recovery. Older
+agents reject protected actions. Scanning is still available.
+
+## Test access and confirm within 60 seconds
+
+When you add, edit or remove rules, or enable or disable a firewall, each host
+saves its configuration and starts an independent local watchdog before applying
+the change. Select **Edit** beside a supported rule to change its source, action
+and port or service. The two steps of an edit share one backup.
+
+1. Open a **new** connection to the affected service from the intended client.
+   An existing SSH session can remain open even if new connections fail.
+2. Select **Access works · Keep changes** for that host while the timer is
+   running. Wait for the agent to acknowledge the confirmation.
+3. If access fails, select **Revert now** or let the timer expire. Closing the
+   tab does not confirm the change. The agent starts recovery after 60 seconds
+   without confirmation, even when the portal is unreachable. Scan again to
+   verify the result after reconnecting.
+
+The agent serializes changes on each host. Avoid concurrent edits from other
+tools during the confirmation window. Recovery restores UFW user rules for
+both IP families or the affected firewalld zones' services, ports and rich
+rules, plus the previous firewall state. Custom runtime configuration outside
+these stores can be lost when stopping firewalld. Keep an independent access
+path for hosts using custom policies.
 
 ## Choose a port or a firewall profile
 

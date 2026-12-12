@@ -191,3 +191,30 @@ func rollingDebianCandidate(policy string, origins map[string]string, preferred 
 	}
 	return candidate, suite
 }
+
+// Debian testing and unstable images can share the same VERSION_CODENAME.
+// Override it only if the local index identifies a single Debian rolling suite.
+// Mixed hosts still resolve every candidate from its repository before patching.
+func DebianInventorySuite(ctx context.Context, fallback string) string {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	policy, err := aptPolicy(ctx)
+	if err != nil {
+		return fallback
+	}
+	return inventorySuite(policy, fallback)
+}
+
+func inventorySuite(policy, fallback string) string {
+	var only string
+	for _, suite := range debianRollingOrigins(policy) {
+		if only != "" && only != suite {
+			return fallback
+		}
+		only = suite
+	}
+	if only != "" {
+		return only
+	}
+	return fallback
+}

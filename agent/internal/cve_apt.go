@@ -33,6 +33,11 @@ func PlanAptCVE(ctx context.Context, client *http.Client, serverURL, token, cve 
 	return planAptCVE(ctx, client, serverURL, token, cve, RollingDebianCVERelease(), true)
 }
 
+// PlanRelatedAptCVE reuses the index refreshed by the primary CVE.
+func PlanRelatedAptCVE(ctx context.Context, client *http.Client, serverURL, token, cve string) (AptCVEPlan, error) {
+	return planAptCVE(ctx, client, serverURL, token, cve, RollingDebianCVERelease(), false)
+}
+
 func planAptCVE(ctx context.Context, client *http.Client, serverURL, token, cve, rollingRelease string, refresh bool) (AptCVEPlan, error) {
 	plan := AptCVEPlan{}
 	if !cveIDPattern.MatchString(cve) {

@@ -130,6 +130,7 @@ class HostCVEStatus(Base):
     )
 
 class CVEPatchPolicy(Base):
+    options = Column(JSON, nullable=False, default=dict)
     __tablename__ = "cve_patch_policy"
 
     id = Column(Integer, primary_key=True)
@@ -680,3 +681,25 @@ class HostEnrollment(Base):
     created_by = Column(String, nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     used_at = Column(DateTime(timezone=True))
+
+
+class PolicyAdvisory(Base):
+    __tablename__ = "policy_advisories"
+    cve = Column(String(64), primary_key=True)
+    data = Column(JSON, nullable=False)
+    checked_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class VerifiedRelatedFix(Base):
+    __tablename__ = "verified_related_fixes"
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id = Column(Uuid(as_uuid=True), ForeignKey("job_runs.id", ondelete="CASCADE"), nullable=False)
+    cve = Column(String(64), nullable=False)
+    __table_args__ = (UniqueConstraint("run_id", "cve"),)
+
+
+class PolicySummary(Base):
+    __tablename__ = "policy_summaries"
+    day = Column(String(10), primary_key=True)
+    data = Column(JSON, nullable=False)
+    delivery = Column(JSON, nullable=False, default=dict)

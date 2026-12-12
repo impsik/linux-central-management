@@ -20,6 +20,9 @@
 
   let packageListRequest = 0;
   let packageInfoRequest = 0;
+  let inventory = null;
+  let openDetails = null;
+  let selectedArch = '';
   const packageOperations = new Map();
 
   function getState(ctx) {
@@ -168,7 +171,7 @@
       const card = event.target;
       if (event.key === 'Enter') {
         event.preventDefault();
-        if (!event.repeat) void selectPackage(ctx, card.dataset.pkg);
+        if (!event.repeat) void selectPackage(ctx, card.dataset.pkg, card.dataset.arch);
       } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         const next = event.key === 'ArrowDown' ? card.nextElementSibling : card.previousElementSibling;
@@ -198,7 +201,7 @@
       syncClearVisibility();
       if (packageList && isPackagesOpen(ctx, st.currentAgentId)) {
         packageListRequest++;
-        packageList.innerHTML = '<div class="loading">Loading packages...</div>';
+        packageList.innerHTML = w.activityNotice('Loading packages…', 'Installed versions and available updates will appear below.');
         document.getElementById('packages-meta').textContent = '';
       }
       if (st.packagesSearchTimer) clearTimeout(st.packagesSearchTimer);
@@ -402,6 +405,7 @@
 
     dialog.addEventListener('close', () => {
       ++request;
+      status.classList?.remove('is-busy');
       preview = null;
     });
 
@@ -411,7 +415,8 @@
       const id = ++request;
       preview = null;
       host.textContent = document.querySelector('#packages-tab .host-context-name')?.textContent || agentId;
-      status.textContent = 'Checking which dependencies are no longer needed…';
+      w.showActivity(status, 'Checking which dependencies are no longer needed…',
+        'You can review the list before confirming removal.');
       plan.hidden = true;
       plan.textContent = '';
       confirm.hidden = true;
@@ -447,6 +452,8 @@
           status.textContent = `Could not preview removal. ${error.message}`;
           close.textContent = 'Close';
         }
+      } finally {
+        if (id === request) status.classList?.remove('is-busy');
       }
     });
 
@@ -455,7 +462,7 @@
       const { agentId, jobId, packages } = preview;
       confirm.disabled = true;
       close.disabled = true;
-      status.textContent = 'Confirming removal…';
+      w.showActivity(status, 'Confirming removal…', 'The package manager will verify the selected dependencies.');
       try {
         const queued = await post(agentId, 'apply', { preview_job_id: jobId, confirmed: true });
         close.disabled = false;
@@ -469,6 +476,7 @@
         });
       } catch (error) {
         if (dialog.open) {
+          status.classList?.remove('is-busy');
           status.textContent = `Could not confirm removal. ${error.message}`;
           confirm.disabled = false;
         }
@@ -496,7 +504,7 @@
       w.__updatePkgActionControls?.();
     }
     if (!focusedPackage(listEl)) {
-      listEl.innerHTML = '<div class="loading">Loading packages...</div>';
+      listEl.innerHTML = w.activityNotice('Loading packages…', 'Installed versions and available updates will appear below.');
       metaEl.textContent = '';
     }
 
@@ -541,13 +549,17 @@
       const total = data.total ?? pkgs.length;
       const collectedAt = data.collected_at;
       const updatesCheckedAt = data.updates_checked_at;
-      w.__lastPackagesList = pkgs;
+      const rpmMissing = data.package_manager === 'rpm' && !data.rpm_cves_checked_at;
+      inventory = { agentId, pkgs, rpmMissing, scheduled: data.scheduled_cves || {} };
 
       metaEl.textContent = `Showing ${pkgs.length} of ${total}${collectedAt ? ` (inventory: ${new Date(collectedAt).toLocaleString()})` : ''}${updatesCheckedAt ? ` • updates checked: ${new Date(updatesCheckedAt).toLocaleString()}` : ''}.`;
 
+      if (rpmMissing) metaEl.textContent += ' No recent DNF CVE scan available.';
       const current = getState(ctx);
-      const activePackage = pkgs.some(p => p.name === current.currentPackageName) ? current.currentPackageName : null;
-      if (current.currentPackageName && !activePackage) {
+      const activePackage = pkgs.find(p => p.name === current.currentPackageName && (!selectedArch || p.arch === selectedArch));
+      if (activePackage && openDetails?.agentId === agentId && openDetails.pkgName === activePackage.name) {
+        renderPackageInfo(openDetails);
+      } else if (current.currentPackageName && !activePackage) {
         setState(ctx, { currentPackageName: null });
         hidePackageInfo();
       }
@@ -555,6 +567,7 @@
       const focused = focusedPackage(listEl);
       if (!pkgs.length) {
         const message = !data.collected_at ? 'No package inventory available yet'
+          : st.packagesCvesOnly && rpmMissing ? 'CVE results unavailable until the next successful DNF scan'
           : st.packagesCvesOnly ? 'No packages with CVEs match the current filters'
             : 'No packages match your search';
         listEl.innerHTML = `<div class="empty-state">${message}</div>`;
@@ -574,7 +587,7 @@
         const name = w.escapeHtml(p.name || '');
         const version = w.escapeHtml(p.version || '');
         const arch = w.escapeHtml(p.arch || '');
-        const isActive = activePackage === p.name;
+        const isActive = activePackage === p;
         const up = !!p.update_available;
         const cand = p.candidate_version ? w.escapeHtml(p.candidate_version) : '';
         const checked = selected.has(p.name);
@@ -606,7 +619,7 @@
           const pkgName = card.getAttribute('data-pkg');
           if (!pkgName) return;
           focusPackage(listEl, card);
-          void selectPackage(ctx, pkgName);
+          void selectPackage(ctx, pkgName, card.dataset.arch);
         });
       });
 
@@ -642,18 +655,20 @@
     });
   }
 
-  async function selectPackage(ctx, pkgName) {
+  async function selectPackage(ctx, pkgName, arch = '') {
     const st = getState(ctx);
     if (!st.currentAgentId) return;
+    selectedArch = arch;
     setState(ctx, { currentPackageName: pkgName });
     document.querySelectorAll('.package-card').forEach(el => {
-      el.classList.toggle('active', el.getAttribute('data-pkg') === pkgName);
+      el.classList.toggle('active', el.getAttribute('data-pkg') === pkgName && (!arch || el.getAttribute('data-arch') === arch));
     });
-    await loadPackageInfo(ctx, st.currentAgentId, pkgName);
+    await loadPackageInfo(ctx, st.currentAgentId, pkgName, arch);
   }
 
   function hidePackageInfo() {
     packageInfoRequest++;
+    openDetails = null;
     const infoEl = document.getElementById('package-info');
     if (!infoEl) return;
     infoEl.hidden = true;
@@ -661,29 +676,55 @@
     if (contentEl) contentEl.innerHTML = '';
   }
 
-  async function loadPackageInfo(ctx, agentId, pkgName) {
+  function renderPackageCves(cves, scheduled, rpmMissing) {
+    if (!cves.length) {
+      return rpmMissing ? '<div>Linked CVEs: no recent DNF scan available</div>' : '<div>Linked CVEs: none</div>';
+    }
+    const groups = new Map();
+    for (const id of cves) {
+      const when = scheduled[id] || '';
+      if (!groups.has(when)) groups.set(when, []);
+      groups.get(when).push(id);
+    }
+    const sections = Array.from(groups, ([when, ids]) => {
+      const heading = when
+        ? `<div>Scheduled by CVE patch policy · <time datetime="${w.escapeHtml(when)}">${w.escapeHtml(new Date(when).toLocaleString(undefined, { timeZoneName: 'short' }))}</time></div>`
+        : groups.size > 1 ? '<div>Other linked CVEs</div>' : '';
+      return `${heading}<div class="package-cves">${ids.map(id => `<code>${w.escapeHtml(id)}</code>`).join(' ')}</div>`;
+    });
+    return `<div style="margin-top:0.45rem;"><b>Linked CVEs: ${cves.length}</b>${sections.join('')}</div>`;
+  }
+
+  function renderPackageInfo({ agentId, pkgName, arch, data }) {
+    const contentEl = document.getElementById('package-info-content');
+    const name = w.escapeHtml(data.name || pkgName);
+    const snapshot = inventory?.agentId === agentId ? inventory : null;
+    const row = snapshot?.pkgs.find(p => p.name === pkgName && (!arch || p.arch === arch));
+    const installedVersion = row?.version || data.installed_version;
+    const installed = installedVersion ? `<code>${w.escapeHtml(installedVersion)}</code>` : '<code>not installed</code>';
+    const version = row?.candidate_version || data.candidate_version;
+    const candidate = version ? `<code>${w.escapeHtml(version)}</code>` : '<code>n/a</code>';
+    const summary = w.escapeHtml(data.summary || '');
+    const desc = w.escapeHtml(data.description || '');
+    const cveHtml = renderPackageCves(row?.cves || [], snapshot?.scheduled || {}, snapshot?.rpmMissing);
+    contentEl.innerHTML = `<h3>${name}</h3><p>${summary}</p><div>Installed: ${installed}</div><div><b>Candidate:</b> <b>${candidate}</b></div>${cveHtml}<pre>${desc}</pre>`;
+  }
+
+  async function loadPackageInfo(ctx, agentId, pkgName, arch = '') {
     const infoEl = document.getElementById('package-info');
     const contentEl = document.getElementById('package-info-content');
     if (!infoEl || !contentEl) return;
     const request = ++packageInfoRequest;
+    openDetails = null;
     infoEl.hidden = false;
-    contentEl.innerHTML = `<div class="loading">Loading package info for <code>${w.escapeHtml(pkgName)}</code>…</div>`;
+    contentEl.innerHTML = w.activityNotice('Loading package info…', `Looking up installed versions and CVEs for ${pkgName}.`);
     try {
       const resp = await fetch(`/hosts/${agentId}/packages/${encodeURIComponent(pkgName)}/info`);
       if (!resp.ok) throw new Error(resp.statusText);
       const data = await resp.json();
       if (request !== packageInfoRequest) return;
-      const name = w.escapeHtml(data.name || pkgName);
-      const installed = data.installed_version ? `<code>${w.escapeHtml(data.installed_version)}</code>` : '<code>not installed</code>';
-      const candidate = data.candidate_version ? `<code>${w.escapeHtml(data.candidate_version)}</code>` : '<code>n/a</code>';
-      const summary = w.escapeHtml(data.summary || '');
-      const desc = w.escapeHtml(data.description || '');
-      const row = Array.isArray(w.__lastPackagesList) ? w.__lastPackagesList.find((p) => p && p.name === pkgName) : null;
-      const cves = Array.isArray(row && row.cves) ? row.cves : [];
-      const cveHtml = cves.length
-        ? `<div style="margin-top:0.45rem;"><b>Linked CVEs:</b> ${cves.map((c) => `<code>${w.escapeHtml(c)}</code>`).join(' ')}</div>`
-        : '<div style="margin-top:0.45rem;color:var(--muted-2);">Linked CVEs: none</div>';
-      contentEl.innerHTML = `<h3>${name}</h3><p>${summary}</p><div>Installed: ${installed}</div><div><b>Candidate:</b> <b>${candidate}</b></div>${cveHtml}<pre>${desc}</pre>`;
+      openDetails = { agentId, pkgName, arch, data };
+      renderPackageInfo(openDetails);
     } catch (e) {
       if (request !== packageInfoRequest) return;
       contentEl.innerHTML = `<div class="error">${w.escapeHtml(e.message || String(e))}</div>`;

@@ -2,12 +2,52 @@ import importlib
 import asyncio
 import sys
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from starlette.requests import Request
 
 
 def _reload_app_modules():
     for name in list(sys.modules.keys()):
         if name == "app" or name.startswith("app."):
             sys.modules.pop(name, None)
+
+
+@pytest.mark.parametrize(("kind", "expected"), [
+    ("daily", "2026-10-26T01:30:00+00:00"),
+    ("weekly", "2026-11-01T01:30:00+00:00"),
+    ("monthly", "2026-11-25T01:30:00+00:00"),
+])
+def test_first_recurring_run_stays_in_the_future_during_clock_change(monkeypatch, kind, expected):
+    from app.models import AppUser, Base, CronJob, Host
+    from app.routers import cronjobs
+
+    class RepeatedHour(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 10, 25, 1, 10, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(cronjobs, "datetime", RepeatedHour)
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as db:
+            user = AppUser(username="scheduler", role="admin", password_hash="fixture")
+            db.add_all([user, Host(agent_id="node", hostname="node")])
+            db.commit()
+            request = Request({"type": "http", "headers": []})
+            payload = cronjobs.CronJobCreate(
+                action="inventory-now", agent_ids=["node"], schedule_kind=kind,
+                timezone="Europe/Tallinn", time_hhmm="03:30", weekday=6, day_of_month=25,
+            )
+            result = cronjobs.create_cronjob(payload, request, db, user)
+            cron = db.get(CronJob, UUID(result["id"]))
+            assert cron.run_at.replace(tzinfo=timezone.utc).isoformat() == expected
+    finally:
+        engine.dispose()
 
 
 def test_admin_sees_all_cronjobs_and_regular_user_sees_only_own(monkeypatch):

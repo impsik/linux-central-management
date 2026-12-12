@@ -232,7 +232,16 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         page.click("vuln-toggle-btn")
         page.enter("vuln-cve", cve)
         page.click("vuln-apply")
-        page.text("vuln-status", f"Checking {cve} on 1 online hosts")
+        page.text("vuln-status", f"Checking {cve} on 1 online host")
+        status = page.element("vuln-status")
+        assert "is-busy" in status.get_attribute("class")
+        assert "update automatically" in status.find_element(By.CLASS_NAME, "activity-detail").text
+        assert page.browser.execute_script("""
+            const panel = getComputedStyle(arguments[0]);
+            const spinner = getComputedStyle(arguments[0], '::before');
+            return parseFloat(panel.borderInlineStartWidth) >= 4 && parseFloat(spinner.width) > 0;
+        """, status)
+
         def complete_job(job, output=""):
             agent_request("POST", "/agent/job-event", {
                 "agent_id": agent_id, "job_id": job["job_id"], "job_nonce": job["job_nonce"],
@@ -244,7 +253,11 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
             background_results = {
                 "query-metrics": "",
                 "query-pkg-updates": json.dumps({"updates": []}),
-                "query-rpm-cves": "[]",
+                "query-rpm-cves": json.dumps([
+                    {"cve": cve, "packages": packages, "severity": "important"},
+                    {"cve": "CVE-2024-7966", "packages": packages, "severity": "important"},
+                    {"cve": "CVE-2024-8193", "packages": ["webkit2gtk3-jsc.i686"], "severity": "important"},
+                ]),
             }
             for _ in range(10):
                 job = agent_request("GET", "/agent/next-job?" + agent_query)["job"]
@@ -264,9 +277,12 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         })
         complete_job(job, available_fix)
         page.text("vuln-status", "Fix available on 1/1 hosts")
+        assert "is-busy" not in status.get_attribute("class")
+        assert not status.find_elements(By.CLASS_NAME, "activity-detail")
         page.text("hosts-table-body", agent_id)
         for package in packages:
             page.text("cve-packages-list", package.partition(" (")[0])
+            page.text("hosts-table-body", package.partition(" (")[0])
 
         result = page.get(f"/jobs/{job['job_id']}")
         assert result["status"] == 200
@@ -278,10 +294,50 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
         page.text("vuln-status", "Reported affected: 1 · Recorded results: 1")
         page.text("hosts-table-body", agent_id)
         page.text("upgrade-selected", "Check for a fix")
+        body = page.element("hosts-table-body")
+        assert [node.text for node in body.find_elements(By.CSS_SELECTOR, ".host-cve-packages summary code")] == [
+            package.partition(" (")[0] for package in packages
+        ]
+        if distro == "rhel":
+            actions = body.find_element(By.CSS_SELECTOR, ".host-actions-toggle")
+            menu = body.find_element(By.CSS_SELECTOR, ".host-actions-menu")
+            page.browser.set_window_size(1280, 850)
+            page.browser.execute_script("arguments[0].scrollIntoView({block:'end', inline:'end'})", actions)
+            actions.click()
+            assert actions.get_attribute("aria-expanded") == "true" and menu.is_displayed()
+            # A clipped menu still passes is_displayed(). Hit-test all three buttons
+            # without triggering a reboot, upgrade or removal.
+            assert page.browser.execute_script("""
+                const [trigger, panel] = arguments;
+                const m = panel.getBoundingClientRect(), t = trigger.getBoundingClientRect();
+                const buttons = panel.querySelectorAll('button');
+                return m.bottom <= t.top && m.top >= 0 && m.left >= 0 &&
+                  m.right <= document.documentElement.clientWidth && buttons.length === 3 &&
+                  [...buttons].every(button => {
+                    const r = button.getBoundingClientRect();
+                    return button.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+                  });
+            """, actions, menu)
+            body.find_element(By.CSS_SELECTOR, ".host-cve-packages summary").click()
+            page.text("hosts-table-body", "Related CVEs (1)")
+            assert actions.get_attribute("aria-expanded") == "false" and not menu.is_displayed()
+            actions.click()
+            assert menu.is_displayed()
+            page.click("settings-btn")
+            assert not menu.is_displayed() and page.element("settings-dropdown").is_displayed()
+            actions.click()
+            assert menu.is_displayed() and not page.element("settings-dropdown").is_displayed()
+            actions.send_keys(Keys.ESCAPE)
+            assert not menu.is_displayed() and page.browser.switch_to.active_element == actions
+            assert [node.text for node in body.find_elements(By.CSS_SELECTOR, ".host-cve-packages li")] == [
+                "CVE-2024-7966"
+            ]
+            page.text("hosts-selection-status", "0 selected")
+            page.text("upgrade-selected", "Check for a fix")
 
         if verify_remediation:
             page.click("upgrade-selected")
-            page.text("vuln-status", f"Checking {cve} on 1 online hosts")
+            page.text("vuln-status", f"Checking {cve} on 1 online host")
             recheck = claim_job("cve-check")
             assert recheck["cve"] == cve
             complete_job(recheck, available_fix)
@@ -311,7 +367,7 @@ def test_cve_search_checks_host_without_saved_result(open_role_portal, portal_fi
             assert upgrade["packages"] == [package.partition(" (")[0] for package in packages]
             complete_job(upgrade)
 
-            page.text("vuln-status", f"Checking {cve} on 1 online hosts")
+            page.text("vuln-status", f"Checking {cve} on 1 online host")
             complete_job(claim_job("inventory-now"))
             complete_job(claim_job("cve-check"), json.dumps({
                 "cve": cve, "affected": False, "status": "no_update", "packages": [],

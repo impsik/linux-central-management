@@ -100,7 +100,7 @@ function openSshKeyDeployApprovalModal(it) {
         return '';
       };
 
-      outEl.innerHTML = '<div class="loading">Loading…</div>';
+      outEl.innerHTML = window.activityNotice('Loading user details…', 'Checking the account on this host.');
       metaEl.textContent = `Host: ${agentId}`;
 
       try {
@@ -134,7 +134,7 @@ function openSshKeyDeployApprovalModal(it) {
 
         const timelineEl = document.getElementById('user-modal-timeline');
         if (timelineEl) {
-          timelineEl.innerHTML = '<div class="loading">Loading recent user timeline…</div>';
+          timelineEl.innerHTML = window.activityNotice('Loading account history…', 'Recent account changes will appear here.');
           try {
             const tr = await fetch(`/hosts/${encodeURIComponent(agentId)}/timeline?limit=120`, { credentials: 'include' });
             if (!tr.ok) throw new Error(`timeline failed (${tr.status})`);
@@ -231,7 +231,7 @@ function openSshKeyDeployApprovalModal(it) {
       const safe = (v) => escapeHtml(v == null ? '' : String(v));
       const kv = (k, v) => `<div class="kv-row"><strong>${safe(k)}:</strong> <code>${safe(v || '')}</code></div>`;
 
-      outEl.innerHTML = '<div class="loading">Loading…</div>';
+      outEl.innerHTML = window.activityNotice('Loading service details…', 'Checking the service configuration on this host.');
       metaEl.textContent = `Host: ${agentId}`;
 
       try {
@@ -367,7 +367,7 @@ function openSshKeyDeployApprovalModal(it) {
       };
 
       const load = async () => {
-        outEl.textContent = 'Loading…';
+        outEl.innerHTML = window.activityNotice('Loading disk usage…', 'Checking mounted filesystems on this host.');
         try {
           const r = await fetch(`/hosts/${encodeURIComponent(agentId)}/df`, { credentials: 'include' });
           const raw = await r.text();

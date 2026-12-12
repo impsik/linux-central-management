@@ -17,6 +17,88 @@ body {
   flex-direction: column;
 }
 
+/* Shared activity indicators. Static empty states never imply a running task. */
+:is(.loading, .is-busy)::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.08em;
+  height: 1.08em;
+  margin-inline-end: 0.55em;
+  vertical-align: -0.17em;
+  border: 0.15em solid color-mix(in srgb, var(--primary) 25%, transparent);
+  border-top-color: var(--primary);
+  border-right-color: var(--primary);
+  border-radius: 50%;
+  animation: task-spin 850ms linear infinite;
+}
+
+@keyframes task-spin { to { transform: rotate(1turn); } }
+
+.scan-controls {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.scan-status {
+  color: var(--muted-2);
+  font-size: 0.9rem;
+}
+
+/* The same panel is used for policy updates, pending searches and content loads.
+   Small button spinners stay inline. Completed status text returns to its normal layout. */
+:is(.scan-notice, [role="status"].is-busy):not([hidden]) {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: start;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--signal, var(--primary)) 32%, var(--border));
+  border-inline-start: 4px solid var(--signal, var(--primary));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--signal, var(--primary)) 7%, var(--panel));
+  color: var(--text);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+:is(.scan-notice, [role="status"].is-busy)::before {
+  flex: none;
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.activity-copy {
+  display: block;
+  min-width: 0;
+  font-weight: 400;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+}
+
+.activity-copy strong { font-weight: 700; }
+.activity-detail, .scan-notice p {
+  display: block;
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+.scan-notice p:empty, #cve-policy-report:empty { display: none; }
+.scan-notice[data-state="success"] { --signal: var(--success); }
+.scan-notice[data-state="warning"] { --signal: var(--warning); }
+.scan-notice[data-state="error"] { --signal: var(--danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.loading, .is-busy)::before { animation: none; }
+  .toast-container .toast { transition: none; }
+}
+
 .job-progress:not([hidden]) {
   display: grid;
   gap: 0.6rem;
@@ -1339,12 +1421,6 @@ body {
   min-height: 50vh;
 }
 
-.loading {
-  text-align: center;
-  padding: 2rem;
-  color: var(--muted-2);
-}
-
 .error {
   background: var(--error-bg);
   color: var(--error-text);
@@ -2027,8 +2103,9 @@ body.fleet-report {
   border: 1px solid var(--border);
   padding: 0.75rem 1rem;
   border-radius: 8px;
-  min-width: 220px;
-  max-width: 360px;
+  min-width: min(220px, 100%);
+  max-width: min(360px, calc(100vw - 3rem));
+  overflow-wrap: anywhere;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
   opacity: 0;
   transform: translateY(8px);
@@ -2113,6 +2190,22 @@ body.fleet-report {
   text-align: right;
 }
 
+.host-actions-menu {
+  position: fixed;
+  z-index: 30;
+  grid-auto-rows: max-content;
+  gap: 0.25rem;
+  padding: 0.35rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px var(--shadow);
+}
+
 .host-inventory-table .host-actions-toggle {
   white-space: nowrap;
 }
@@ -2134,6 +2227,42 @@ body.fleet-report {
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.host-cve-packages {
+  margin-top: 0.5rem;
+  color: var(--muted-2);
+  font-size: 0.85rem;
+  cursor: default;
+  max-height: 20rem;
+  overflow: auto;
+}
+
+.host-cve-packages summary {
+  padding: 0.3rem 0;
+  color: var(--primary);
+  cursor: pointer;
+}
+
+.host-cve-packages summary code {
+  color: var(--text);
+  font-weight: 600;
+  margin-right: 0.4rem;
+}
+
+.host-cve-packages summary:hover span {
+  text-decoration: underline;
+}
+
+.host-cve-packages ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+  gap: 0.35rem;
+  padding: 0.5rem;
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: monospace;
+  list-style: none;
 }
 
 /* Keep every column reachable when the table cannot fit a narrow viewport. */
@@ -2481,3 +2610,93 @@ html:has(#hosts-table-tab.active) {
   align-items: center;
   margin-top: 0.6rem;
 }
+
+.firewall-edit-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 3px 0;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.firewall-edit-link small { color: var(--primary); }
+.firewall-edit-link:is(:hover, :focus-visible) span { text-decoration: underline; }
+.firewall-edit-dialog {
+  box-sizing: border-box;
+  width: min(540px, 94vw);
+  padding: clamp(14px, 4vw, 24px);
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+}
+.firewall-original {
+  padding: 12px;
+  margin-bottom: 16px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.firewall-original small { color: var(--muted); }
+.firewall-original code { display: block; margin-top: 6px; white-space: normal; }
+.firewall-edit-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 12px;
+}
+.firewall-edit-dialog .host-search { display: block; min-width: 0; box-sizing: border-box; margin: 4px 0 12px; }
+.firewall-edit-dialog [data-warning] { color: color-mix(in srgb, var(--warning) 50%, var(--text)); }
+.firewall-edit-dialog [role=status]:not(:empty) { margin-top: 12px; }
+.firewall-edit-dialog [role=status]:not(.is-busy) { color: var(--danger); }
+.firewall-edit-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+
+#firewall-trials {
+  position: fixed;
+  inset: auto 12px 12px auto;
+  z-index: 12000;
+  max-height: 85vh;
+  overflow-y: auto;
+  width: min(440px, calc(100vw - 24px));
+  display: grid;
+  gap: 8px;
+}
+.firewall-trial {
+  box-sizing: border-box;
+  padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--warning);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px var(--shadow);
+}
+.firewall-trial[data-outcome=success] { border-inline-start-color: var(--success); }
+.firewall-trial[data-outcome=error] { border-inline-start-color: var(--danger); }
+.firewall-trial p { margin: 10px 0; line-height: 1.4; }
+.firewall-clock:not([hidden]) { display: flex; align-items: center; gap: 12px; }
+.firewall-clock progress { flex: 1; min-width: 0; accent-color: var(--primary); }
+.firewall-clock [role=timer] { font-variant-numeric: tabular-nums; }
+
+.policy-options { border:1px solid var(--border); padding:12px; margin:12px 0; border-radius:6px; }
+.policy-options summary, #cve-policy-decisions summary { cursor:pointer; color:var(--primary); }
+.policy-grid:not([hidden]) { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr)); gap:10px; align-items:end; margin:10px 0; }
+.policy-grid label { display:grid; gap:4px; font-size:0.88rem; min-width:0; }
+.policy-grid .host-search { width:100%; min-width:0; box-sizing:border-box; }
+.profile-choices label { display:flex; align-items:center; overflow-wrap:anywhere; }
+.policy-profile, .policy-exception { border-left:3px solid var(--primary); padding:4px 12px; margin-bottom:12px; }
+#cve-policy-decisions td { vertical-align:top; }
+.patch-members summary { cursor:pointer; color:var(--primary); }
+.patch-members > div { margin-block:4px; white-space:normal; overflow-wrap:anywhere; }
+#cve-policy-decisions details[open] { min-width:min(220px,40vw); max-width:42ch; white-space:normal; overflow-wrap:anywhere; }
+#patch-digest { margin:12px 0; overflow-wrap:anywhere; }
+#patch-digest .admin-card-title { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }
+#patch-digest [data-counts] { grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr)); margin:0; color:var(--muted-2); font-size:.84rem; }
+#patch-digest strong { display:block; font-size:1.28rem; font-variant-numeric:tabular-nums; }
+#patch-digest summary { cursor:pointer; font-size:.88rem; }
+#patch-digest [data-trends]>div { display:grid; grid-template-columns: minmax(75px,9rem) 1fr 4rem; align-items:center; gap:8px; font-size:.85rem; }
+#patch-digest [data-trends]>div>div { display:flex; height:40px; align-items:end; gap:2px; margin:4px 0; border-bottom:1px solid var(--border); }
+#patch-digest [data-trends] span { background:var(--primary); flex:1; max-width:32px; border-radius:3px 3px 0 0; }

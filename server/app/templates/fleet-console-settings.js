@@ -37,7 +37,7 @@
     const status = byId('console-settings-status');
     if (!dialog.open) dialog.showModal();
     slots.replaceChildren();
-    status.textContent = 'Loading…';
+    status.innerHTML = window.activityNotice('Loading Console settings…', 'Checking the keys saved in your profile.');
     try {
       const profile = await request();
       for (let slot = 1; slot <= profile.limit; slot++) {
@@ -90,7 +90,7 @@
     const inputs = [];
     slots.replaceChildren();
     form.reset();
-    status.textContent = 'Loading…';
+    status.innerHTML = window.activityNotice('Loading Console settings…', 'Checking the keys saved in your profile.');
     submit.disabled = true;
     dialog.showModal();
     byId('console-ssh-cancel').onclick = () => dialog.close();

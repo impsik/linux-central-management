@@ -178,7 +178,8 @@
 
       const request = ++lookupRequest;
       lookupInProgress = true;
-      if (statusEl) statusEl.textContent = live ? 'Running live CVE check…' : 'Searching…';
+      w.showActivity(statusEl, live ? 'Running live CVE check…' : 'Searching inventory…',
+        live ? 'Contacting matching online hosts.' : 'Matching hosts will appear in the table below.');
       updateUpgradeControls();
 
       try {
@@ -190,6 +191,13 @@
           if (!resp.ok) throw new Error(resp.statusText);
           rows = await resp.json();
           if (request !== lookupRequest) return;
+        }
+        // Saved names are display evidence only. A fix still needs a live check.
+        const savedPackagesByAgent = new Map();
+        for (const row of rows) {
+          if (cve && row.affected && Array.isArray(row.packages)) {
+            savedPackagesByAgent.set(row.agent_id, row.packages.map(normalizePackageToken).filter(Boolean));
+          }
         }
         const recordedIds = new Set(rows.map((row) => row.agent_id));
         const targets = cve && canCheckLive()
@@ -207,7 +215,8 @@
           }
           const { job_id: jobId } = await resp0.json();
           if (request !== lookupRequest) return;
-          if (statusEl) statusEl.textContent = `Checking ${cve} on ${targets.length} online hosts…`;
+          w.showActivity(statusEl, `Checking ${cve} on ${targets.length} online ${targets.length === 1 ? 'host' : 'hosts'}…`,
+            'The host list and available fixes will update automatically when the check finishes.');
           const data = await pollJob(jobId, null, 180000);
           if (request !== lookupRequest) return;
           const checkedIds = new Set(targets);
@@ -254,7 +263,7 @@
           setPatch({
             vulnFilteredAgentIds: affectedSet,
             vulnFilterLabel: `CVE: ${cve} (live)`,
-            lastCveCheck: { cve, resultsByAgentId, savedAffectedAgentIds },
+            lastCveCheck: { cve, resultsByAgentId, savedAffectedAgentIds, savedPackagesByAgent },
             lastCveAffectedAgentIds: affectedIds,
             lastCveUnionPackages: unionPkgs,
             selectedCvePackages: new Set(unionPkgs),
@@ -268,7 +277,7 @@
           const label = cve ? (matches ? `CVE: ${cve} (last recorded)` : '') : `Package: ${name}${version ? ' ' + version : ''}`;
           syncSelectionState('vulnFilteredAgentIds', matches);
           setPatch({ vulnFilteredAgentIds: matches, vulnFilterLabel: label,
-            lastCveCheck: cve ? { cve, resultsByAgentId: {}, savedAffectedAgentIds: [...(matches || [])] } : null,
+            lastCveCheck: cve ? { cve, resultsByAgentId: {}, savedPackagesByAgent, savedAffectedAgentIds: [...(matches || [])] } : null,
             lastCveAffectedAgentIds: [], lastCveUnionPackages: [], selectedCvePackages: new Set() });
           if (statusEl && cve) {
             const stamps = rows.map((row) => Date.parse(row.checked_at)).filter(Number.isFinite);
@@ -288,6 +297,7 @@
       } finally {
         if (request === lookupRequest) {
           lookupInProgress = false;
+          statusEl?.classList.toggle('is-busy', false);
           updateUpgradeControls();
         }
       }
@@ -295,6 +305,7 @@
 
     function clearVulnFilter(render = true) {
       ++lookupRequest;
+      statusEl?.classList.toggle('is-busy', false);
       lookupInProgress = false;
       syncSelectionState('vulnFilteredAgentIds', null);
       setPatch({ vulnFilteredAgentIds: null, vulnFilterLabel: '', lastPkgVerification: null,

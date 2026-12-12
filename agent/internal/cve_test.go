@@ -221,3 +221,14 @@ RHSA-2026:22545 Critical/Sec. ignored-1.0-1.el9.x86_64`
 		t.Fatalf("unexpected CVE discovery: %#v", got)
 	}
 }
+
+func TestDebianInventorySuite(t *testing.T) {
+	sid := " 500 https://deb.debian.org/debian sid/main amd64 Packages\n     release o=Debian,a=unstable,n=sid\n"
+	forky := " 500 https://deb.debian.org/debian forky/main amd64 Packages\n     release o=Debian,a=testing,n=forky\n"
+	foreign := " 500 https://example.invalid/debian sid/main amd64 Packages\n     release o=Other,n=sid\n"
+	for policy, want := range map[string]string{sid: "sid", sid + foreign: "sid", sid + forky: "forky", "": "forky", foreign: "forky"} {
+		if got := inventorySuite(policy, "forky"); got != want {
+			t.Errorf("inventorySuite(%q) = %q, want %q", policy, got, want)
+		}
+	}
+}

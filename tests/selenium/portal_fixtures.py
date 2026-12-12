@@ -211,6 +211,11 @@ def main():
                 labels={"qa_scope": prefix}, agent_token_hash=token_hash,
                 last_seen=datetime.now(timezone.utc),
             ))
+            if distro == "rhel":
+                db.flush()
+                host = db.scalar(select(Host).where(Host.agent_id == agent_id))
+                db.add(HostPackage(host_id=host.id, name="webkit2gtk3-jsc", arch="x86_64",
+                                   version="2.54.1", manager="rpm", collected_at=datetime.now(timezone.utc)))
             create_job_with_runs(
                 db=db, job_type="query-rpm-cves" if distro == "rhel" else "query-pkg-updates",
                 agent_ids=[agent_id], created_by="cve-policy",

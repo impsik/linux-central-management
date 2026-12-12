@@ -392,7 +392,15 @@ func PlanRPMCVE(ctx context.Context, cve string, refresh bool) (RPMCVEPlan, erro
 }
 
 // UpgradeRPMCVE restricts the package-manager transaction to the chosen packages and CVE.
-func UpgradeRPMCVE(ctx context.Context, cve string, packages []string) (string, string, int, string) {
+func UpgradeRPMCVE(ctx context.Context, cve string, packages []string, related ...string) (string, string, int, string) {
+	if len(related) > 31 {
+		return "", "", 1, "too many related CVEs"
+	}
+	for _, id := range related {
+		if !cveIDPattern.MatchString(id) {
+			return "", "", 1, "invalid related CVE identifier"
+		}
+	}
 	if !cveIDPattern.MatchString(cve) || len(packages) == 0 {
 		return "", "", 1, "a valid CVE and selected RPM packages are required"
 	}
@@ -407,9 +415,12 @@ func UpgradeRPMCVE(ctx context.Context, cve string, packages []string) (string, 
 	if err != nil {
 		return "", "", 1, err.Error()
 	}
-	args := []string{"-y", "--refresh", "--setopt=*.skip_if_unavailable=False", "upgrade-minimal", "--cve=" + cve, "--"}
+	// Separate advisories may require different releases of the same RPM.
+	// Ask DNF to satisfy the entire approved set in one minimal transaction.
+	approved := strings.Join(append([]string{cve}, related...), ",")
+	args := []string{"-y", "--refresh", "--setopt=*.skip_if_unavailable=False", "upgrade-minimal", "--cve=" + approved, "--"}
 	if dnf5 {
-		args = []string{"-y", "--refresh", "--setopt=*.skip_if_unavailable=False", "upgrade", "--minimal", "--cves=" + cve, "--"}
+		args = []string{"-y", "--refresh", "--setopt=*.skip_if_unavailable=False", "upgrade", "--minimal", "--cves=" + approved, "--"}
 	}
 	cmd := PackageCommand(ctx, frontend, append(args, packages...)...)
 	var stderr bytes.Buffer

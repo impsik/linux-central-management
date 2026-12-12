@@ -276,6 +276,75 @@
     }
   }
 
+  function renderPatchOverview(data) {
+    const title = document.getElementById('guardian-last-updated')?.parentElement?.parentElement?.parentElement;
+    if (!title?.after) return;
+    let card = document.getElementById('patch-digest');
+    if (!data) { card?.remove(); return; }
+    if (!card) {
+      card = document.createElement('section');
+      card.className = 'admin-card';
+      card.id = 'patch-digest';
+      card.innerHTML = `<div class="admin-card-title">Automatic patching · Last 24 hours
+        <a class="btn" href="/cve-patch-policy/daily.pdf">Daily PDF</a></div>
+        <div class="admin-card-body">
+          <div class="policy-grid" data-counts></div><div data-issues></div>
+          <details><summary>30-day trends &amp; report delivery</summary>
+          <p class="status-muted">Daily snapshots from 07:00 in the policy time zone. A dash means there was insufficient evidence. Compliance counts scoped, scanned hosts without outstanding policy work.</p>
+          <div data-trends></div><p data-delivery></p></details>
+        </div>`;
+      title.after(card);
+    }
+    const cells = card.querySelector('[data-counts]');
+    cells.replaceChildren();
+    for (const [label, value, warn] of [
+      ['Hosts scanned', data.ready + ' / ' + data.total],
+      ['Critical findings', data.critical, data.critical > 0],
+      ['Hosts patched', data.patched], ['CVE fixes by host', data.resolved],
+      ['Reboots verified', data.verified], ['Runs needing attention', data.failed, data.failed > 0],
+      ['Past target', data.overdue, data.overdue > 0],
+    ]) {
+      const cell = document.createElement('div');
+      const count = document.createElement('strong');
+      count.className = warn ? 'status-warn' : '';
+      count.textContent = value ?? '–';
+      cell.append(count,document.createTextNode(label));
+      cells.append(cell);
+    }
+    const issues = card.querySelector('[data-issues]');
+    issues.replaceChildren();
+    const status = document.createElement('p');
+    status.className = 'status-muted';
+    status.textContent = 'Mode · ' + data.mode + '   /   Last scan · ' + formatDateSafe(data.scanned)
+      + '   /   Services restarted · ' + data.services + (data.complete ? '' : '   /   Scan incomplete');
+    issues.append(status);
+    for (const item of data.issues) {
+      const line = document.createElement('p');
+      line.className = 'status-warn';
+      line.textContent = [item.host, item.cve, item.error].join(' · ');
+      issues.append(line);
+    }
+    const trends = card.querySelector('[data-trends]');
+    trends.replaceChildren();
+    for (const [name, title] of Object.entries({findings:'Open findings',resolved:'Verified fixes',compliance:'Compliance %',success_rate:'Success %',mean_seconds:'Mean run time (s)'})) {
+      const line = document.createElement('div');
+      const scale = name.endsWith('rate') || name === 'compliance' ? 100 : Math.max(1,...data.days.map(d => d[name] || 0));
+      const bars = document.createElement('div');
+      for (const day of data.days) {
+        const bar = document.createElement('span');
+        bar.title = day.day + ' · ' + (day[name] ?? '–');
+        bar.setAttribute('aria-label',bar.title);
+        bar.style.height = (day[name] == null ? 0 : Math.max(2, day[name]*100/scale)) + '%';
+        bars.append(bar);
+      }
+      line.append(document.createTextNode(title),bars,document.createTextNode(data.days.at(-1)?.[name] ?? '–'));
+      trends.append(line);
+    }
+    const last = data.days.at(-1);
+    card.querySelector('[data-delivery]').textContent = last ? last.day + ' · ' +
+      (Object.entries(last.delivery).map(pair => pair.join(' ')).join(' · ') || 'Local report only') : 'Waiting for first daily snapshot';
+  }
+
   async function loadFleetOverview(ctx, forceLive, backgroundRefresh) {
     if (overviewLoadPromise) return overviewLoadPromise;
     if (backgroundRefresh && (document.hidden || ctx.getCurrentAgentId?.()
@@ -316,6 +385,7 @@
       }
       const d = await r.json();
 
+      renderPatchOverview(d?.patch_overview);
       const hostsTotal = d?.hosts?.total ?? 0;
       const hostsOnline = d?.hosts?.online ?? 0;
       const hostsOffline = d?.hosts?.offline ?? Math.max(0, hostsTotal - hostsOnline);
@@ -404,7 +474,7 @@
       }
 
       if (nextCronEl) {
-        if (!isBackgroundRefresh) nextCronEl.innerHTML = '<div class="loading">Loading cronjobs…</div>';
+        if (!isBackgroundRefresh) nextCronEl.innerHTML = w.activityNotice('Loading cronjobs…', 'Upcoming scheduled jobs will appear here.');
         try {
           const rc = await fetch('/cronjobs', { credentials: 'include' });
           if (!rc.ok) throw await buildHttpError(rc, 'cronjobs failed');
@@ -435,7 +505,7 @@
       }
 
       if (attentionEl) {
-        if (!isBackgroundRefresh) attentionEl.innerHTML = '<div class="loading">Loading attention list…</div>';
+        if (!isBackgroundRefresh) attentionEl.innerHTML = w.activityNotice('Checking hosts…', 'Hosts requiring attention will appear here.');
         try {
           const r2 = await fetch(`/dashboard/attention?limit=200&include_live=true&force_live=${forceLive ? 'true' : 'false'}`, { credentials: 'include' });
           if (!r2.ok) throw await buildHttpError(r2, 'attention failed');
@@ -705,8 +775,78 @@
     });
   }
 
+  // Keep disclosures open across sorting/refreshes, but never across searches.
+  const packagePanels = new WeakMap();
+
+  function appendCvePackages(cell, check, agentId) {
+    if (!check || !cell) return;
+    const live = Object.hasOwn(check.resultsByAgentId, agentId) ? check.resultsByAgentId[agentId] : null;
+    const names = live ? live.packages : check.savedPackagesByAgent?.get(agentId);
+    if (!names?.length && !live && !check.savedAffectedAgentIds?.includes(agentId)) return;
+    if (!packagePanels.has(check)) packagePanels.set(check, new Map());
+    const panels = packagePanels.get(check);
+    if (panels.has(agentId)) {
+      cell.append(panels.get(agentId));
+      return;
+    }
+    const panel = document.createElement('div');
+    panel.className = 'host-cve-packages';
+    panel.addEventListener('click', event => event.stopPropagation());
+    if (!names?.length) panel.textContent = 'Package names unavailable for this check.';
+    for (const name of new Set(names || [])) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      const token = document.createElement('code');
+      token.textContent = name;
+      const label = document.createElement('span');
+      label.textContent = 'Related CVEs';
+      summary.append(token, ' ', label);
+      const content = document.createElement('div');
+      content.setAttribute('role', 'status');
+      details.append(summary, content);
+      panel.append(details);
+      details.addEventListener('toggle', async () => {
+        if (!details.open || content.classList.contains('is-busy') || content.dataset.loaded) return;
+        w.showActivity(content, 'Loading related CVEs…', `Checking advisories for ${name}.`);
+        try {
+          const params = new URLSearchParams({ package_token: name });
+          const response = await fetch('/hosts/' + encodeURIComponent(agentId) + '/packages?' + params);
+          if (!response.ok) throw new Error(response.statusText);
+          const data = await response.json();
+          const ids = data.packages.flatMap(pkg => pkg.cves || []);
+          const related = [...new Set(ids.filter(id => /^CVE-\d{4}-\d{4,}$/.test(id) && id !== check.cve))].sort();
+          if (!data.packages.length) {
+            content.textContent = 'Package missing from the current inventory.';
+          } else if (!related.length && data.package_manager === 'rpm' && !data.rpm_cves_checked_at) {
+            content.textContent = 'No recent DNF advisory scan available.';
+          } else {
+            label.textContent = 'Related CVEs (' + related.length + ')';
+            content.textContent = related.length ? '' : 'No other CVEs recorded for this package.';
+            if (related.length) {
+              const list = document.createElement('ul');
+              for (const id of related) {
+                const item = document.createElement('li');
+                item.textContent = id;
+                list.append(item);
+              }
+              content.append(list);
+            }
+          }
+          content.dataset.loaded = 'true';
+        } catch (_) {
+          content.textContent = 'Could not load related CVEs. Close and reopen to retry.';
+        } finally {
+          content.classList.remove('is-busy');
+        }
+      });
+    }
+    panels.set(agentId, panel);
+    cell.append(panel);
+  }
+
   function renderHostsTableRows(ctx, tbody, items) {
     if (!tbody) return;
+    w.fleetMenus?.closeWithin(tbody);
     const counterEl = document.getElementById('hosts-visible-counter');
     const total = Array.isArray(hostsTableItemsCache) ? hostsTableItemsCache.length : 0;
     const filteredItems = Array.isArray(items) ? items : [];
@@ -759,7 +899,7 @@
       const hostActionsMenu = `
         <div class="host-actions-wrap" style="position:relative;display:inline-block;text-align:left;">
           <button type="button" class="btn host-actions-toggle" aria-haspopup="menu" aria-expanded="false" data-agent-id="${w.escapeHtml(it.agent_id || '')}" data-hostname="${w.escapeHtml(hostName)}" style="padding:0.15rem 0.4rem;font-size:0.78rem;">Actions ▾</button>
-          <div class="host-actions-menu" hidden style="position:absolute;right:0;top:calc(100% + 4px);min-width:260px;background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.25);padding:0.35rem;z-index:30;gap:0.25rem;">
+          <div class="host-actions-menu" hidden>
             <div class="host-actions-section-label" style="font-size:0.72rem;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:var(--muted-2);padding:0.05rem 0.35rem 0;">Remediate</div>
             <button type="button" class="btn host-upgrade-reboot-action" data-agent-id="${w.escapeHtml(it.agent_id || '')}" data-hostname="${w.escapeHtml(hostName)}" style="justify-content:flex-start;">Install all updates and reboot</button>
             <button type="button" class="btn host-reboot-btn host-reboot-action" data-agent-id="${w.escapeHtml(it.agent_id || '')}" data-hostname="${w.escapeHtml(hostName)}" style="justify-content:flex-start;">Reboot</button>
@@ -802,6 +942,9 @@
         <td class="host-col-actions">${hostActionsMenu}</td>
       `;
 
+      if (ctx.getVulnFilteredAgentIds?.()?.has(it.agent_id)) {
+        appendCvePackages(tr.querySelector('.host-col-name'), ctx.getLastCveCheck?.(), it.agent_id);
+      }
       tr.addEventListener('click', () => {
         const aid = String(it.agent_id || '');
         if (!aid) return;
@@ -827,53 +970,11 @@
       const actionsWrap = tr.querySelector('.host-actions-wrap');
       const actionsToggle = tr.querySelector('.host-actions-toggle');
       const actionsMenu = tr.querySelector('.host-actions-menu');
-      const closeActionsMenu = () => {
-        if (!actionsMenu) return;
-        actionsMenu.hidden = true;
-        actionsMenu.style.display = 'none';
-        actionsToggle?.setAttribute('aria-expanded', 'false');
-      };
-      const positionActionsMenu = () => {
-        if (!actionsMenu || !actionsToggle) return;
-        const rect = actionsToggle.getBoundingClientRect();
-        const menuWidth = Math.max(actionsMenu.offsetWidth || 260, 260);
-        const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 1280;
-        const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 720;
-        const left = Math.max(8, Math.min(rect.right - menuWidth, viewportWidth - menuWidth - 8));
-        const maxHeight = Math.max(180, viewportHeight - rect.bottom - 16);
-        actionsMenu.style.position = 'fixed';
-        actionsMenu.style.left = `${left}px`;
-        actionsMenu.style.top = `${Math.min(rect.bottom + 4, viewportHeight - 40)}px`;
-        actionsMenu.style.right = 'auto';
-        actionsMenu.style.minWidth = `${menuWidth}px`;
-        actionsMenu.style.maxHeight = `${maxHeight}px`;
-        actionsMenu.style.overflowY = 'auto';
-      };
-      const openActionsMenu = () => {
-        if (!actionsMenu) return;
-        document.querySelectorAll('.host-actions-menu').forEach((el) => {
-          if (el !== actionsMenu) {
-            el.hidden = true;
-            el.style.display = 'none';
-          }
-        });
-        actionsMenu.hidden = false;
-        actionsMenu.style.display = 'grid';
-        positionActionsMenu();
-        actionsToggle?.setAttribute('aria-expanded', 'true');
-      };
-      actionsToggle?.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!actionsMenu) return;
-        if (actionsMenu.hidden) openActionsMenu();
-        else closeActionsMenu();
-      });
+      const closeActionsMenu = w.fleetMenus.bind(actionsToggle, actionsMenu, open => {
+        actionsMenu.hidden = !open;
+        actionsMenu.style.display = open ? 'grid' : 'none';
+      }, w.fleetMenus.positionByTrigger);
       actionsWrap?.addEventListener('click', (e) => e.stopPropagation());
-      window.addEventListener('resize', () => {
-        if (!actionsMenu || actionsMenu.hidden) return;
-        positionActionsMenu();
-      });
 
       const removeBtn = tr.querySelector('.host-remove-action');
       if (removeBtn) {
@@ -1032,16 +1133,6 @@
     updateInventorySelection(ctx);
     ctx.updateUpgradeControls?.();
   }
-
-  document.addEventListener('click', () => {
-    document.querySelectorAll('.host-actions-menu').forEach((el) => {
-      el.hidden = true;
-      el.style.display = 'none';
-    });
-    document.querySelectorAll('.host-actions-toggle[aria-expanded="true"]').forEach((el) => {
-      el.setAttribute('aria-expanded', 'false');
-    });
-  });
 
   function applyHostsTableFilters(ctx) {
     const tbody = document.getElementById('hosts-table-body');
@@ -1231,7 +1322,7 @@
     if (!wrap) return;
     try {
       const compactMode = wrap.id === 'overview-active-alerts';
-      wrap.innerHTML = '<div class="loading">Loading alerts…</div>';
+      wrap.innerHTML = w.activityNotice('Loading alerts…', 'The latest notifications will appear here.');
       const url = `/dashboard/notifications?limit=${compactMode ? 8 : 30}`;
       let r = null;
       try {

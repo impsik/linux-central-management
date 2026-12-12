@@ -694,7 +694,7 @@
         csvBtn.dataset.boundTimelineExport = '1';
       }
 
-      el.innerHTML = '<div class="loading" style="padding:0.5rem;">Loading timeline…</div>';
+      el.innerHTML = window.activityNotice('Loading timeline…', 'Recent activity on this host will appear here.');
       try {
         const r = await fetch(`/hosts/${encodeURIComponent(agentId)}/timeline?limit=50`, { credentials: 'include' });
         if (!r.ok) throw new Error(`timeline failed (${r.status})`);
@@ -737,7 +737,7 @@
       const sumEl = document.getElementById('host-drift-summary');
       const listEl = document.getElementById('host-drift-list');
       if (!sumEl || !listEl || !agentId) return;
-      sumEl.textContent = 'Loading…';
+      sumEl.innerHTML = window.activityNotice('Checking host configuration…', 'The latest checks and warnings will appear here.');
       listEl.innerHTML = '';
       try {
         const r = await fetch(`/hosts/${encodeURIComponent(agentId)}/drift`, { credentials: 'include' });
@@ -1259,6 +1259,7 @@
         getLabelRoleFilter: () => labelRoleFilter,
         getLabelOwnerFilter: () => labelOwnerFilter,
         getVulnFilteredAgentIds: () => vulnFilteredAgentIds,
+        getLastCveCheck: () => lastCveCheck,
         setAllHosts: (hosts) => {
           allHosts = syncHostFilterSelectionState('allHosts', Array.isArray(hosts) ? hosts : []);
           try {

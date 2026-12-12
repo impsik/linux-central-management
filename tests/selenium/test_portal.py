@@ -181,12 +181,38 @@ def test_hosts_and_metadata(page):
     assert not page.element("host-meta-dialog").is_displayed()
 
 
+def check_search_activity(page, button_id, status_id):
+    # Capture even a response that arrives before Selenium's next polling cycle.
+    status = page.element(status_id)
+    page.browser.execute_script("""
+        const panel = arguments[0];
+        const observer = new MutationObserver(() => {
+            if (!panel.classList.contains('is-busy')) return;
+            const icon = getComputedStyle(panel, '::before');
+            const title = panel.querySelector('strong');
+            const detail = panel.querySelector('.activity-detail');
+            panel.activitySeen = Boolean(title?.innerText && detail?.innerText &&
+              detail.offsetTop > title.offsetTop && parseFloat(icon.width) > 0 &&
+              parseFloat(getComputedStyle(panel).borderInlineStartWidth) === 4 &&
+              panel.scrollWidth <= panel.clientWidth + 1);
+            observer.disconnect();
+        });
+        panel.activitySeen = false;
+        observer.observe(panel, {attributes: true, childList: true});
+    """, status)
+    page.click(button_id)
+    page.wait(lambda driver: driver.execute_script("return arguments[0].activitySeen", status),
+              message=f"Missing two-line activity notice on {status_id}")
+    page.wait(lambda driver: "is-busy" not in status.get_attribute("class"), timeout=60)
+    assert not status.find_elements(By.CLASS_NAME, "activity-detail")
+
+
 def search_user(page, username, live=False, query=None):
     page.nav("nav-user-management", "user-management-tab")
     page.enter("user-management-username", query if query is not None else username)
     select_if_needed(page.element("user-management-exact"), query is None)
     select_if_needed(page.element("user-management-live"), live)
-    page.click("user-management-search")
+    check_search_activity(page, "user-management-search", "user-management-status")
     row = f'#user-management-table-body [data-user-username="{username}"]'
     find(page, row, timeout=45)
     return row
@@ -221,14 +247,14 @@ def test_user_management_lock_and_unlock(page, linux_account):
 def test_service_management_search(page):
     page.nav("nav-service-management", "service-management-tab")
     page.enter("service-management-name", "systemd-journald")
-    page.click("service-management-search")
+    check_search_activity(page, "service-management-search", "service-management-status")
     row = find(page, "#service-management-table-body [data-service-agent-id]", timeout=50)
     assert "systemd-journald" in row.find_element(By.XPATH, "./ancestor::tr").text
 
 
 def test_firewall_management_scan(page):
     page.nav("nav-firewall-management", "firewall-management-tab")
-    page.click("firewall-management-refresh")
+    check_search_activity(page, "firewall-management-refresh", "firewall-management-status")
     page.wait(
         lambda driver: page.host_ip in page.element("firewall-management-table-body").text,
         timeout=50,
@@ -237,6 +263,23 @@ def test_firewall_management_scan(page):
     Select(page.element("firewall-management-rule-type")).select_by_value("service")
     assert page.element("firewall-management-service").is_enabled()
     assert not page.element("firewall-management-port").is_enabled()
+
+
+def cancel_test_schedule(page, row):
+    # The policy report can resize during polling. Re-find the named test
+    # row and wait for an unobstructed native click, even at the viewport edge.
+    def ready(driver):
+        return driver.execute_script("""
+            const row = document.evaluate(arguments[0], document, null,
+                XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+            const button = row?.querySelector('button[data-cancel-id]');
+            if (!button || button.disabled) return null;
+            button.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+            const rect = button.getBoundingClientRect();
+            const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            return button.contains(top) ? button : null;
+        """, row[1])
+    page.wait(ready, message="Cancel button is obscured").click()
 
 
 def test_automation_host_picker_and_schedule(page):
@@ -257,6 +300,18 @@ def test_automation_host_picker_and_schedule(page):
     Select(page.element("cron-action")).select_by_value("inventory-now")
     name = "qa-inventory-" + secrets.token_hex(6)
     page.enter("cron-name", name)
+    assert page.browser.execute_script("""
+        const time = new Date(Date.now() - 3600000);
+        time.setMinutes(time.getMinutes() - time.getTimezoneOffset());
+        const field = document.getElementById('cron-run-at');
+        field.focus();
+        field.value = time.toISOString().slice(0, 16);
+        return field.validity.rangeUnderflow;
+    """)
+    page.click("cron-create")
+    page.text("toast-container", "Scheduled time must be at least 1 minute in the future")
+    assert not any(item["name"] == name for item in page.get("/cronjobs")["body"]["items"])
+
     page.browser.execute_script(
         """
         const time = new Date(Date.now() + 7 * 86400000);
@@ -273,7 +328,7 @@ def test_automation_host_picker_and_schedule(page):
         assert "scheduled" in scheduled.text and "inventory-now" in scheduled.text
         assert scheduled.find_elements(By.TAG_NAME, "td")[5].text == "1"
     finally:
-        scheduled.find_element(By.CSS_SELECTOR, "button[data-cancel-id]").click()
+        cancel_test_schedule(page, row)
     page.text("toast-container", "Cronjob canceled")
     page.wait(ec.invisibility_of_element_located(row), message="Canceled test schedule is still listed")
 
@@ -313,7 +368,7 @@ def test_automation_can_schedule_a_cve_with_maintenance_reboot_notice(open_role_
             assert "scheduled" in scheduled.text
             assert scheduled.find_elements(By.TAG_NAME, "td")[5].text == "1"
         finally:
-            scheduled.find_element(By.CSS_SELECTOR, "button[data-cancel-id]").click()
+            cancel_test_schedule(page, row)
         page.wait(ec.invisibility_of_element_located(row))
 
 
@@ -351,6 +406,16 @@ def test_security_key_lifecycle(page, tmp_path):
 
 
 def test_personal_settings(page):
+    page.click("settings-btn")
+    settings = page.element("settings-btn")
+    dropdown = page.visible("settings-dropdown")
+    settings.send_keys(Keys.TAB)
+    assert dropdown.is_displayed()
+    page.browser.switch_to.active_element.send_keys(Keys.ESCAPE)
+    assert not dropdown.is_displayed() and page.browser.switch_to.active_element == settings
+    page.click("settings-btn")
+    page.click("nav-reports")
+    assert not dropdown.is_displayed() and settings.get_attribute("aria-expanded") == "false"
     page.click("settings-btn")
     page.click("personal-settings-menu-item")
     find(page, "#console-settings .console-key-slot")

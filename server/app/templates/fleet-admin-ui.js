@@ -328,7 +328,7 @@
       };
 
       try {
-        setStatus('Loading...', null);
+        if (statusEl) statusEl.innerHTML = window.activityNotice('Loading directory settings…', 'Reading the saved Active Directory configuration.');
         const r = await fetch('/auth/admin/ad-settings', { credentials: 'include', cache: 'no-store' });
         const raw = await r.text();
         let d = null; try { d = raw ? JSON.parse(raw) : null; } catch {}

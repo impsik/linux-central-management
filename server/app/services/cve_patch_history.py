@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from ..models import AuditEvent, CVEPackageHistory, Host, HostPackageEvent, Job, JobRun
+from ..models import VerifiedRelatedFix, AuditEvent, CVEPackageHistory, Host, HostPackageEvent, Job, JobRun
 from .history_attribution import history_initiator
 from .jobs import CVE_AUTO_PATCH
 from .package_names import sanitize_package_list
@@ -136,25 +136,30 @@ def list_cve_patch_history(
     observed_rows = select(
         CVEPackageHistory.id, CVEPackageHistory.installed_at, literal("package-log"),
     )
+    aliases = (select(cast(VerifiedRelatedFix.id, String), JobRun.finished_at, literal("portal"))
+               .join(JobRun, JobRun.id == VerifiedRelatedFix.run_id))
     if cve:
+        aliases = aliases.where(VerifiedRelatedFix.cve == cve)
         job_rows = job_rows.where(cve_field == cve)
         observed_rows = observed_rows.where(CVEPackageHistory.cve == cve)
     if not is_admin(user):
         known_ids = list(db.scalars(select(Host.agent_id)))
         visible_ids = filter_agent_ids_for_user(db, user, known_ids)
+        aliases = aliases.where(JobRun.agent_id.in_(visible_ids))
         job_rows = job_rows.where(JobRun.agent_id.in_(visible_ids))
         observed_rows = observed_rows.where(CVEPackageHistory.agent_id.in_(visible_ids))
 
     if record_ids:
         job_ids = [UUID(key) for origin, key in (item.split(":", 1) for item in record_ids) if origin == "portal"]
         observed_ids = [item.removeprefix("package-log:") for item in record_ids if item.startswith("package-log:")]
+        aliases = aliases.where(VerifiedRelatedFix.id.in_(job_ids))
         job_rows = job_rows.where(JobRun.id.in_(job_ids))
         observed_rows = observed_rows.where(CVEPackageHistory.id.in_(observed_ids))
 
     host = host.strip().lower()
     distribution = distribution_search_key(distribution)
     observed_rows = _filter_observed_rows(observed_rows, host, distribution)
-    history = union_all(job_rows, observed_rows).subquery()
+    history = union_all(job_rows, aliases, observed_rows).subquery()
     ordered = select(history.c.key, history.c.origin).order_by(history.c.stamp.desc(), history.c.origin, history.c.key.desc())
 
     if host or distribution:
@@ -182,6 +187,9 @@ def list_cve_patch_history(
 def _load_history_rows(db: Session, page) -> list[dict]:
     job_keys = [row.key for row in page if row.origin == "portal"]
     observed_keys = [row.key for row in page if row.origin == "package-log"]
+    aliases = list(db.scalars(select(VerifiedRelatedFix).where(
+        VerifiedRelatedFix.id.in_([UUID(key) for key in job_keys])))) if job_keys else []
+    job_keys.extend(str(item.run_id) for item in aliases)
     rows = db.execute(
         select(Job, JobRun, Host, cast(JobRun.id, String).label("history_run_key"))
         .join(JobRun, JobRun.job_id == Job.id)
@@ -243,6 +251,12 @@ def _load_history_rows(db: Session, page) -> list[dict]:
             "source": "portal",
             "initiated_by": initiator,
         }
+    for item in aliases:
+        base = next((row for (origin, key), row in items.items()
+                     if origin == "portal" and UUID(key) == item.run_id), None)
+        if base:
+            key = str(item.id) if db.get_bind().dialect.name == "postgresql" else item.id.hex
+            items[("portal", key)] = {**base, "record_id": f"portal:{item.id}", "cve": item.cve}
     if observed_keys:
         event = HostPackageEvent
         separator = case((event.manager == "rpm", "."), else_=":")

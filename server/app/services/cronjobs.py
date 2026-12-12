@@ -19,6 +19,7 @@ from .cve_maintenance import queue_cve_maintenance_reboots
 from .cve_patch_policy import PICKUP_WINDOW, dispatch_block_reason, lock_policy, utc
 from .hosts import is_host_online
 from .jobs import CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, fail_queued_cve_patches, push_job_to_agents
+from .policy_rollout import gate
 from .rbac import is_admin
 from .user_scopes import filter_agent_ids_for_user
 
@@ -53,7 +54,7 @@ async def _run_tick() -> None:
                     CronJob.status == "scheduled",
                     CronJob.run_at <= now,
                 )
-                .order_by(CronJob.run_at.asc())
+                .order_by(CronJob.last_error.is_not(None), CronJob.run_at, CronJob.payload["wave"].as_integer(), CronJob.id)
                 .limit(20)
             )
             .scalars()
@@ -95,6 +96,13 @@ async def _dispatch_one(db: Session, cj: CronJob) -> None:
                                  finished_at=now, error=reason))
                 cj.status, cj.finished_at, cj.last_error = "canceled", now, reason
                 return
+
+            if policy and (policy.options or {}).get("rollout"):
+                wait = gate(db, cj, policy, now)
+                if wait:
+                    cj.last_error = wait
+                    return
+                cj.last_error = None
 
         if _is_missed_recurring_run(cj, now):
             next_run_at = _next_recurring_run_at(cj, after=now)
@@ -302,6 +310,9 @@ def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
         policy_payload = {}
         if policy_revision is not None:
             policy_payload["policy_revision"] = policy_revision
+            if "wave" in cron.payload:
+                policy_payload.update(wave=cron.payload["wave"], window=cron.payload["window"])
+            policy_payload["related_cves"] = cron.payload.get("related_cves", [])
         created = create_job_with_runs(
             db=db, job_type=CVE_AUTO_PATCH, agent_ids=targets, created_by=owner.username, commit=False,
             payload={
@@ -317,7 +328,7 @@ def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
         run.error = "All selected hosts already have a pending run for this CVE" if busy else "No selected hosts remain"
 
     next_run_at = _next_recurring_run_at(cron, after=now)
-    cron.last_error = None
+    cron.last_error = run.error if not targets and "wave" in cron.payload else None
     if next_run_at is None:
         cron.status, cron.finished_at = "done", now
     else:

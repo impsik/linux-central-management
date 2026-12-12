@@ -94,6 +94,10 @@ jobs:
           exit-code: '1'
           severity: CRITICAL,HIGH
 
+      - name: Validate Docker Compose security defaults
+        if: ${{ !cancelled() }}
+        run: bash scripts/check-compose-security.sh
+
       - name: Trivy config scan (IaC)
         if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
@@ -101,7 +105,9 @@ jobs:
           version: v0.70.0
           cache: false
           scan-type: config
-          scan-ref: deploy
+          # Include server/Dockerfile as well as deployment configuration.
+          scan-ref: .
+          skip-dirs: .cache
           format: table
           exit-code: '1'
           severity: CRITICAL,HIGH
