@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import delete, select
 from ..config import settings
 from ..db import SessionLocal
-from ..models import Host, Job, JobRun, CVEPatchPolicy, PolicySummary
+from ..models import Job, JobRun, CVEPatchPolicy, PolicySummary
 from .cve_patch_policy import lock_policy, utc
 from .jobs import CVE_AUTO_PATCH
 from .teams import post_teams_message
@@ -138,12 +138,17 @@ def deliver(data):
         if urlsplit(url).scheme != "https":
             raise ValueError("HTTPS required")
         httpx.post(url, json=payload, timeout=10, follow_redirects=False).raise_for_status()
+    def teams():
+        if urlsplit(settings.teams_webhook_url).scheme != "https":
+            raise ValueError("HTTPS required")
+        post_teams_message(settings.teams_webhook_url, "Daily patch report", lines(data))
+
     channels = {
         "email": (settings.policy_digest_recipient, lambda: email_report(data)),
         "webhook": (settings.policy_digest_webhook, lambda: post(settings.policy_digest_webhook, totals)),
         "slack": (settings.policy_digest_slack, lambda: post(settings.policy_digest_slack, {"text":"\n".join(lines(data))})),
         "teams": (settings.policy_digest_teams and settings.teams_webhook_url,
-                  lambda: post_teams_message(settings.teams_webhook_url, "Daily patch report", lines(data))),
+                  teams),
         "syslog": (settings.policy_digest_syslog, lambda: syslog_totals(totals)),
     }
     states = {}

@@ -19,7 +19,7 @@ def test_last_approval_pause_resume_and_automatic_rescan(open_role_portal):
             data.hosts = [host];
             data.scanner_enabled = true;
             data.config = {...data.config, mode: 'apply', revision: data.config.revision + 1,
-                apply_agent_ids: [host.agent_id], excluded_agent_ids: [], excluded_cves: []};
+                options: {}, apply_agent_ids: [host.agent_id], excluded_agent_ids: [], excluded_cves: []};
             window.fetch = async function(input, options) {
                 const path = new URL(input.url || input, location.href).pathname;
                 if (path === '/cve-patch-policy') {
@@ -36,13 +36,16 @@ def test_last_approval_pause_resume_and_automatic_rescan(open_role_portal):
                     data.report = active ? {mode: 'apply', generated_at: new Date().toISOString(),
                         counts: {scheduled: 1}, pending_cronjobs: 1, total: 1,
                         findings: [{cve, agent_id: host.agent_id, decision: 'scheduled', run_at: due,
-                            packages: ['libtest.x86_64']}]} : {pending_cronjobs: 0};
+                            severity: 7.1, vendor_severity: 'moderate', source: 'RPM repository',
+                            reason: 'Red Hat CVSS 7.1 · Immediate threshold 9 · nightly',
+                            grouped_cves: [cve, 'CVE-2026-99992'],
+                            packages: ['libtest.x86_64', 'test-runtime.x86_64']}]} : {pending_cronjobs: 0};
                     return Response.json(data);
                 }
                 if (path === '/cronjobs') {
                     const active = data.config.mode === 'apply' && test.ready;
                     const item = {id: 'schedule-' + data.config.revision, name: cve, cve, run_at: due,
-                        selector: {agent_ids: [host.agent_id]}, action: 'cve-auto-patch', status: 'scheduled'};
+                        related_cves: ['CVE-2026-99992'], selector: {agent_ids: [host.agent_id]}, action: 'cve-auto-patch', status: 'scheduled'};
                     return Response.json({can_schedule_cve_patch: true, items: active ? [item] : []});
                 }
                 return original.call(this, input, options);
@@ -51,6 +54,16 @@ def test_last_approval_pause_resume_and_automatic_rescan(open_role_portal):
         page.click("cron-refresh")
         page.text("cve-policy-decision-rows", "libtest.x86_64")
         page.text("cronjobs-table", "CVE-2026-99991")
+        def expand(selector):
+            page.browser.find_element(By.CSS_SELECTOR, selector + " summary").send_keys(Keys.ENTER)
+
+        expand("#cve-policy-decision-rows .patch-members")
+        page.text("cve-policy-decision-rows", "test-runtime.x86_64")
+        expand("#cve-policy-decision-rows .patch-reason")
+        page.text("cve-policy-decision-rows", "Red Hat CVSS 7.1 · Immediate threshold 9 · nightly")
+        page.text("cve-policy-decision-rows", "Same transaction · CVE-2026-99992")
+        expand("#cronjobs-table .patch-members")
+        page.text("cronjobs-table", "CVE-2026-99992")
         mode = Select(page.element("cve-policy-mode"))
         save = page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-form button[type=submit]")
 

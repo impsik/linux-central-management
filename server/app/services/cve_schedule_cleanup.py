@@ -87,31 +87,33 @@ def reconcile_schedules(db: Session, policy: CVEPatchPolicy, now: datetime, max_
     eligible_jobs = []
     for job in jobs:
         cve = job.payload.get("cve")
-        if job.payload.get("related_cves"):
-            continue  # Never retire a bundle based on evidence for only one fix.
-        if (not cve or cve in policy.excluded_cves or job.payload.get("policy_lane") != "scheduled"
+        ids = [cve, *job.payload.get("related_cves", [])]
+        if (not cve or set(ids).intersection(policy.excluded_cves) or job.payload.get("policy_lane") != "scheduled"
                 or (job.payload.get("schedule") or {}).get("kind") != "once"):
             continue
         eligible = set()
         created = _utc(job.created_at)
         for aid in job.selector.get("agent_ids", []):
-            if (aid in approved and aid in checked and (aid, cve) not in findings
+            if (aid in approved and aid in checked and all((aid, member) not in findings for member in ids)
                     and max(created, now - max_age) < checked[aid] <= now):
                 eligible.add(aid)
-                pairs[aid, cve] = max(pairs.get((aid, cve), created), created)
+                for member in ids:
+                    pairs[aid, member] = max(pairs.get((aid, member), created), created)
         if eligible:
-            eligible_jobs.append((job, eligible))
+            eligible_jobs.append((job, eligible, ids))
     if not pairs:
         return
 
     verified = _verified_targets(db, pairs, checked, now, max_age)
-    for job, eligible in eligible_jobs:
+    for job, eligible, ids in eligible_jobs:
         cve = job.payload.get("cve")
         targets = job.selector.get("agent_ids", [])
-        fixed = {aid for aid in eligible if (aid, cve) in verified}
+        fixed = {aid for aid in eligible if all((aid, member) in verified for member in ids)}
         if not fixed:
             continue
-        removed = [verified[aid, cve] for aid in sorted(fixed)]
+        removed = [{**verified[aid, cve], "proofs_by_cve": {
+            member: verified[aid, member]["packages"] for member in ids
+        }} for aid in sorted(fixed)]
         remaining = [aid for aid in targets if aid not in fixed]
         if remaining:
             job.selector = {**job.selector, "agent_ids": remaining}

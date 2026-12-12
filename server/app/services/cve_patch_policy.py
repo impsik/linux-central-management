@@ -539,7 +539,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
                 continue
             lane = "immediate" if due <= now else "scheduled"
             cron = CronJob(
-                user_id=owner.id, name=cve if len(ids) == 1 else f"{cve} (+{len(ids)-1} CVEs)", run_at=due, action=CVE_AUTO_PATCH,
+                user_id=owner.id, name=cve if len(ids) == 1 else f"{cve} (+{len(ids)-1})", run_at=due, action=CVE_AUTO_PATCH,
                 selector={"agent_ids": sorted({row["agent_id"] for row in planned})},
                 payload={"cve": cve, **({"wave": wave, "window": window} if rollout else {}), "rule_action": planned[0]["action"], "related_cves": list(ids[1:]), "policy_revision": policy.revision, "policy_lane": lane,
                          "schedule": {"kind": "once", "timezone": policy.timezone}},

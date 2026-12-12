@@ -21,7 +21,8 @@ router = APIRouter(prefix="/search", tags=["search"])
 @router.get("/packages")
 def search_packages(name: str, version: str | None = None, db: Session = Depends(get_db), user=Depends(require_ui_user)):
     stmt = (
-        select(Host.hostname, Host.agent_id, HostPackage.version, HostPackage.arch, Host.os_id, Host.os_version, HostPackage.manager)
+        select(Host.hostname, Host.agent_id, HostPackage.version, HostPackage.arch, Host.os_id, Host.os_version, HostPackage.manager,
+               HostPackage.source_name, HostPackage.source_version)
         .join(HostPackage, Host.id == HostPackage.host_id)
         .where(HostPackage.name == name)
     )
@@ -43,40 +44,39 @@ def search_packages(name: str, version: str | None = None, db: Session = Depends
             stmt = stmt.where(HostPackage.version == version)
     rows = db.execute(stmt).all()
     
-    # Pre-fetch CVE definitions for this package
-    cve_defs = db.execute(select(CVEPackage).where(CVEPackage.package_name == name)).scalars().all()
-    cve_map = {} # release -> [(cve_id, fixed_version)]
-    for c in cve_defs:
-        if c.release not in cve_map:
-            cve_map[c.release] = []
-        cve_map[c.release].append((c.cve_id, c.fixed_version))
-
-    allowed = None
     if not is_admin(user):
-        matched_agent_ids = [r[1] for r in rows]
-        allowed = set(filter_agent_ids_for_user(db, user, matched_agent_ids))
+        allowed = set(filter_agent_ids_for_user(db, user, [r.agent_id for r in rows]))
+        rows = [r for r in rows if r.agent_id in allowed]
+
+    def advisory_key(row):
+        if row.os_id == "debian" and row.source_name and row.source_version:
+            return row.source_name, row.source_version
+        return name, row.version
+
+    # Debian records source packages, Ubuntu records binary packages.
+    names = {advisory_key(row)[0] for row in rows}
+    cve_map = {}
+    if names:
+        for record in db.scalars(select(CVEPackage).where(
+            CVEPackage.package_name.in_(names), CVEPackage.status == "released"
+        )):
+            cve_map.setdefault((record.release, record.package_name), []).append(record)
 
     results = []
-    for r in rows:
-        if allowed is not None and r[1] not in allowed:
-            continue
-            
-        cves = []
-        release_key = release_key_for_host(r[4], r[5])
-
-        if release_key and release_key in cve_map:
-            for cve_id, fixed_ver in cve_map[release_key]:
-                if package_version_is_vulnerable(package_manager_for_os(r[4]) or r[6], r[2], fixed_ver):
-                    cves.append(cve_id)
-        
+    for row in rows:
+        package, installed = advisory_key(row)
+        release = release_key_for_host(row.os_id, row.os_version)
+        manager = package_manager_for_os(row.os_id) or row.manager
+        cves = sorted({c.cve_id for c in cve_map.get((release, package), [])
+                       if package_version_is_vulnerable(manager, installed, c.fixed_version)})
         results.append({
-            "hostname": r[0], 
-            "agent_id": r[1], 
-            "version": r[2], 
-            "arch": r[3],
-            "cves": cves
+            "hostname": row.hostname,
+            "agent_id": row.agent_id,
+            "version": row.version,
+            "arch": row.arch,
+            "cves": cves,
         })
-        
+
     return results
 
 

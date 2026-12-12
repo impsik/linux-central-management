@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.4.0] - Unreleased
+
+- Display KEV and EPSS evidence and allow explicit priority rules.
+- Add a dashboard summary, 30 days of daily trends, PDF export and opt-in delivery.
+- Check system health around package transactions and gate optional rollout waves.
+- Configure host risk profiles, weekly schedules and time-limited exceptions.
+- Group matching CVE fixes, verify each member and explain CVSS decisions.
+- Restore paused policies explicitly when approvals are added again.
+
 ## [1.0.2] - 2026-12-11
 
 - Add a CVE patch policy with dry-run previews, host and CVE exclusions, and

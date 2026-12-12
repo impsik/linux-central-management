@@ -736,6 +736,16 @@ def test_staged_rollout_waits_for_confirmed_healthy_canary(db, monkeypatch):
     assert second.status == "scheduled"
     asyncio.run(_dispatch_one(db, first))
     run = db.scalars(select(JobRun)).one()
+    from app.services.policy_rollout import gate
+    run.status = "success"
+    run.result = dict(outcome="applied", health_ok=True, preflight_ok=True,
+                      maintenance_reboot={"status":"pending"})
+    db.commit()
+    assert gate(db, first, policy, now) is None
+    assert gate(db, second, policy, now) == "Waiting for reboot verification"
+    run.result = {**run.result, "maintenance_reboot":{"status":"queued"}}
+    db.commit()
+    assert gate(db, first, policy, now) == "Waiting for reboot verification"
     for status in ("queued", "failed", "success"):
         run.status = status
         run.result = {"outcome": "applied", "health_ok": status == "success", "preflight_ok": True}
@@ -798,3 +808,22 @@ def test_intelligence_promotes_only_when_authorized_and_keeps_exclusions(db, mon
     assert _plan(db, policy, candidates, {"a"}, now)[0]["decision"] == "immediate"
     policy.excluded_cves = [cve]
     assert _plan(db, policy, candidates, {"a"}, now)[0]["decision"] == "excluded"
+
+
+def test_cleanup_requires_evidence_for_every_group_member(db, scheduled_policy):
+    from app.models import CVEPackageHistory
+    from app.services.cve_patch_policy import scan_policy
+
+    now, job, _, _, proof = _cleanup_case(db, scheduled_policy)
+    related = "CVE-2026-1234567"
+    job.payload = {**job.payload, "related_cves": [related]}
+    db.commit()
+    scan_policy(db, now, 300, force=True)
+    assert job.status == "scheduled"
+    db.add(CVEPackageHistory(id="proof2", agent_id="a", cve=related, package=proof.package,
+                             installed_at=proof.installed_at, before_version="1",
+                             fixed_version="2", after_version="2", source="dnf",
+                             manager="rpm", host_snapshot=proof.host_snapshot))
+    db.commit()
+    scan_policy(db, now, 300, force=True)
+    assert job.status == "canceled"

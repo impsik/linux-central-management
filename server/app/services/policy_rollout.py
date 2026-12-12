@@ -40,8 +40,14 @@ def gate(db, cron, policy, now):
             continue
         data = run.result or {}
         reboot = (data.get("maintenance_reboot") or {}).get("status")
-        if previous and reboot in ("pending", "queued"):
-            return "Waiting for reboot verification"
+        if reboot in ("pending", "queued"):
+            if previous or (reboot == "queued" and run.agent_id == target):
+                return "Waiting for reboot verification"
+            # Reboot dispatch waits for this host's due patch queue to drain.
+            # Do not count unverified hosts as successes in the failure budget.
+            if (run.status == "success" and data.get("preflight_ok") and data.get("health_ok")
+                    and data.get("outcome") in ("applied", "no_change")):
+                continue
         if previous and run.finished_at and utc(run.finished_at) + timedelta(minutes=config["soak"]) > now:
             return "Observing previous wave"
         finished.add(run.agent_id)

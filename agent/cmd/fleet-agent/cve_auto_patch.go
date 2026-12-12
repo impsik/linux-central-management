@@ -102,7 +102,7 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 			}
 			expected = len(plan.Packages)
 			install = func() (string, error) {
-				output, detail, code, message := internal.UpgradeRPMCVE(ctx, cve, plan.Packages)
+				output, detail, code, message := internal.UpgradeRPMCVE(ctx, cve, plan.Packages, related...)
 				if code != 0 {
 					return output + detail, errors.New(message)
 				}

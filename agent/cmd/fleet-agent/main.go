@@ -2523,6 +2523,9 @@ func readOSID() string {
 }
 
 func readOSVersion() string {
+	if suite := internal.RollingDebianCVERelease(); suite != "" {
+		return internal.DebianInventorySuite(context.Background(), suite)
+	}
 	version := readOSReleaseValue("VERSION_ID")
 	if version == "" {
 		return readOSReleaseValue("VERSION_CODENAME")

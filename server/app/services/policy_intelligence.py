@@ -66,8 +66,8 @@ def pending_ids(now):
         rows = (policy.report or {}).get("findings", [])
         ids = {row["cve"] for row in rows if len(row["cve"]) <= 64 and CVE_ID.fullmatch(row["cve"])}
         fresh = db.scalars(select(PolicyAdvisory.cve).where(PolicyAdvisory.checked_at > now - timedelta(hours=12)))
-        uncached = ids.difference(fresh)
-        return {r["cve"]: r["source"] for r in rows if r["cve"] in sorted(uncached)[:30]}
+        selected = set(sorted(ids.difference(fresh))[:30])
+        return {r["cve"]: r["source"] for r in rows if r["cve"] in selected}
 
 
 def persist(results, now):

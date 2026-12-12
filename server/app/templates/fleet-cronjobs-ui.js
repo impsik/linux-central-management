@@ -215,7 +215,12 @@
           row.epss != null ? 'EPSS ' + (row.epss * 100).toFixed(2) + '%' : '',
         ].filter(Boolean).join(' · ');
         const related = (row.grouped_cves || []).filter(id => id !== row.cve);
-        const why = row.reason ? `<details><summary>Why?</summary>
+        const packages = row.packages || [];
+        const packageList = packages.length > 1
+          ? `<details class="patch-members"><summary>${esc(packages[0])} (+${packages.length - 1})</summary>
+            ${packages.slice(1).map(name => `<div>${esc(name)}</div>`).join('')}</details>`
+          : esc(packages[0] || '—');
+        const why = row.reason ? `<details class="patch-reason"><summary>Why?</summary>
           <div>${esc(row.reason)}</div>
           <div>KEV · ${row.kev == null ? 'Unknown' : (row.kev ? 'Listed' : 'Not listed')} ${esc(row.kev_date || '')}</div>
           <div>EPSS · ${esc(row.epss_date || 'Unavailable')}</div>
@@ -225,7 +230,7 @@
         return `<tr data-decision="${esc(row.decision)}">
           <td><a href="${url}${encodeURIComponent(row.cve)}" target="_blank" rel="noopener noreferrer"><code>${esc(row.cve)}</code></a></td><td>${esc(host?.hostname || row.agent_id)}</td>
           <td>${esc([risk, row.vendor_severity].filter(Boolean).join(' · ') || 'Unrated')}<div class="${row.kev ? 'status-warn':'status-muted'}">${esc(threat)}</div></td>
-          <td>${esc((row.packages || []).join(', '))}</td><td>${esc(decision)}${why}</td><td>${time}</td>
+          <td>${packageList}</td><td>${esc(decision)}${why}</td><td>${time}</td>
         </tr>`;
       }).join('');
     }
@@ -876,7 +881,10 @@
       tr.innerHTML = `
         <td class="status-muted" title="${ctx.escapeHtml(when.utc)}">${ctx.escapeHtml(when.primary)}${when.secondary ? `<div style="font-size:0.78rem;">Local: ${ctx.escapeHtml(when.secondary)}</div>` : ''}</td>
         <td>${selectable(it) ? `<input type="checkbox" data-cron-select="${ctx.escapeHtml(it.id)}" aria-label="Select ${ctx.escapeHtml(it.name || it.action)}">` : ''}
-          ${ctx.escapeHtml(it.name || '')}</td>
+          ${it.related_cves?.length
+            ? `<details class="patch-members"><summary>${ctx.escapeHtml(it.cve)} (+${it.related_cves.length})</summary>
+               ${it.related_cves.map(id => `<div>${ctx.escapeHtml(id)}</div>`).join('')}</details>`
+            : ctx.escapeHtml(it.name || '')}</td>
         <td>${owner ? `<code>${ctx.escapeHtml(owner)}</code>` : '<span class="status-muted">—</span>'}</td>
         <td class="status-muted">${ctx.escapeHtml(ctx.formatShortTime(it.created_at))}</td>
         <td>${it.cve ? `Patch <code>${ctx.escapeHtml(it.cve)}</code>` : `<code>${ctx.escapeHtml(it.action || '')}</code>`}</td>

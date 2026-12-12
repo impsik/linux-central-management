@@ -108,6 +108,11 @@ and troubleshooting.
 
 ### Automated CVE patch policy
 
+See the [automation guide](docs/automation.md) for risk profiles, scoped exceptions,
+staged rollout, package grouping, host health checks, daily reports and optional
+Red Hat, NVD, KEV and EPSS data. Public lookups and external report delivery are
+opt-in. Review the data shared with providers before enabling them.
+
 Open **Automation → CVE patch policy** as a portal administrator. The policy
 starts in **Dry run** and plans fixes for all supported hosts, with host and CVE
 exceptions. The report lists each decision, its evidence, the planned time,

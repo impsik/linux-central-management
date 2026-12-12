@@ -150,12 +150,18 @@ def test_saved_cve_packages_are_scoped_to_the_current_check(monkeypatch):
             other = 'CVE-2026-120244'
             db.add(models.CVEDefinition(cve_id=other))
             db.add(models.CVEPackage(cve_id=other, package_name='ffmpeg', release='sid',
-                                     fixed_version='7:9.1-3', status='released'))
+                                     fixed_version='7:9.1-3', status='released', severity='9.0'))
             for arch, source_version in [('amd64', '7:9.0.2-6'), ('i386', '7:9.1-3')]:
                 db.add(models.HostPackage(host_id=host.id, name='ffplay', version='7:9.1-3+b1',
                                           source_name='ffmpeg', source_version=source_version, arch=arch,
                                           manager='dpkg', collected_at=now))
             db.commit()
+        matches = client.get('/search/packages', params={'name':'ffplay'}).json()
+        assert {item["arch"]: item["cves"] for item in matches} == {"amd64": [other], "i386": []}
+        from app.services.cve_reporting import collect_high_severity_findings
+        with SessionLocal() as db:
+            report = collect_high_severity_findings(db)
+            assert [(r.package_name, r.cve_id) for r in report] == [("ffplay", other)]
         [result] = client.get('/search/cve', params={'cve': cve}).json()
         assert result['packages'] == ['ffplay:amd64']
         assert 'stdout' not in result

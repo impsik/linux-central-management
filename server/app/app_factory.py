@@ -525,6 +525,8 @@ def create_app() -> FastAPI:
         )
 
     # Configure logging (keep MVP simple)
+    # INFO request URLs can contain webhook tokens or advisory queries.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
