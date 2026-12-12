@@ -224,7 +224,8 @@
       ? w.escapeHtml
       : function (s) { return String(s == null ? '' : s); };
     const color = kind === 'error' ? 'var(--danger)' : 'var(--muted-2)';
-    tbody.innerHTML = '<tr><td colspan="' + String(colspan) + '" style="text-align:center;color:' + color + ';">' + esc(message) + '</td></tr>';
+    const content = kind === 'loading' ? '<span role="status" class="is-busy">' + esc(message) + '</span>' : esc(message);
+    tbody.innerHTML = '<tr><td colspan="' + String(colspan) + '" style="text-align:center;color:' + color + ';">' + content + '</td></tr>';
   }
 
   function bindSortableHeader(id, handler) {

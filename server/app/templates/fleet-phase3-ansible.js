@@ -182,6 +182,7 @@
 
     if (!await ctx.reviewHostTargets(targets, 'Run ' + playbookName)) return;
     runBtn.disabled = true;
+    statusEl.classList.add('is-busy');
     statusEl.textContent = 'Running...';
     statusEl.classList.remove('error', 'success');
     logEl.textContent = '';
@@ -231,6 +232,7 @@
       }
       statusEl.classList.add('error');
     } finally {
+      statusEl.classList.remove('is-busy');
       runBtn.disabled = false;
     }
   }

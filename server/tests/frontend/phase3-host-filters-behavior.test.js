@@ -195,7 +195,10 @@ describe('phase3 host-filter behavior flows', () => {
       setState: (patch) => Object.assign(state, patch),
     });
     doc.getElementById('vuln-cve').value = 'CVE-2026-66046';
-    await api.applyVulnFilter();
+    const search = api.applyVulnFilter();
+    expect(doc.getElementById('vuln-status').classList.contains('is-busy')).toBe(true);
+    await search;
+    expect(doc.getElementById('vuln-status').classList.contains('is-busy')).toBe(false);
     expect(requests).toEqual(['/search/cve?cve=CVE-2026-66046&affected=false']);
     expect(Array.from(state.vulnFilteredAgentIds)).toEqual(['affected']);
     expect(Array.from(state.selectedAgentIds)).toEqual(['known']);

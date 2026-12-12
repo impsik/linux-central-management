@@ -178,6 +178,7 @@
 
       const request = ++lookupRequest;
       lookupInProgress = true;
+      statusEl?.classList.toggle('is-busy', true);
       if (statusEl) statusEl.textContent = live ? 'Running live CVE check…' : 'Searching…';
       updateUpgradeControls();
 
@@ -288,6 +289,7 @@
       } finally {
         if (request === lookupRequest) {
           lookupInProgress = false;
+          statusEl?.classList.toggle('is-busy', false);
           updateUpgradeControls();
         }
       }
@@ -295,6 +297,7 @@
 
     function clearVulnFilter(render = true) {
       ++lookupRequest;
+      statusEl?.classList.toggle('is-busy', false);
       lookupInProgress = false;
       syncSelectionState('vulnFilteredAgentIds', null);
       setPatch({ vulnFilteredAgentIds: null, vulnFilterLabel: '', lastPkgVerification: null,

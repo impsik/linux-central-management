@@ -412,6 +412,7 @@ def scan_policy(db: Session, now: datetime, interval_seconds: int, *, force: boo
             counts[name] = counts.get(name, 0) + 1
         reboot_hosts = [{"agent_id": h.agent_id, "hostname": h.hostname} for h in hosts if h.reboot_required]
         policy.report = {"generated_at": now.isoformat(), "mode": policy.mode, "counts": counts,
+                         "discovery_pending": pending,
                          "total": len(rows), "findings": rows[:MAX_REPORT_ROWS],
                          "hosts": hosts_report, "reboot_required": reboot_hosts}
         seconds = min(interval_seconds, 30) if pending else interval_seconds

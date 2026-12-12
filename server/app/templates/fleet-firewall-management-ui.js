@@ -132,6 +132,7 @@
         disableBtn.disabled = busy || !canManage || !selected.some(canDisable);
         disableBtn.title = !canManage ? 'Service management permission required' : 'Disable active firewalls on selected hosts; keep saved rules';
       }
+      statusEl?.classList?.toggle('is-busy', busy);
       [refreshBtn, selectAllBtn, checkAllEl].forEach((el) => { if (el) el.disabled = busy; });
       bodyEl.querySelectorAll('input[data-firewall-agent-id]').forEach((cb) => { cb.disabled = busy || !canManage; });
       if (statusEl && !canManage) statusEl.textContent = 'Service management permission required';

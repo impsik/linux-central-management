@@ -405,6 +405,7 @@
 
     dialog.addEventListener('close', () => {
       ++request;
+      status.classList?.remove('is-busy');
       preview = null;
     });
 
@@ -414,6 +415,7 @@
       const id = ++request;
       preview = null;
       host.textContent = document.querySelector('#packages-tab .host-context-name')?.textContent || agentId;
+      status.classList?.add('is-busy');
       status.textContent = 'Checking which dependencies are no longer needed…';
       plan.hidden = true;
       plan.textContent = '';
@@ -450,6 +452,8 @@
           status.textContent = `Could not preview removal. ${error.message}`;
           close.textContent = 'Close';
         }
+      } finally {
+        if (id === request) status.classList?.remove('is-busy');
       }
     });
 
@@ -458,6 +462,7 @@
       const { agentId, jobId, packages } = preview;
       confirm.disabled = true;
       close.disabled = true;
+      status.classList?.add('is-busy');
       status.textContent = 'Confirming removal…';
       try {
         const queued = await post(agentId, 'apply', { preview_job_id: jobId, confirmed: true });
@@ -472,6 +477,7 @@
         });
       } catch (error) {
         if (dialog.open) {
+          status.classList?.remove('is-busy');
           status.textContent = `Could not confirm removal. ${error.message}`;
           confirm.disabled = false;
         }

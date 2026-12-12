@@ -45,6 +45,9 @@ def test_policy_reports_next_nightly_start_after_today_has_passed(db, monkeypatc
     policy = db.get(CVEPatchPolicy, 1)
     policy.night_time, policy.timezone = "19:13", "Europe/Tallinn"
 
+    assert cve_patch_policy.get_policy(db, None)["next_scan_at"] is None
+    policy.next_scan_at = datetime(2026, 12, 11, 20, 10, tzinfo=timezone.utc)
+    assert cve_patch_policy.get_policy(db, None)["next_scan_at"] == policy.next_scan_at.isoformat()
     assert cve_patch_policy.get_policy(db, None)["next_nightly_run_at"] == "2026-12-12T17:13:00+00:00"
 
     monkeypatch.setattr(settings, "maintenance_window_enabled", True)
@@ -56,6 +59,7 @@ def test_policy_reports_next_nightly_start_after_today_has_passed(db, monkeypatc
 
     policy.mode = "disabled"
     assert cve_patch_policy.get_policy(db, None)["next_nightly_run_at"] is None
+    assert cve_patch_policy.get_policy(db, None)["next_scan_at"] is None
 
 
 def test_read_only_discovery_and_dry_run_from_native_sources(db):
@@ -81,6 +85,7 @@ def test_read_only_discovery_and_dry_run_from_native_sources(db):
     db.commit()
 
     report = scan_policy(db, now, 300, force=True).report
+    assert report["discovery_pending"] is True
     assert {host["agent_id"]: host["state"] for host in report["hosts"]} == {
         "debian-1": "awaiting_package_metadata", "rhel-1": "awaiting_repository_scan", "ignored": "excluded",
     }
@@ -98,6 +103,7 @@ def test_read_only_discovery_and_dry_run_from_native_sources(db):
     db.commit()
     report = scan_policy(db, now, 300, force=True).report
     findings = {row["cve"]: row for row in report["findings"]}
+    assert report["discovery_pending"] is False
     assert report["mode"] == "dry-run"
     assert report["reboot_required"] == [{"agent_id": "rhel-1", "hostname": "rhel"}]
     assert findings["CVE-2026-120243"]["packages"] == ["ffplay"]

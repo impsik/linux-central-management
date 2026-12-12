@@ -845,7 +845,7 @@
         <div class="admin-card" style="margin-bottom:1rem;">
           <div class="admin-card-title">Find user</div>
           <div class="admin-card-body" style="display:grid;gap:0.75rem;">
-            <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:flex-end;">
+            <div class="scan-controls">
               <div style="min-width:260px;">
                 <label for="user-management-username" style="display:block;color:var(--muted-2);font-size:0.85rem;margin-bottom:0.25rem;">Username</label>
                 <input id="user-management-username" class="host-search" type="text" placeholder="e.g. mihkel" />
@@ -896,7 +896,7 @@
         <div class="admin-card" style="margin-bottom:1rem;">
           <div class="admin-card-title">Find service</div>
           <div class="admin-card-body" style="display:grid;gap:0.75rem;">
-            <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:flex-end;">
+            <div class="scan-controls">
               <div style="min-width:260px;">
                 <label style="display:block;color:var(--muted-2);font-size:0.85rem;margin-bottom:0.25rem;">Service</label>
                 <input id="service-management-name" class="host-search" type="text" placeholder="e.g. nginx or ssh" />
@@ -910,7 +910,7 @@
               <button class="btn btn-success" id="service-management-enable" type="button">Enable selected</button>
               <button class="btn btn-warning" id="service-management-stop" type="button">Stop selected</button>
               <button class="btn btn-danger" id="service-management-stop-disable" type="button">Stop & disable selected</button>
-              <span id="service-management-status" style="color:var(--muted-2);font-size:0.9rem;"></span>
+              <span id="service-management-status" role="status" class="scan-status"></span>
             </div>
             <div style="overflow:auto;">
               <table class="process-table hosts-table">
@@ -943,7 +943,7 @@
         <div class="admin-card" style="margin-bottom:1rem;">
           <div class="admin-card-title">Fleet firewall rules</div>
           <div class="admin-card-body" style="display:grid;gap:0.75rem;">
-            <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:flex-end;">
+            <div class="scan-controls">
               <button class="btn btn-primary" id="firewall-management-refresh" type="button">Scan hosts</button>
               <button class="btn" id="firewall-management-select-all" type="button">Select all</button>
               <button class="btn btn-primary" id="firewall-management-enable" type="button" disabled>Enable selected</button>
@@ -977,7 +977,7 @@
               <button class="btn btn-success" id="firewall-management-allow" type="button">Allow selected</button>
               <button class="btn btn-warning" id="firewall-management-deny" type="button">Deny selected</button>
               <button class="btn btn-danger" id="firewall-management-delete" type="button">Remove rules…</button>
-              <span id="firewall-management-status" style="color:var(--muted-2);font-size:0.9rem;"></span>
+              <span id="firewall-management-status" role="status" class="scan-status"></span>
             </div>
             <div id="firewall-management-rule-help" class="admin-note">Port mode adds a rule for the specified port. It does not replace existing rules or start a service. Inactive firewalls save rules without enforcing them. Profile mode uses an existing UFW application profile or firewalld service on every selected host; it is not a rule name or a system service name.</div>
             <div id="firewall-management-result" class="admin-note" role="status" aria-live="polite" style="white-space:pre-wrap;"></div>
@@ -1016,7 +1016,7 @@
           </div>
           <div id="reports-history-cve" class="admin-card-body report-history-panel" role="tabpanel" aria-labelledby="reports-history-cve-tab">
             <p class="status-muted" style="margin:0;">Installed fixes linked to a CVE, including fixes identified in package-manager logs. Use the Hosts updates report for pending updates.</p>
-            <form id="reports-cve-history-form" style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:flex-end;">
+            <form id="reports-cve-history-form" class="scan-controls">
               <div>
                 <label for="reports-cve-history-query" style="display:block;margin-bottom:.25rem;">CVE ID</label>
                 <input id="reports-cve-history-query" class="host-search" type="search" placeholder="CVE-2026-66046" autocomplete="off" maxlength="64" />
@@ -1131,14 +1131,14 @@
         <div class="admin-card" style="margin-bottom:1rem;">
           <div class="admin-card-title">High severity CVE report</div>
           <div class="admin-card-body" style="display:grid;gap:0.75rem;">
-            <div style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:flex-end;">
+            <div class="scan-controls">
               <div style="min-width:180px;">
                 <label style="display:block;color:var(--muted-2);font-size:0.85rem;margin-bottom:0.25rem;">Min severity</label>
                 <input id="reports-cve-min-severity" class="host-search" type="number" min="0" max="10" step="0.1" value="7.0" />
               </div>
               <button class="btn btn-primary" id="reports-cve-refresh" type="button">Refresh</button>
               <button class="btn" id="reports-cve-html" type="button">Open HTML report</button>
-              <span id="reports-cve-status" style="color:var(--muted-2);font-size:0.9rem;"></span>
+              <span id="reports-cve-status" role="status" class="scan-status"></span>
             </div>
             <div style="overflow:auto;">
               <table class="process-table hosts-table">
@@ -1244,7 +1244,10 @@
                 </div>
               </fieldset>
             </form>
-            <p class="status-muted" id="cve-policy-feedback" role="status" aria-live="polite"></p>
+            <div class="scan-notice" id="cve-policy-feedback" role="status" aria-atomic="true" hidden>
+              <div><strong id="cve-policy-headline"></strong><p id="cve-policy-detail"></p></div>
+            </div>
+            <p id="cve-policy-error" class="status-error" role="alert" hidden></p>
             <div id="cve-policy-report"></div>
           </div>
         </section>
@@ -1568,7 +1571,7 @@
         <div class="admin-note" id="users-access-note" style="display:none;">Admin or operator access required to lock or unlock
           users.</div>
         <div id="users-list">
-          <div class="loading">Select a host to view users...</div>
+          <div class="empty-state">Select a host to view users...</div>
         </div>
       </div>
     </div>
@@ -1861,7 +1864,7 @@
         <div id="services-search-status" role="status" aria-live="polite" aria-atomic="true"
           style="color:var(--muted-2);font-size:0.9rem;margin:0.65rem 0;"></div>
         <div id="services-list">
-          <div class="loading">Select a host to view services...</div>
+          <div class="empty-state">Select a host to view services...</div>
         </div>
       </div>
     </div>
@@ -1907,7 +1910,7 @@
           </div>
         </div>
         <div id="firewall-list">
-          <div class="loading">Select a host to view firewall rules...</div>
+          <div class="empty-state">Select a host to view firewall rules...</div>
         </div>
       </div>
     </div>
@@ -1983,7 +1986,7 @@
         </div>
         <div class="packages-split">
           <div id="packages-list">
-            <div class="loading">Select a host to view packages...</div>
+            <div class="empty-state">Select a host to view packages...</div>
           </div>
           <div id="package-info" class="package-info-panel" hidden>
             <button class="btn package-info-close" id="package-info-close" type="button" aria-label="Close package details" aria-keyshortcuts="Escape" title="Close package details (Esc)">×</button>
@@ -2023,7 +2026,7 @@
         <div class="modal-actions">
           <button class="btn btn-primary" id="ansible-modal-run" type="button">Run</button>
         </div>
-        <div class="modal-status" id="ansible-modal-status"></div>
+        <div class="modal-status" id="ansible-modal-status" role="status"></div>
         <div class="modal-meta" id="ansible-modal-log"></div>
         <pre class="modal-output" id="ansible-modal-output"></pre>
         <div class="modal-actions" style="margin-top:12px;justify-content:space-between;">

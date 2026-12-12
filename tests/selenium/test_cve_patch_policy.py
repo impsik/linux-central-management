@@ -174,7 +174,7 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
                     const draft = JSON.parse(options.body);
                     mock.config = { ...draft, revision: draft.revision + 1 };
                     mock.phase = 'waiting';
-                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report: {} });
+                    return response({ ...baseline, config: mock.config, scanner_enabled: true, next_scan_at: null, report: {} });
                 }
                 if (input === '/cve-patch-policy' && mock.config) {
                     const report = { mode: 'apply' };
@@ -183,7 +183,8 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
                         report.hosts = [{ ...host, state: mock.phase === 'discovery' ? 'awaiting_repository_scan' : 'ready' }];
                         report.counts = mock.phase === 'discovery' ? {} : { immediate: 1 };
                     }
-                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report });
+                    return response({ ...baseline, config: mock.config, scanner_enabled: true, report,
+                                      next_scan_at: new Date(Date.now() + 300000).toISOString() });
                 }
                 if (input === '/cronjobs' && mock.config) {
                     const item = {
@@ -209,12 +210,32 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
         checkbox = page.browser.find_element(By.CSS_SELECTOR, f'#cve-policy-hosts [name="apply_agent_ids"][value="{agent_id}"]')
         if not checkbox.is_selected():
             checkbox.click()
+        page.enter("cve-policy-excluded-cves", "CVE-2026-99996")
         page.browser.find_element(By.CSS_SELECTOR, "#cve-policy-form button[type=submit]").click()
-        page.text("cve-policy-report", "Waiting for the first policy scan")
+        page.text("cve-policy-feedback", "Waiting for the first policy scan")
+        notice = page.visible("cve-policy-feedback")
+        assert notice.get_dom_attribute("data-state") == "busy"
+        assert not page.element("cve-policy-scan").is_enabled()
+        assert page.browser.execute_script("return window.cveProgressTest.config.excluded_cves") == ["CVE-2026-99996"]
+        for width in (320, 1280):
+            page.browser.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": 800, "deviceScaleFactor": 1, "mobile": False,
+            })
+            assert page.browser.execute_script("""
+                const el = arguments[0], style = getComputedStyle(el, '::before');
+                const rect = el.getBoundingClientRect();
+                return parseFloat(style.width) > 0 && el.scrollWidth <= el.clientWidth &&
+                       rect.left >= 0 && rect.right <= window.innerWidth;
+            """, notice), f"Scan notice must fit at {width}px"
+        page.browser.execute_cdp_cmd("Emulation.clearDeviceMetricsOverride", {})
         page.browser.execute_script("window.cveProgressTest.phase = 'discovery'")
-        page.text("cve-policy-report", "Waiting for host scan results")
+        page.text("cve-policy-feedback", "Waiting for host scan results")
+        assert "rhel10" in notice.text and notice.get_dom_attribute("data-state") == "busy"
         page.browser.execute_script("window.cveProgressTest.phase = 'planned'")
         page.text("cve-policy-report", "1 immediate")
+        assert notice.get_dom_attribute("data-state") == "success"
+        assert "is-busy" not in notice.get_dom_attribute("class")
+        assert page.element("cve-policy-scan").is_enabled()
         page.text("cronjobs-table", "CVE-2026-99995")
         page.text("cronjobs-table", "Queued · 0/1 hosts finished")
 

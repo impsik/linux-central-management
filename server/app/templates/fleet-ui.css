@@ -17,6 +17,69 @@ body {
   flex-direction: column;
 }
 
+/* Shared activity indicators. Static empty states never imply a running task. */
+:is(.loading, .is-busy)::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.08em;
+  height: 1.08em;
+  margin-inline-end: 0.55em;
+  vertical-align: -0.17em;
+  border: 0.15em solid color-mix(in srgb, var(--primary) 25%, transparent);
+  border-top-color: var(--primary);
+  border-right-color: var(--primary);
+  border-radius: 50%;
+  animation: task-spin 850ms linear infinite;
+}
+
+@keyframes task-spin { to { transform: rotate(1turn); } }
+
+.scan-controls {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.scan-status {
+  color: var(--muted-2);
+  font-size: 0.9rem;
+}
+
+.scan-notice:not([hidden]) {
+  --signal: var(--primary);
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--signal) 32%, var(--border));
+  border-inline-start: 4px solid var(--signal);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--signal) 7%, var(--panel));
+  color: var(--text);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.scan-notice::before {
+  flex: none;
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.scan-notice p { font-size: 0.85rem; color: var(--muted); }
+.scan-notice p:empty, #cve-policy-report:empty { display: none; }
+.scan-notice[data-state="success"] { --signal: var(--success); }
+.scan-notice[data-state="warning"] { --signal: var(--warning); }
+.scan-notice[data-state="error"] { --signal: var(--danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.loading, .is-busy)::before { animation: none; }
+  .toast-container .toast { transition: none; }
+}
+
 .job-progress:not([hidden]) {
   display: grid;
   gap: 0.6rem;
@@ -2027,8 +2090,9 @@ body.fleet-report {
   border: 1px solid var(--border);
   padding: 0.75rem 1rem;
   border-radius: 8px;
-  min-width: 220px;
-  max-width: 360px;
+  min-width: min(220px, 100%);
+  max-width: min(360px, calc(100vw - 3rem));
+  overflow-wrap: anywhere;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
   opacity: 0;
   transform: translateY(8px);

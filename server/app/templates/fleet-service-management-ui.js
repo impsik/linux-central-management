@@ -109,12 +109,15 @@
       updateServiceActionState();
     }
 
+    let searchRequest = 0;
     async function searchServices(showToastOnManual = false) {
       const serviceName = String(serviceEl.value || '').trim();
       if (!serviceName) {
         if (typeof ctx.showToast === 'function') ctx.showToast('Enter service name', 'error');
         return;
       }
+      const request = ++searchRequest;
+      statusEl?.classList?.add('is-busy');
       bodyEl.innerHTML = '<tr><td colspan="7" class="status-muted" style="text-align:center;">Scanning online hosts…</td></tr>';
       if (statusEl) statusEl.textContent = 'Scanning online hosts…';
       try {
@@ -129,16 +132,20 @@
           throw new Error(err.detail || `HTTP ${r.status}`);
         }
         const data = await r.json();
+        if (request !== searchRequest) return;
         renderServiceItems(data.items || []);
         const failed = Array.isArray(data.failed_hosts) && data.failed_hosts.length ? `; failed scan: ${data.failed_hosts.length}` : '';
         const skipped = Array.isArray(data.skipped_offline) && data.skipped_offline.length ? `; offline skipped: ${data.skipped_offline.length}` : '';
         if (statusEl) statusEl.textContent = `${data.total || 0} matching service${Number(data.total || 0) === 1 ? '' : 's'} on ${data.scanned_hosts || 0} online host(s)${failed}${skipped}`;
         if (showToastOnManual && typeof ctx.showToast === 'function') ctx.showToast('Service scan complete', 'success');
       } catch (e) {
+        if (request !== searchRequest) return;
         console.error('[service management search failed]', e);
         bodyEl.innerHTML = '<tr><td colspan="7" class="status-error" style="text-align:center;">Service scan failed.</td></tr>';
         if (statusEl) statusEl.textContent = 'Service scan failed';
         if (typeof ctx.showToast === 'function') ctx.showToast(e.message || 'Service scan failed', 'error');
+      } finally {
+        if (request === searchRequest) statusEl?.classList?.remove('is-busy');
       }
     }
 
@@ -175,6 +182,7 @@
       const label = kind === 'stop-disable' ? 'Stop and disable' : kind === 'enable' ? 'Enable' : kind === 'start' ? 'Start' : 'Stop';
       if (!confirm(`${label} ${serviceName} on ${agentIds.length} selected host(s)?`)) return;
 
+      statusEl?.classList?.add('is-busy');
       [startBtn, enableBtn, stopBtn, stopDisableBtn, searchBtn].forEach((btn) => { if (btn) btn.disabled = true; });
       try {
         if (kind === 'start') {
@@ -230,6 +238,7 @@
         if (statusEl) statusEl.textContent = `${label} failed`;
         if (typeof ctx.showToast === 'function') ctx.showToast(e.message || `${label} failed`, 'error');
       } finally {
+        statusEl?.classList?.remove('is-busy');
         if (searchBtn) searchBtn.disabled = false;
         updateServiceActionState();
       }
