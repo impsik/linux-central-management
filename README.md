@@ -134,6 +134,12 @@ a new boot and checks the affected services before reporting completion.
 Automatic reboot verification requires an updated agent. Use **Dry run** or
 **Disabled** to cancel pending work created by the automatic policy.
 
+Clearing the last approval in Apply mode and saving pauses the policy.
+To resume, tick **Allow patching** and choose **Save and resume patching**.
+If a paused policy already has approved hosts, review the selection and use
+**Resume patching**. The next scan rebuilds the schedule from current findings.
+Approvals in **Dry run** never enable installation.
+
 After a fresh scan, the portal removes a host from a future policy job only
 when the CVE is absent, package history records the fix and recent inventory
 confirms the fixed or newer version. Other targets stay scheduled. When all

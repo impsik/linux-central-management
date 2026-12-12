@@ -234,11 +234,20 @@
     };
   }
 
+  function pausedActivity(mode, approved) {
+    if (mode === 'apply' && approved) return ['warning', 'Ready to resume automatic patching.',
+      'Click Save and resume patching. The CVE list and My cronjobs will update after the scan.'];
+    if (mode === 'dry-run') return ['idle', 'The policy is paused.',
+      'Save to start a dry run. No patches will be installed.'];
+    return ['idle', 'Automatic patching and policy scans are paused.', approved
+      ? 'Review the approved hosts, then click Resume patching to start a new scan.'
+      : 'Tick Allow patching on a host, then save to resume automatic patching.'];
+  }
+
   function policyActivity(data, pending, now = Date.now()) {
     const { config, report, scanner_enabled: enabled, next_scan_at: next } = data;
     if (!enabled) return ['warning', 'Policy scanning is disabled by the server configuration.'];
-    if (config.mode === 'disabled') return ['idle', 'Automatic patching and policy scans are paused.',
-      'To resume, choose Apply to selected hosts, approve at least one host and save the policy.'];
+    if (config.mode === 'disabled') return pausedActivity(config.mode, config.apply_agent_ids?.length);
     const first = !report.generated_at;
     const queued = first || next === null || (pending && pending.previous === report.generated_at);
     const hosts = report.hosts || [];
@@ -305,6 +314,15 @@
     let reportRequest;
     const saveButton = form.querySelector('button[type="submit"]');
     const scopeNote = byId('host-count');
+    // A paused policy may already have approvals saved by a previous version.
+    // Keep an explicit way to save edits without enabling installations.
+    const resumeButton = document.createElement('button');
+    resumeButton.type = 'button';
+    resumeButton.id = 'cve-policy-resume';
+    resumeButton.className = 'btn btn-primary';
+    resumeButton.hidden = true;
+    saveButton.after(resumeButton);
+    let explicitPause = false;
     const updateHelp = () => {
       help.textContent = {
         'dry-run': 'Plans patches for all supported hosts except exclusions. Only package metadata is refreshed.',
@@ -314,10 +332,12 @@
       activeModeNote.hidden = mode.value === savedMode;
       if (!activeModeNote.hidden) {
         const label = Array.from(mode.options).find(option => option.value === savedMode).textContent;
-        activeModeNote.textContent = `${label} is still active. Save policy to switch modes.`;
+        activeModeNote.textContent = savedMode === 'disabled'
+          ? 'The policy is paused until you save the new mode.'
+          : `${label} is still active. Save policy to switch modes.`;
       }
     };
-    const updateHostCount = () => {
+    const updatePolicyActions = () => {
       const approved = hostList.querySelectorAll('[name="apply_agent_ids"]:checked').length;
       const excluded = hostList.querySelectorAll('[name="excluded_agent_ids"]:checked').length;
       const pause = mode.value === 'apply' && !approved;
@@ -328,7 +348,19 @@
       scopeNote.textContent = pause
         ? `No hosts approved. Saving will pause automatic patching and scans, and cancel ${pending}. Running and manual jobs will be kept.`
         : `${approved} approved for Apply mode · ${excluded} excluded`;
-      saveButton.textContent = pause ? 'Save and pause policy' : 'Save policy';
+      const paused = savedMode === 'disabled' && scannerEnabled;
+      const resume = paused && mode.value === 'apply' && approved > 0;
+      const savedApprovals = paused && mode.value === 'disabled' && approved > 0;
+      const targets = `${approved} host${approved === 1 ? '' : 's'}`;
+      resumeButton.hidden = !savedApprovals;
+      resumeButton.textContent = `Resume patching (${targets})`;
+      saveButton.classList.toggle('btn-primary', !savedApprovals);
+      saveButton.textContent = pause ? 'Save and pause policy' : resume ? 'Save and resume patching'
+        : savedApprovals ? 'Save as paused' : 'Save policy';
+      if (paused) notice(...pausedActivity(mode.value, approved));
+      if (resume || savedApprovals) {
+        scopeNote.textContent = `${targets} approved · ${excluded} excluded. Resuming starts a new scan and allows automatic installation, including immediate critical fixes.`;
+      }
     };
     const renderHostChoices = (hosts, config) => {
       const fragment = document.createDocumentFragment();
@@ -356,7 +388,6 @@
         fragment.appendChild(empty);
       }
       hostList.replaceChildren(fragment);
-      updateHostCount();
     };
     hostList.addEventListener('change', event => {
       const choice = event.target;
@@ -366,7 +397,15 @@
           if (input !== choice) input.checked = false;
         });
       }
-      updateHostCount();
+      // Only a deliberate first approval after a saved pause changes the draft.
+      // Loading a policy, editing Dry run or explicitly choosing Disabled never does.
+      if (choice.checked && choice.name === 'apply_agent_ids' && savedMode === 'disabled'
+          && mode.value === 'disabled' && !explicitPause && scannerEnabled
+          && hostList.querySelectorAll('[name="apply_agent_ids"]:checked').length === 1) {
+        mode.value = 'apply';
+        updateHelp();
+      }
+      updatePolicyActions();
     });
     const request = async (path = '', options = {}) => {
       const response = await fetch('/cve-patch-policy' + path, {
@@ -471,6 +510,7 @@
       generatedAt = nextScan;
       if (revision !== config.revision) {
         if (revision != null) pendingScan = null;
+        explicitPause = false;
         revision = config.revision;
         mode.value = config.mode;
         byId('threshold').value = config.immediate_score;
@@ -482,7 +522,7 @@
       }
       byId('fields').disabled = saving;
       lastReport = data;
-      updateHostCount();
+      updatePolicyActions();
       if (!scannerEnabled || savedMode === 'disabled') pendingScan = null;
       else if (!pendingScan && (!nextScan || data.next_scan_at === null)) {
         pendingScan = { previous: nextScan, since: Date.now() };
@@ -500,6 +540,7 @@
       renderReport(data.report, data.hosts, config.timezone);
       renderDecisions(data.report, data.hosts, config.timezone);
       renderPreview(data.report, data.hosts, config);
+      if (savedMode === 'disabled' && scannerEnabled) return; // Draft feedback is shown by updatePolicyActions.
       const activity = policyActivity(data, pendingScan);
       if (pendingScan && generatedAt && generatedAt !== pendingScan.previous && activity[0] !== 'busy') {
         pendingScan = null;
@@ -529,8 +570,15 @@
       if (!saving && !requestingScan) notice('error', 'Could not refresh the scan status.', 'Use Refresh report to try again.');
     });
     mode.addEventListener('change', () => {
+      explicitPause = mode.value === 'disabled';
       updateHelp();
-      updateHostCount();
+      updatePolicyActions();
+    });
+    resumeButton.addEventListener('click', () => {
+      if (resumeButton.hidden || saving || requestingScan) return;
+      mode.value = 'apply';
+      mode.dispatchEvent(new Event('change'));
+      form.requestSubmit();
     });
     form.addEventListener('submit', async event => {
       event.preventDefault();
@@ -556,7 +604,7 @@
           // A no-op save while already paused keeps the same revision.
           mode.value = data.config.mode;
           updateHelp();
-          updateHostCount();
+          updatePolicyActions();
           ctx.showToast(`Policy paused. Scheduled jobs canceled: ${data.canceled_cronjobs}.`, 'success');
         } else {
           ctx.showToast(awaitingScan ? 'Policy saved. Scan queued.' : 'Policy saved.', 'success');

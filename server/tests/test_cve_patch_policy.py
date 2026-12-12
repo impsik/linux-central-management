@@ -598,3 +598,47 @@ def test_cleanup_keeps_other_targets(db, scheduled_policy):
     assert job.status == "scheduled" and job.selector == {"agent_ids": ["b"]}
     event = db.scalar(select(AuditEvent).where(AuditEvent.action == CLEANUP_ACTION))
     assert event.meta["remaining"] == ["b"] and not event.meta["canceled"]
+
+
+def test_pause_then_resume_rebuilds_schedule_from_current_findings(db, scheduled_policy):
+    from app.models import CronJob, Host, Job, JobRun
+    from app.routers import cve_patch_policy as api
+    from app.services.cve_patch_policy import RPM_DISCOVERY, scan_policy
+
+    admin, policy, jobs = scheduled_policy
+    config = api.get_policy(db, admin)["config"]
+    paused = api.save_policy(config.model_copy(update={"apply_agent_ids": []}), None, db, admin)
+    assert paused["config"].mode == "disabled"
+    assert paused["report"]["pending_cronjobs"] == 0
+    # Older clients saved approvals while paused. That alone must never start work.
+    saved = api.save_policy(paused["config"].model_copy(update={"apply_agent_ids": ["a"]}), None, db, admin)
+    assert saved["config"].mode == "disabled"
+    assert saved["next_scan_at"] is None
+    now = datetime.now(timezone.utc)
+    resume = saved["config"].model_copy(update={
+        "mode": "apply", "timezone": "UTC", "night_time": (now + timedelta(hours=1)).strftime("%H:%M"),
+    })
+    active = api.save_policy(resume, None, db, admin)
+    assert active["config"].mode == "apply"
+    assert active["next_scan_at"] is None
+    scan_policy(db, now, 300)
+    assert policy.report["discovery_pending"]
+    run = db.scalar(select(JobRun).join(Job).where(Job.job_type == RPM_DISCOVERY))
+    run.status = "success"
+    run.finished_at = now + timedelta(seconds=5)
+    run.stdout = '[{"cve":"%s","severity":"moderate","packages":["libtest.x86_64"]}]' % jobs[0].name
+    db.commit()
+    for seconds in (31, 332):
+        tick = now + timedelta(seconds=seconds)
+        db.scalar(select(Host)).last_seen = tick
+        db.commit()
+        scan_policy(db, tick, 300)
+        report = api.get_policy(db, admin)["report"]
+        assert report["pending_cronjobs"] == 1, report
+        [finding] = report["findings"]
+        assert finding["decision"] == "scheduled" and finding["agent_id"] == "a"
+        assert finding["cve"] == jobs[0].name and finding["cron_id"] != str(jobs[0].id)
+        [new] = db.scalars(select(CronJob).where(CronJob.status == "scheduled",
+                        CronJob.payload["policy_revision"].as_integer() == active["config"].revision)).all()
+        assert new.selector == {"agent_ids": ["a"]} and str(new.id) == finding["cron_id"]
+    assert jobs[0].status == "canceled" and jobs[4].status == "scheduled"

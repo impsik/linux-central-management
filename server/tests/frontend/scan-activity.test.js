@@ -14,6 +14,11 @@ const response = {
 const activity = (patch, request = pending) => policyActivity({ ...response, ...patch }, request, now);
 
 describe('CVE policy activity', () => {
+  it('explains how to resume with or without a saved approval', () => {
+    const paused = { mode: 'disabled', apply_agent_ids: [] };
+    expect(activity({ config: paused })[2]).toContain('Allow patching');
+    expect(activity({ config: { ...paused, apply_agent_ids: ['a'] } })[2]).toContain('Resume patching');
+  });
   it('distinguishes initial, manual and completed scans', () => {
     expect(activity({ report: {} })[1]).toMatch(/first policy scan/);
     expect(activity({ config: { mode: 'dry-run' }, report: {} })[2]).toMatch(/No patches/);
