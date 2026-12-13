@@ -819,6 +819,8 @@ EOF
     sudo_cmd mkdir -p /etc/nginx/conf.d
   fi
 
+  server_names="$server_host"
+  if [ "$server_host" != "$server_ip" ]; then server_names="$server_names $server_ip"; fi
   cat > "$work_dir/nginx-fleet" <<EOF
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
@@ -828,14 +830,14 @@ map \$http_upgrade \$connection_upgrade {
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
-    server_name $server_host $server_ip _;
+    server_name $server_names _;
     return 301 https://\$host\$request_uri;
 }
 
 server {
     listen 443 ssl default_server;
     listen [::]:443 ssl default_server;
-    server_name $server_host $server_ip _;
+    server_name $server_names _;
 
     ssl_certificate $pki_dir/fleet-server.crt;
     ssl_certificate_key $pki_dir/fleet-server.key;

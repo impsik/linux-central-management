@@ -342,20 +342,32 @@ main
 
 
 @pytest.mark.parametrize('family', ['apt', 'rpm'])
-def test_https_uses_distribution_specific_trust_and_nginx_paths(installer, tmp_path, family):
+@pytest.mark.parametrize('host', ['fleet.example.test', '192.0.2.10'])
+def test_https_uses_distribution_specific_trust_and_nginx_paths(installer, tmp_path, family, host):
     trace = tmp_path / 'https-calls'
     harness = r'''
 . "$1"
 trace="$2"
 family="$3"
 have() { case "$1" in apt-get|update-ca-certificates) [ "$family" = apt ];; ss) return 1;; *) return 0;; esac; }
-sudo_cmd() { printf '%s\n' "$*" >> "$trace"; return 0; }
+sudo_cmd() {
+  printf '%s\n' "$*" >> "$trace"
+  case "${4:-}" in */nginx-fleet) cat "$4" > "$trace.site";; esac
+  return 0
+}
 getent() { printf '192.0.2.10 fleet.example.test\n'; }
-prepare_https https://fleet.example.test 192.0.2.10 /test-ca/fleet-ca.crt true
+prepare_https "https://$4" 192.0.2.10 /test-ca/fleet-ca.crt true
 '''
-    result = subprocess.run(['sh', '-c', harness, 'sh', str(installer), str(trace), family],
+    result = subprocess.run(['sh', '-c', harness, 'sh', str(installer), str(trace), family, host],
                             cwd=tmp_path, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
+    site = (tmp_path / 'https-calls.site').read_text()
+    expected = [host] if host == '192.0.2.10' else [host, '192.0.2.10']
+    if family == 'apt':
+        expected.append('_')
+    names = [line.strip().rstrip(';').split()[1:] for line in site.splitlines()
+             if line.strip().startswith('server_name ')]
+    assert names == [expected, expected]
     commands = trace.read_text()
     if family == 'apt':
         assert 'update-ca-certificates' in commands
