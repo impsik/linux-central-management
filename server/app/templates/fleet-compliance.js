@@ -121,7 +121,7 @@
       [count('unknown'),'Unknown'],[report.rows.reduce((n,r) => n + Object.keys(r.exceptions).length,0),'Active exceptions']
     ].map(([value,label]) => {
       const card = element('div','');
-      card.append(element('strong',value),element('span',label,'muted'));
+      card.append(element('strong',value,label === 'Open failures' && value ? 'bc-fail' : ''),element('span',label,'muted'));
       return card;
     }));
     const history = report.trend.slice().reverse().map(day => {
@@ -198,7 +198,8 @@
     });
   }
 
-  for (const id of ['search','control','result']) by(id).oninput = renderHosts;
+  by('search').oninput = renderHosts;
+  for (const id of ['control','result']) by(id).onchange = renderHosts;
   by('start').value = by('end').value = date(new Date());
   by('cancel').onclick = () => by('dialog').close();
   by('refresh').onclick = () => refresh();

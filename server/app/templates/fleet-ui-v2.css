@@ -1002,3 +1002,20 @@ a,
 #bc-dialog { width: min(420px,90vw); padding: 18px; box-sizing: border-box; }
 #bc-dialog::backdrop { background: var(--modal-overlay-bg); }
 #bc-dialog :is(label,textarea) { display: block; width: 100%; margin-top: 6px; }
+#compliance-tab .admin-content > p { margin: 8px 0; color: var(--muted); }
+#bc-status { color: var(--muted); font-size: .9rem; }
+#compliance-tab .bc-block > summary { font-weight: 500; }
+#compliance-tab .bc-block > summary > span { display: inline-block; vertical-align: middle; max-width: 100%; }
+#compliance-tab .bc-block > summary > span:first-child { font-weight: 600; }
+#compliance-tab .bc-block > summary .muted { color: var(--muted); font-size: .9rem; }
+#bc-cards > div:first-child { border-inline-start: 4px solid var(--primary); }
+#bc-cards > div:nth-child(2) { border-inline-start: 4px solid var(--border); }
+#bc-cards > div:nth-child(2):has(.bc-fail) { border-inline-start-color: var(--danger); }
+#bc-hosts .bc-check > span:not(.muted) { min-width: 5rem; }
+@media (max-width: 600px) {
+  #bc-cards { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  #bc-cards > div { padding: 10px; }
+  #compliance-tab .bc-line > :is(input,select) { width: 100%; }
+  #compliance-tab .bc-check { gap: 6px; }
+  #compliance-tab .bc-block > summary > span { margin-right: 6px; }
+}

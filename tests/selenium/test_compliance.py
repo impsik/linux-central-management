@@ -13,6 +13,7 @@ def test_compliance_host_filters_and_access(open_role_portal):
         checks = lambda: page.element("bc-hosts").find_elements(By.CLASS_NAME, "bc-check")
         assert len(checks()) == 6
         Select(page.element("bc-control")).select_by_value("firewall")
+        page.wait(lambda _: len(checks()) == 1, message="Filter to the firewall check")
         page.text("bc-hosts", "UFW or firewalld active")
         assert len(checks()) == 1
         page.enter("bc-search", "no-host-matches-this.invalid")

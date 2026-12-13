@@ -1,62 +1,64 @@
     <div class="tab-content-custom" id="compliance-tab">
-      <div class="bc-line">
-        <h2>Security compliance</h2>
-        <button type="button" class="btn" id="bc-refresh">Refresh</button>
-        <button type="button" class="btn btn-primary" id="bc-scan" hidden>Scan online hosts</button>
-      </div>
-      <p class="muted">Read-only checks of Linux settings. Expand a host to review changes since its previous scan.</p>
-      <div id="bc-status" role="status"></div>
-      <div id="bc-cards"></div>
-      <div class="bc-line">
-        <input type="search" id="bc-search" aria-label="Find host" placeholder="Host, IP address or agent ID">
-        <select id="bc-control" aria-label="Check"><option value="">All checks</option></select>
-        <select id="bc-result" aria-label="Result">
-          <option value="">All results</option><option value="fail">Open failures</option>
-          <option value="pass">Passed</option><option value="unknown">Unknown</option>
-          <option value="change">Changed</option><option value="exception">Exceptions</option>
-        </select>
-        <span id="bc-count" class="muted"></span>
-      </div>
-      <div id="bc-hosts"></div>
-      <details class="bc-block">
-        <summary>30-day history</summary>
-        <p class="muted">Last successful scan per host per UTC day. Only hosts scanned that day are counted.</p>
-        <div id="bc-trend"></div>
-      </details>
-      <details class="bc-block" id="bc-settings" hidden>
-        <summary>Automatic scans</summary>
-        <p>Check all online hosts with agent 1.7.0 or later. Enabling a schedule starts the first scan within 30 seconds.</p>
+      <div class="admin-content">
         <div class="bc-line">
-          <select id="bc-hours" aria-label="Scan frequency">
-            <option value="0">Off</option><option value="1">Hourly</option>
-            <option value="6">Every 6 hours</option><option value="12">Every 12 hours</option>
-            <option value="24">Daily</option>
+          <h2 class="section-title">Security compliance</h2>
+          <button type="button" class="btn" id="bc-refresh">Refresh</button>
+          <button type="button" class="btn btn-primary" id="bc-scan" hidden>Scan online hosts</button>
+        </div>
+        <p class="muted">Read-only checks of Linux settings. Expand a host to review changes since its previous scan.</p>
+        <div id="bc-status" role="status"></div>
+        <div id="bc-cards"></div>
+        <div class="bc-line">
+          <input type="search" id="bc-search" aria-label="Find host" placeholder="Host, IP address or agent ID">
+          <select id="bc-control" aria-label="Check"><option value="">All checks</option></select>
+          <select id="bc-result" aria-label="Result">
+            <option value="">All results</option><option value="fail">Open failures</option>
+            <option value="pass">Passed</option><option value="unknown">Unknown</option>
+            <option value="change">Changed</option><option value="exception">Exceptions</option>
           </select>
-          <button type="button" class="btn" id="bc-save">Save schedule</button>
-          <span id="bc-next" class="muted"></span>
+          <span id="bc-count" class="muted"></span>
         </div>
-      </details>
-      <details class="bc-block" id="bc-export" hidden>
-        <summary>Audit &amp; signed evidence</summary>
-        <p>Download audit events for up to 32 days in local time. Signed evidence also includes the current fleet assessment.</p>
-        <div class="bc-line">
-          <label>From <input type="date" id="bc-start" required></label>
-          <label>Through <input type="date" id="bc-end" required></label>
-          <button type="button" id="bc-zip" class="btn">Signed ZIP</button>
-          <button type="button" id="bc-log" class="btn">Audit JSONL</button>
-        </div>
-      </details>
-      <dialog id="bc-dialog" aria-labelledby="bc-title">
-        <form id="bc-form">
-          <h3 id="bc-title"></h3>
-          <p>Exceptions silence alerts for this check. They never increase the score.</p>
-          <label>Reason <textarea required id="bc-reason" maxlength="240" rows="3"></textarea></label>
-          <label id="bc-period">Days <input type="number" id="bc-days" min="1" max="90" value="7" required></label>
-          <p id="bc-error" role="alert"></p>
+        <div id="bc-hosts"></div>
+        <details class="bc-block">
+          <summary>30-day history</summary>
+          <p class="muted">Last successful scan per host per UTC day. Only hosts scanned that day are counted.</p>
+          <div id="bc-trend"></div>
+        </details>
+        <details class="bc-block" id="bc-settings" hidden>
+          <summary>Automatic scans</summary>
+          <p>Check all online hosts with agent 1.7.0 or later. Enabling a schedule starts the first scan within 30 seconds.</p>
           <div class="bc-line">
-            <button type="button" class="btn" id="bc-cancel">Cancel</button>
-            <button type="submit" class="btn btn-primary" id="bc-submit">Save exception</button>
+            <select id="bc-hours" aria-label="Scan frequency">
+              <option value="0">Off</option><option value="1">Hourly</option>
+              <option value="6">Every 6 hours</option><option value="12">Every 12 hours</option>
+              <option value="24">Daily</option>
+            </select>
+            <button type="button" class="btn" id="bc-save">Save schedule</button>
+            <span id="bc-next" class="muted"></span>
           </div>
-        </form>
-      </dialog>
+        </details>
+        <details class="bc-block" id="bc-export" hidden>
+          <summary>Audit &amp; signed evidence</summary>
+          <p>Download audit events for up to 32 days in local time. Signed evidence also includes the current fleet assessment.</p>
+          <div class="bc-line">
+            <label>From <input type="date" id="bc-start" required></label>
+            <label>Through <input type="date" id="bc-end" required></label>
+            <button type="button" id="bc-zip" class="btn">Signed ZIP</button>
+            <button type="button" id="bc-log" class="btn">Audit JSONL</button>
+          </div>
+        </details>
+        <dialog id="bc-dialog" aria-labelledby="bc-title">
+          <form id="bc-form">
+            <h3 id="bc-title"></h3>
+            <p>Exceptions silence alerts for this check. They never increase the score.</p>
+            <label>Reason <textarea required id="bc-reason" maxlength="240" rows="3"></textarea></label>
+            <label id="bc-period">Days <input type="number" id="bc-days" min="1" max="90" value="7" required></label>
+            <p id="bc-error" role="alert"></p>
+            <div class="bc-line">
+              <button type="button" class="btn" id="bc-cancel">Cancel</button>
+              <button type="submit" class="btn btn-primary" id="bc-submit">Save exception</button>
+            </div>
+          </form>
+        </dialog>
+      </div>
     </div>
