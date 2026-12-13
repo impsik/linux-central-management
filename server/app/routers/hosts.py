@@ -1429,7 +1429,12 @@ async def control_user(
         msg = run.error or run.stderr or "Unknown error"
         raise HTTPException(500, f"User {action_norm} failed: {msg}")
 
-    return {"job_id": created.job_key, "status": "success"}
+    result = {"job_id": created.job_key, "status": "success"}
+    if action_norm == "unlock":
+        details = loads_or(getattr(run, "stdout", None) or "", {})
+        if isinstance(details, dict) and details.get("password_login_disabled") is True:
+            result["password_login_disabled"] = True
+    return result
 
 
 @router.get("/{agent_id}/services")
