@@ -640,6 +640,10 @@ main() {
   say "  Server certificate: $(dirname "$fleet_ca_cert")/fleet-server.crt"
   say "  Server private key: $(dirname "$fleet_ca_cert")/fleet-server.key"
   [ -n "$deploy_hosts" ] && say "  $APP_DIR/hosts"
+  if [ -n "$progress_summary" ]; then
+    say ""
+    say "$progress_summary"
+  fi
   [ "$agent_update_failed" != "true" ] || return 1
   return 0
 }

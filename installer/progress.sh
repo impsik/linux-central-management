@@ -41,6 +41,7 @@ run_logged() (
 # No cursor escapes or timer processes in logs, pipes or unattended installations.
 progress_start() {
   progress_active=false
+  progress_summary=""
   [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ "${INSTALL_PROGRESS:-auto}" != plain ] || return 0
   set -- $(stty size <&3 2>/dev/null || :)
   [ "$#" = 2 ] && [ "$1" -ge 9 ] && [ "$2" -ge 32 ] || return 0
@@ -60,7 +61,8 @@ progress_start() {
     fi
   fi
   set -- $progress_steps
-  progress_height=$(($# + 5))
+  progress_total=$#
+  progress_height=$((progress_total + 5))
   if [ "$progress_rows" -lt "$((progress_height + 5))" ] || [ "$progress_cols" -lt 44 ]; then
     progress_height=5
   fi
@@ -107,6 +109,12 @@ progress_step() {
     progress_version=" $INSTALL_REF"
   elif [ -r "$APP_DIR/VERSION" ]; then
     progress_version=" v$(head -n 1 "$APP_DIR/VERSION" | tr -cd 'a-zA-Z0-9.-')"
+  fi
+  if [ "$1" = complete ] && [ "$check_only" != true ]; then
+    # The portal URLs and configuration paths can scroll the header away.
+    progress_seconds=$(( $(date +%s) - progress_started ))
+    progress_summary=$(printf '%s complete   100%%  %s/%s   Elapsed time  %02d:%02d' \
+      "$progress_title" "$progress_total" "$progress_total" "$((progress_seconds/60))" "$((progress_seconds%60))")
   fi
   # Only fixed labels are rendered. Never put command arguments or log data here.
   awk -v steps="$progress_steps" -v current="$1" -v title="$progress_title" \

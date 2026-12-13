@@ -48,6 +48,7 @@ progress_step verify
 progress_step complete
 progress_stop
 echo restored
+say "$progress_summary"
 ''')
     assert result.returncode == 0, result.stdout
     output = result.stdout
@@ -57,6 +58,7 @@ echo restored
     offsets = [output.index(stage) for stage in stages]
     assert offsets == sorted(offsets)
     assert 'Elapsed time  00:01' in output and 'not-for-display' not in output
+    assert 'Upgrade complete   100%  13/13   Elapsed time' in output.split('restored')[-1]
     assert output.index('100%') < output.index('\x1b[r') < output.index('restored')
 
 
