@@ -189,6 +189,22 @@ installation. Configure DNS or a hosts entry on the browser machine as well.
 After preflight passes, the installer prepares TLS, applies database migrations
 and starts the application with Docker Compose.
 
+#### Automatic startup after a reboot
+
+Docker restores the PostgreSQL and portal containers when the admin node
+boots. Compose waits for a healthy database during installation. On reboot
+Docker can start both containers together, so the portal also waits for a
+writable PostgreSQL connection before running migrations and serving requests.
+If the database remains unavailable for two minutes, the startup check exits
+and Docker retries.
+
+For an existing installation, [upgrade the portal](#update-an-existing-installation)
+to apply the new container settings. A reboot alone keeps the old settings.
+Check both services with `cd deploy/docker && sudo docker compose ps`.
+Both should report `healthy`. The `unless-stopped` policy respects a manual
+stop. After `docker compose stop` or `docker compose down`, run
+`sudo docker compose up -d` from that directory to bring the stack back.
+
 #### Installer questions
 
 Running `./install.sh` in a terminal opens a menu with hardware information,
@@ -932,7 +948,8 @@ VM_DISK_DIR=/var/lib/libvirt/images VM_NETWORK=default \
 ~~~
 
 By default the test installs the committed HEAD, reruns the upgrade path,
-verifies the database probe and CA keys, exercises daily recovery and rolls
+and reboots the VM. It verifies both containers recover automatically, checks
+HTTPS login, the database probe and CA keys, exercises daily recovery and rolls
 back. Set `FROM_REF` to a previous commit with `--express` and `--doctor`
 support to test a cross-version upgrade. Use `VM_FIRMWARE=bios` for
 BIOS-only images. Run from a reviewed checkout. Do not supply production

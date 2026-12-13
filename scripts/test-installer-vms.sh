@@ -91,6 +91,19 @@ EOF
   guest 'cat >target.tar' <"$work/target.tar"
   guest 'cat >check' <scripts/verify-installer-guest.sh
   guest "bash check '$expected' </dev/null"
+  before=$(guest 'cat /proc/sys/kernel/random/boot_id')
+  [[ -n "$before" ]]
+  virsh reboot "$uuid"
+  for _ in {1..60}; do
+    sleep 3
+    after=$(guest 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null || :)
+    if [[ -n "$after" && "$after" != "$before" ]]; then
+      guest "bash check '$expected' after-reboot </dev/null"
+      exit 0
+    fi
+  done
+  echo "Guest did not return after reboot" >&2
+  exit 1
 )
 for image in "$@"; do
   echo "Testing $(basename "$image")"

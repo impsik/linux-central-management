@@ -10,11 +10,18 @@ CAPACITY_AGENT_TOKEN=$(openssl rand -hex 24)
 
 check_stack() {
     echo "Checking Compose defaults for $*"
+    local persistent=true
+    if [[ "$2" == docker-compose.capacity.yml ]]; then persistent=false; fi
     docker compose --env-file /dev/null "$@" config --no-env-resolution --format json |
-        jq -e '
+        jq -e --argjson persistent "$persistent" '
             .services as $services |
             if ($services.db == null or $services.server == null) then
                 error("Missing database or portal service")
+            elif $persistent and any($services.db, $services.server; .restart != "unless-stopped") then
+                error("Portal services must restart automatically after a reboot")
+            elif $persistent and ($services.server.depends_on.db.condition != "service_healthy" or
+                                  any($services.db, $services.server; .healthcheck.test == null or .healthcheck.disable == true)) then
+                error("Check both services and wait for a healthy database")
             elif any($services[]; .privileged or .network_mode == "host") then
                 error("Privileged containers and host networking are not allowed")
             elif ($services.db.ports | length) > 0 then

@@ -1,20 +1,8 @@
 #!/usr/bin/env bash
 # Run only in the blank disposable guest created by test-installer-vms.sh.
 set -euo pipefail
-[[ "$USER" == guardianqa && $(hostname -s) == guardian-qa-* && ! -e guardian ]]
-. /etc/os-release
-echo "$PRETTY_NAME"
-if ! command -v git >/dev/null; then
-  if command -v apt-get >/dev/null; then
-    sudo apt-get update
-    sudo apt-get install -y git
-  else
-    sudo dnf install -y git
-  fi
-fi
+[[ "$USER" == guardianqa && $(hostname -s) == guardian-qa-* ]]
 export FLEET_TELEMETRY_ENABLED=false
-git init -q guardian
-cd guardian
 stage() {
   tar xf "$1"
   git add -f --pathspec-from-file=<(tar tf "$1" | grep -v '/$')
@@ -47,22 +35,54 @@ with urllib.request.urlopen(req, context=context, timeout=30) as reply:
 print("Verified HTTPS login and MFA requirement")
 PYTHON
 }
-stage ../base.tar
-./install.sh --check --express --local-checkout
-./install.sh --express --local-checkout
-./install.sh --doctor
-check_login
-sql 'CREATE TABLE installer_probe(id integer); INSERT INTO installer_probe VALUES(42);'
-sudo sha256sum /etc/fleet-pki/{fleet-ca,terminal-ca}.key >../keys
-git ls-files -z | xargs -0 git rm -q --
-stage ../target.tar
-./install.sh --upgrade --local-checkout
+if [[ "${2:-}" == after-reboot ]]; then
+  cd guardian
+  # Only observe startup. No installer or compose up until both services are healthy.
+  for service in db server; do
+    status=""
+    for _ in {1..60}; do
+      id=$(sudo docker compose --project-directory deploy/docker ps -q "$service" 2>/dev/null || :)
+      if [[ -n "$id" ]]; then
+        status=$(sudo docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null || :)
+        [[ "$status" == healthy ]] && break
+      fi
+      sleep 3
+    done
+    [[ "$status" == healthy ]] || { echo "$service did not recover after reboot"; exit 1; }
+  done
+  echo "Both containers healthy after reboot"
+else
+  [[ ! -e guardian ]]
+  . /etc/os-release
+  echo "$PRETTY_NAME"
+  if ! command -v git >/dev/null; then
+    if command -v apt-get >/dev/null; then
+      sudo apt-get update
+      sudo apt-get install -y git
+    else
+      sudo dnf install -y git
+    fi
+  fi
+  git init -q guardian
+  cd guardian
+  stage ../base.tar
+  ./install.sh --check --express --local-checkout
+  ./install.sh --express --local-checkout
+  ./install.sh --doctor
+  check_login
+  sql 'CREATE TABLE installer_probe(id integer); INSERT INTO installer_probe VALUES(42);'
+  sudo sha256sum /etc/fleet-pki/{fleet-ca,terminal-ca}.key >../keys
+  git ls-files -z | xargs -0 git rm -q --
+  stage ../target.tar
+  ./install.sh --upgrade --local-checkout
+fi
 ./install.sh --doctor
 check_login
 sudo sha256sum -c ../keys
 [[ "$(sql 'SELECT id FROM installer_probe')" == 42 ]]
 sudo docker compose --project-directory deploy/docker exec -T server python -c \
   'import sys;from app.version import APP_VERSION;assert APP_VERSION == sys.argv[1]' "$1"
+[[ "${2:-}" == after-reboot ]] || exit 0
 sudo systemctl start linux-guardian-backup.service
 ./install.sh --list-backups | grep '^daily-.*\.gdb$'
 ./install.sh --support-bundle
