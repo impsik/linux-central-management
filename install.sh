@@ -849,6 +849,18 @@ prepare_agent_signing_key() {
     openssl pkey -in update-signing.key -pubout -out "$p"
     chmod 644 "$p"
     mv -f "$p" update-signing.pub
+    if [ ! -f evidence-signing.key ]; then
+      tmp=$(mktemp .evidence.XXXXXX)
+      openssl genpkey -algorithm ED25519 -out "$tmp"
+      ln "$tmp" evidence-signing.key || test -s evidence-signing.key
+      rm -- "$tmp"
+    fi
+    chgrp 10001 evidence-signing.key
+    chmod 0640 evidence-signing.key
+    pub=$(mktemp .evidence-pub.XXXXXX)
+    openssl pkey -in evidence-signing.key -pubout -out "$pub"
+    chmod 0644 "$pub"
+    mv "$pub" evidence-signing.pub
   ' sh "$1"
 }
 

@@ -68,3 +68,24 @@ def edit_exception(body: ExceptionEdit, request: Request, db: Session = Depends(
               meta={"control": body.control, "reason": body.reason.strip(), "until": until.isoformat() if until else None})
     db.commit()
     return {"until": until}
+
+
+@router.get("/evidence")
+def export(request: Request, start: datetime, end: datetime, signed: bool = True,
+           db: Session = Depends(get_db), user=Depends(require_admin_user)):
+    from fastapi.responses import Response
+    from ..services import evidence
+    from ..services.audit import log_event
+    now = datetime.now(timezone.utc)
+    if not start.tzinfo or not end.tzinfo or not timedelta(0) < end-start <= timedelta(days=32) or start >= now:
+        raise HTTPException(422, "Select a period of up to 32 days with a time zone")
+    end = min(end, now)
+    data = evidence.events(db, start, end)
+    if signed:
+        data = evidence.bundle(db, user, start, end, now, data)
+    filename = "guardian-evidence.zip" if signed else "guardian-audit.jsonl"
+    log_event(db, action="baseline.export", actor=user, request=request, target_type="report",
+              target_name=filename, meta={"from": start.isoformat(), "until": end.isoformat()})
+    db.commit()
+    return Response(data, media_type="application/zip" if signed else "application/x-ndjson",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control":"no-store"})
