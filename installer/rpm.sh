@@ -78,7 +78,7 @@ EOF
 )
 
 configure_proxy_access() {
-  if have selinuxenabled && selinuxenabled; then
+  if ! uses_apt && have selinuxenabled && selinuxenabled; then
     sudo_cmd setsebool -P httpd_can_network_connect 1
     sudo_cmd restorecon -v /etc/nginx/conf.d/fleet.conf
     if [ "$pki_dir" = /etc/fleet-pki ]; then
@@ -87,6 +87,8 @@ configure_proxy_access() {
       sudo_cmd restorecon "$pki_dir/fleet-server.crt" "$pki_dir/fleet-server.key"
     fi
   fi
+  # An upgrade must not widen a site-specific source restriction.
+  if [ "$docker_env_existing" = true ] && [ -z "${FLEET_OPEN_HTTPS:-}" ]; then return 0; fi
   if [ "${FLEET_OPEN_HTTPS:-true}" != true ]; then return 0; fi
   if systemctl is-active --quiet firewalld; then
     sudo_cmd firewall-cmd --add-service=https

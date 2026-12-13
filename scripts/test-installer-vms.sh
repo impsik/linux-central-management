@@ -23,7 +23,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 test_vm() (
   set -euo pipefail
   image="$(realpath -e "$1")"
-  d="$(mktemp -d "$VM_DISK_DIR/guardian-qa.XXXXXXXX")"
+  d="$(mktemp -d "$VM_DISK_DIR/guardian-qa-XXXXXXXX")"
   name="$(basename "$d")"
   uuid="$(cat /proc/sys/kernel/random/uuid)"
   cleanup() {
@@ -42,7 +42,7 @@ test_vm() (
   ssh-keygen -q -t ed25519 -N '' -f "$work/$name"
   cat >"$work/user-data" <<EOF
 #cloud-config
-hostname: $name
+hostname: ${name,,}
 manage_etc_hosts: true
 ssh_pwauth: false
 ssh_keys:

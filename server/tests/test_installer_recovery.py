@@ -114,3 +114,44 @@ tar -xOzf guardian-support.*.tar.gz
     assert 'Portal HTTPS health' in result.stdout
     assert all(v not in result.stdout + result.stderr for v in ['never-export', '2/3', 'private.example'])
     assert next(tmp_path.glob('*.tar.gz')).stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize('existing,choice,opens', [
+    ('false', '', True), ('true', '', False), ('false', 'false', False), ('true', 'true', True),
+])
+def test_firewall_respects_existing_access_and_opt_out(tmp_path, existing, choice, opens):
+    result = run(f'''
+uses_apt() {{ return 0; }}
+systemctl() {{ return 0; }}
+sudo_cmd() {{ echo "$*"; }}
+docker_env_existing={existing}
+FLEET_OPEN_HTTPS={choice}
+configure_proxy_access
+''', tmp_path)
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == (['firewall-cmd --add-service=https',
+                                           'firewall-cmd --permanent --add-service=https'] if opens else [])
+
+
+def test_preview_is_explicit_and_never_uses_a_draft(tmp_path):
+    result = run('''
+curl() { echo '[{"tag_name":"v3.0.0-rc","prerelease":true,"draft":true},
+                {"tag_name":"v2.0.0","prerelease":false,"draft":false},
+                {"tag_name":"v2.5.0-rc.2","prerelease":true,"draft":false}]'; }
+preview_release
+''', tmp_path)
+    assert result.returncode == 0
+    assert result.stdout == 'v2.5.0-rc.2'
+
+
+def test_text_menu_exit_is_side_effect_free(tmp_path):
+    import shutil
+    if not shutil.which("script"):
+        pytest.skip("needs util-linux script")
+    result = subprocess.run(['script', '-qec', f'INSTALL_MENU=text sh "{ROOT}/install.sh" --wizard',
+                             '/dev/null'], cwd=tmp_path, input='exit\n', text=True,
+                            capture_output=True, timeout=10)
+    assert result.returncode == 0
+    assert 'Express installation' in result.stdout
+    assert 'Preflight:' not in result.stdout
+    assert not list(tmp_path.iterdir())

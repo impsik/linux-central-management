@@ -133,8 +133,8 @@ are left for the administrator to resolve. No Docker group membership is needed.
 Managed nginx on SELinux hosts enables `httpd_can_network_connect` for
 outbound proxy connections and labels the default HTTPS key and certificate.
 This boolean affects all confined HTTP servers on the node. Choose an external
-proxy to manage this policy yourself. Active firewalld (default zone) or UFW
-allows inbound TCP/443 unless `FLEET_OPEN_HTTPS=false` is set. Setup leaves
+proxy to manage this policy yourself. On first install active firewalld (default zone) or UFW
+allows inbound TCP/443 unless `FLEET_OPEN_HTTPS=false` is set. Updates preserve existing rules by default. Setup leaves
 SSH rules untouched. For custom PKI paths check the SELinux context manually.
 
 ### Common Setup: SSH, Installer and First Login
@@ -913,3 +913,27 @@ backed up securely and must not be copied to managed hosts.
 
 Additional deployment guidance is available in
 [`docs/security-baseline.md`](security-baseline.md).
+
+## Testing the installer on disposable VMs
+
+Edit the modules under `installer/`. Run `python3 scripts/build-installer.py`
+and commit the generated `install.sh`. CI checks that the download matches.
+
+On a dedicated x86-64 KVM host with libvirt, virt-install, cloud-localds,
+OpenSSH, Git and qemu-img, supply local trusted qcow2 images. Use an isolated
+DHCP network with outbound HTTPS. The default libvirt network is `default`.
+Each image needs cloud-init with NoCloud, sudo and an SSH server.
+The harness starts one transient VM at a time and uses a separate writable
+overlay with an ephemeral, pinned SSH host key.
+
+~~~bash
+VM_DISK_DIR=/var/lib/libvirt/images VM_NETWORK=default \
+  scripts/test-installer-vms.sh /images/ubuntu.qcow2 /images/rocky.qcow2
+~~~
+
+By default the test installs the committed HEAD, reruns the upgrade path,
+verifies the database probe and CA keys, exercises daily recovery and rolls
+back. Set `FROM_REF` to a previous commit with `--express` and `--doctor`
+support to test a cross-version upgrade. Use `VM_FIRMWARE=bios` for
+BIOS-only images. Run from a reviewed checkout. Do not supply production
+disks. The harness disables usage reporting on test portals.

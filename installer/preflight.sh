@@ -40,7 +40,7 @@ preflight() {
   for tool in curl timeout getent ss; do
     have "$tool" || preflight_fail "Missing $tool. Install curl, coreutils, libc utilities and iproute2 (iproute on RPM systems), then rerun."
   done
-  ram_kb="$(awk "/MemTotal/ {print \$2}" /proc/meminfo)"
+  ram_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
   free_kb="$(df -Pk /var/lib | awk 'END {print $4}')"
   [ "$ram_kb" -ge 1500000 ] || preflight_fail "At least 1.5 GB RAM is needed for the build."
   [ "$free_kb" -ge 5000000 ] || preflight_fail "Free at least 5 GB under /var/lib for Docker and backups."
@@ -128,7 +128,7 @@ preflight() {
       git_check_remote="$REPO_URL"
     fi
     check_ref="$INSTALL_REF"
-    if valid_release "$INSTALL_REF"; then check_ref="refs/tags/$INSTALL_REF"; fi
+    if valid_tag "$INSTALL_REF"; then check_ref="refs/tags/$INSTALL_REF"; fi
     if ! GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$git_check_dir" ls-remote --exit-code "$git_check_remote" "$check_ref" >/dev/null 2>&1; then
       preflight_fail "Cannot reach repository/ref $INSTALL_REF. Check REPO_URL, network access and Git credentials, then rerun."
     else

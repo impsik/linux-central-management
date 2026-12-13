@@ -101,6 +101,7 @@ main() {
   if [ "$resume" = "true" ]; then
     [ "$advanced" != "true" ] || err "Use --resume or --advanced separately; resume preserves existing credentials."
   fi
+  case "${FLEET_OPEN_HTTPS:-true}" in true|false) ;; *) err "FLEET_OPEN_HTTPS must be true or false" ;; esac
   case "${FLEET_DAILY_BACKUP:-true}" in true|false) ;; *) err "FLEET_DAILY_BACKUP must be true or false" ;; esac
   export INSTALL_EXPRESS="$express" INSTALL_UPGRADE_ONLY="$upgrade_only"
   export INSTALL_ADVANCED="$advanced" INSTALL_CHECK_ONLY="$check_only" INSTALL_RESUME="$resume"
@@ -281,6 +282,9 @@ main() {
   say "  Internal CA:     $fleet_ca_cert"
   if [ "$install_nginx" = "true" ]; then
     say "  Reverse proxy:   nginx (installer managed)"
+    if [ "$docker_env_existing" = false ] && [ "${FLEET_OPEN_HTTPS:-true}" = true ]; then
+      say "  Firewall: allow TCP/443 on active UFW or firewalld. Opt out with FLEET_OPEN_HTTPS=false."
+    fi
   else
     say "  Reverse proxy:   externally managed"
   fi

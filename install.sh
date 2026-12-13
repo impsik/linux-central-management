@@ -278,7 +278,7 @@ EOF
 )
 
 configure_proxy_access() {
-  if have selinuxenabled && selinuxenabled; then
+  if ! uses_apt && have selinuxenabled && selinuxenabled; then
     sudo_cmd setsebool -P httpd_can_network_connect 1
     sudo_cmd restorecon -v /etc/nginx/conf.d/fleet.conf
     if [ "$pki_dir" = /etc/fleet-pki ]; then
@@ -287,6 +287,8 @@ configure_proxy_access() {
       sudo_cmd restorecon "$pki_dir/fleet-server.crt" "$pki_dir/fleet-server.key"
     fi
   fi
+  # An upgrade must not widen a site-specific source restriction.
+  if [ "$docker_env_existing" = true ] && [ -z "${FLEET_OPEN_HTTPS:-}" ]; then return 0; fi
   if [ "${FLEET_OPEN_HTTPS:-true}" != true ]; then return 0; fi
   if systemctl is-active --quiet firewalld; then
     sudo_cmd firewall-cmd --add-service=https
@@ -339,7 +341,7 @@ preflight() {
   for tool in curl timeout getent ss; do
     have "$tool" || preflight_fail "Missing $tool. Install curl, coreutils, libc utilities and iproute2 (iproute on RPM systems), then rerun."
   done
-  ram_kb="$(awk "/MemTotal/ {print \$2}" /proc/meminfo)"
+  ram_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
   free_kb="$(df -Pk /var/lib | awk 'END {print $4}')"
   [ "$ram_kb" -ge 1500000 ] || preflight_fail "At least 1.5 GB RAM is needed for the build."
   [ "$free_kb" -ge 5000000 ] || preflight_fail "Free at least 5 GB under /var/lib for Docker and backups."
@@ -427,7 +429,7 @@ preflight() {
       git_check_remote="$REPO_URL"
     fi
     check_ref="$INSTALL_REF"
-    if valid_release "$INSTALL_REF"; then check_ref="refs/tags/$INSTALL_REF"; fi
+    if valid_tag "$INSTALL_REF"; then check_ref="refs/tags/$INSTALL_REF"; fi
     if ! GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$git_check_dir" ls-remote --exit-code "$git_check_remote" "$check_ref" >/dev/null 2>&1; then
       preflight_fail "Cannot reach repository/ref $INSTALL_REF. Check REPO_URL, network access and Git credentials, then rerun."
     else
@@ -505,10 +507,9 @@ ensure_repo() {
     return
   fi
 
-  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=transfer.fsckObjects GIT_CONFIG_VALUE_0=true
   info "Cloning $REPO_URL to $INSTALL_DIR"
   mkdir -p "$(dirname "$INSTALL_DIR")"
-  run_logged "Downloading application code" git clone --branch "$INSTALL_REF" "$REPO_URL" "$INSTALL_DIR"
+  run_logged "Downloading application code" git -c transfer.fsckObjects=true clone --branch "$INSTALL_REF" "$REPO_URL" "$INSTALL_DIR"
   APP_DIR="$INSTALL_DIR"
   if valid_tag "$INSTALL_REF"; then
     verify_release
@@ -527,11 +528,10 @@ update_existing_checkout() {
     err "Tracked local changes found in $APP_DIR. Commit or stash them before updating."
   fi
 
-  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=transfer.fsckObjects GIT_CONFIG_VALUE_0=true
   previous_head="$(git -C "$APP_DIR" rev-parse HEAD)"
-  run_logged "Checking repository updates" git -C "$APP_DIR" fetch origin --prune
+  run_logged "Checking repository updates" git -C "$APP_DIR" -c transfer.fsckObjects=true fetch origin --prune
   if valid_tag "$INSTALL_REF"; then
-    run_logged "Fetching release" git -C "$APP_DIR" fetch origin "refs/tags/$INSTALL_REF:refs/tags/$INSTALL_REF"
+    run_logged "Fetching release" git -C "$APP_DIR" -c transfer.fsckObjects=true fetch origin "refs/tags/$INSTALL_REF:refs/tags/$INSTALL_REF"
     verify_release
     run_logged "Selecting release" git -C "$APP_DIR" checkout --detach "refs/tags/$INSTALL_REF"
   else
@@ -1476,6 +1476,7 @@ main() {
   if [ "$resume" = "true" ]; then
     [ "$advanced" != "true" ] || err "Use --resume or --advanced separately; resume preserves existing credentials."
   fi
+  case "${FLEET_OPEN_HTTPS:-true}" in true|false) ;; *) err "FLEET_OPEN_HTTPS must be true or false" ;; esac
   case "${FLEET_DAILY_BACKUP:-true}" in true|false) ;; *) err "FLEET_DAILY_BACKUP must be true or false" ;; esac
   export INSTALL_EXPRESS="$express" INSTALL_UPGRADE_ONLY="$upgrade_only"
   export INSTALL_ADVANCED="$advanced" INSTALL_CHECK_ONLY="$check_only" INSTALL_RESUME="$resume"
@@ -1656,6 +1657,9 @@ main() {
   say "  Internal CA:     $fleet_ca_cert"
   if [ "$install_nginx" = "true" ]; then
     say "  Reverse proxy:   nginx (installer managed)"
+    if [ "$docker_env_existing" = false ] && [ "${FLEET_OPEN_HTTPS:-true}" = true ]; then
+      say "  Firewall: allow TCP/443 on active UFW or firewalld. Opt out with FLEET_OPEN_HTTPS=false."
+    fi
   else
     say "  Reverse proxy:   externally managed"
   fi
