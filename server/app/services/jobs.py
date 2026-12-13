@@ -228,6 +228,7 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
             if started_at >= now - timedelta(minutes=45):
                 continue
             run.status, run.finished_at, run.error = "failed", now, "Protected update timed out"
+            run.recovery_state, run.recovery_at = "review", now
             failed += 1
         elif job_type == "firewall-control":
             run.status = "failed"

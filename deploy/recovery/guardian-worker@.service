@@ -1,0 +1,16 @@
+[Unit]
+Description=Linux Guardian snapshot worker for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=guardian-worker
+ExecStart=/usr/bin/python3 -B -u /usr/local/lib/guardian/guardian_worker.py /etc/guardian-worker/%i.json
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

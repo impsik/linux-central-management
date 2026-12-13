@@ -96,6 +96,7 @@ and troubleshooting.
 | Workflow | What you can do |
 |---|---|
 | **Host inventory and health** | Browse system metrics and available updates. Use the dashboard's maintenance backlog, host filters and saved views to select targets. |
+| **Recovery and health checks** | Track repository failures, verify encrypted PostgreSQL backups and use opt-in snapshots with application checks and rollback. See the [recovery guide](docs/recovery.md). |
 | **Linux patch management** | Review security and regular updates, manage packages in the background or through Console, and preview unused dependency removal. |
 | **CVE detection and patching** | Find affected hosts and available fixes. Plan targeted fixes with a fleet policy, verify affected services and report pending reboots. |
 | **Package and CVE history** | Search installed fixes and package transactions across hosts and distributions, including changes made outside the portal. Review dependencies and initiators when recorded, and export HTML or PDF reports. |

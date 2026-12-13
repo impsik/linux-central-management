@@ -70,8 +70,8 @@ def cycle(config):
             send("blocked")
             raise
         send("ready")
-    elif phase == "ready":
-        if status == "running":
+    elif phase in ("ready", "checking"):
+        if status == "running" and phase == "ready":
             return
         if status == "queued":
             age = datetime.now(timezone.utc) - datetime.fromisoformat(row["at"])
@@ -79,9 +79,9 @@ def cycle(config):
                 return
         if not row["started"]:
             send("blocked")
-        elif status == "success" and healthy(config, 4):
+        elif phase == "checking" and healthy(config, 4):
             send("committed")
-        elif status in ("success", "failed"):
+        elif phase == "checking" or status == "failed":
             if config.get("auto_rollback") is not True:
                 send("review")
                 return
@@ -94,7 +94,17 @@ def cycle(config):
             if not healthy(config, 20):
                 send("review")
                 return
-            send("restored")
+            # Require a fresh check-in after the hypervisor has completed the revert.
+            baseline = exchange(config, rid)["last_seen"]
+            for _ in range(45):
+                time.sleep(3)
+                seen = exchange(config, rid)["last_seen"]
+                if seen and seen != baseline and healthy(config, 2):
+                    send("restored")
+                    break
+            else:
+                send("review")
+                return
         else:
             return
         snapshot(config, "delete", name)

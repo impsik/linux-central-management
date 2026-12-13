@@ -14,6 +14,8 @@ PATCH_RESULTS = {
     "applied": "Packages upgraded",
     "no_change": "No package changes",
     "failed": "Failed",
+    "rolled_back": "Update rolled back",
+    "unconfirmed": "Review required",
     "completed": "Change unverified",
 }
 PATCH_DISTRIBUTIONS = {"apt": "Debian family (APT)", "rpm": "RPM family"}

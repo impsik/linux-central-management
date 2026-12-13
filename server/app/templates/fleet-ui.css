@@ -2714,3 +2714,7 @@ html:has(#hosts-table-tab.active) {
 #health-tab { overflow-wrap: anywhere; padding: 1rem; }
 .health-checks { display:grid; gap:.75rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); }
 .health-checks > div { padding: .8rem; }
+#health-tab .health-title { font-size: 1.45rem; margin-bottom: .8rem; }
+#health-tab .admin-card + .admin-card { margin-top: .75rem; }
+#health-tab .health-checks .admin-card { margin: 0; }
+#health-tab #run-application-health { width: fit-content; max-width: 100%; }

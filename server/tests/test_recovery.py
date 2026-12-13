@@ -47,8 +47,85 @@ def test_worker_fail_closed_and_rollback(monkeypatch, tmp_path):
     run.started_at, run.status = now, "running"
     with pytest.raises(HTTPException):
         recovery.transition(run, "restoring", now)
-    run.status = "success"
+    run.recovery_state = "checking"
     recovery.transition(run, "restoring", now)
     recovery.transition(run, "restored", now)
     assert run.status == "failed"
     assert not recovery.allowed(run, job, now)
+
+
+def test_real_queue_waits_for_verified_snapshot_and_external_check(tmp_path, monkeypatch):
+    import json
+    from uuid import UUID
+
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from app.models import Base, Host, JobRun
+    from app.services import recovery
+    from app.services.jobs import claim_queued_job_for_agent, create_job_with_runs
+    from app.routers.agent import agent_job_event
+    from app.schemas import JobEvent
+
+    config = tmp_path / "hosts.json"
+    config.write_text(json.dumps({"vm": "a" * 64}))
+    monkeypatch.setattr(recovery, "CONFIG", config)
+    monkeypatch.setattr(recovery, "recovery_status", lambda now: {"status": "verified"})
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(Host(hostname="vm", agent_id="vm"))
+        db.commit()
+        job = create_job_with_runs(db=db, job_type="pkg-upgrade", payload={"packages": ["jq"]}, agent_ids=["vm"])
+        assert claim_queued_job_for_agent(db, "vm") is None
+        row = recovery.worker_step(db, "vm", None, None)
+        assert row["phase"] == "preparing"
+        rid = UUID(row["run"])
+        recovery.worker_step(db, "vm", rid, "ready")
+        claim = claim_queued_job_for_agent(db, "vm")
+        assert claim["job_id"] == job.job_key
+        request = SimpleNamespace(state=SimpleNamespace(agent_auth_kind="per_agent", agent_auth_agent_id="vm"))
+        event = JobEvent(agent_id="vm", job_id=job.job_key, job_nonce=claim["job_nonce"], status="success")
+        agent_job_event(event, request, db)
+        assert recovery.worker_step(db, "vm", None, None)["phase"] == "checking"
+        assert db.get(JobRun, rid).status == "running"
+        recovery.worker_step(db, "vm", rid, "committed")
+        assert db.get(JobRun, rid).status == "success"
+        monkeypatch.setattr(recovery, "recovery_status", lambda now: {"status": "stale"})
+        create_job_with_runs(db=db, job_type="pkg-upgrade", payload={"packages": ["patch"]}, agent_ids=["vm"])
+        assert recovery.worker_step(db, "vm", None, None)["phase"] == "blocked"
+        assert db.scalar(select(JobRun).where(JobRun.recovery_state == "blocked")).status == "failed"
+    engine.dispose()
+
+
+def test_reverted_patch_is_not_applied_or_reboot_pending():
+    from app.services.recovery import transition
+    from app.services.jobs import cve_patch_outcome
+    from app.services.cve_patch_report import patch_report_result
+    run = SimpleNamespace(status="running", recovery_state="restoring",
+                          result={"outcome": "applied", "maintenance_reboot": {"status": "pending"}})
+    transition(run, "restored", datetime.now(timezone.utc))
+    assert run.result["maintenance_reboot"]["status"] == "rolled_back"
+    assert cve_patch_outcome(run.status, run.result["outcome"]) == "failed"
+    assert patch_report_result(run.result) == "Update rolled back"
+
+
+def test_snapshot_driver_validation(monkeypatch):
+    from pathlib import Path
+    import pytest
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    from guardian_snapshot import command, snapshot
+
+    name = "lg-" + "0" * 32
+    for backend, resource, action in [("libvirt", "vm", "snapshot-revert"),
+                                      ("proxmox", "102", "rollback"),
+                                      ("vsphere", "node", "snapshot.revert"),
+                                      ("zfs", "pool/node", "rollback")]:
+        config = {"backend": backend, "resource": resource}
+        assert action in command(config, "restore", name)
+        with pytest.raises(ValueError):
+            command(config, "restore", "--invalid")
+        with pytest.raises(ValueError):
+            command({**config, "resource": "../node"}, "restore", name)
+    with pytest.raises(ValueError):
+        snapshot({"backend": "proxmox", "resource": "102"}, "restore", name)

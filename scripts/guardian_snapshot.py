@@ -1,6 +1,7 @@
 """Management-plane snapshot adapters. Only local configuration chooses the resource."""
 import re
 import subprocess
+import time
 
 
 def command(config, action, name):
@@ -33,6 +34,11 @@ def command(config, action, name):
 
 
 def snapshot(config, action, name):
+    if config["backend"] == "libvirt":
+        # A running VM snapshot includes RAM and the old guest clock. Require a working QGA clock.
+        domain = ["virsh", "-c", "qemu:///system", "domtime", config["resource"]]
+        if action == "create":
+            subprocess.run([*domain, "--now"], check=True, timeout=15)
     if config.get("workload") != "stateless" or config["backend"] in ("lvm", "btrfs", "zfs"):
         # Require a storage/application-specific freeze, consistency and recovery policy.
         if config.get("application_policy") is not True:
@@ -45,3 +51,15 @@ def snapshot(config, action, name):
             subprocess.run([*hook, "after-" + action], check=True, timeout=120)
     else:
         subprocess.run(command(config, action, name), check=True, timeout=600)
+
+    if config["backend"] == "libvirt" and action == "restore":
+        for _ in range(12):
+            try:
+                subprocess.run([*domain, "--now"], check=True, timeout=10)
+                guest = subprocess.check_output(domain, text=True, timeout=10)
+                if abs(int(guest.split()[-1]) - time.time()) < 5:
+                    return
+            except (subprocess.SubprocessError, ValueError):
+                pass
+            time.sleep(2)
+        raise TimeoutError("Guest clock not synchronized")

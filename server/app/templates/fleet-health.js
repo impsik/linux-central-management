@@ -26,9 +26,10 @@
     const url = '/hosts/' + encodeURIComponent(agent) + '/application-health';
     const button = el('button', 'Run checks', 'btn btn-primary');
     button.type = 'button';
+    button.id = 'run-application-health';
     button.hidden = !admin;
     button.onclick = () => load(agent, admin, true);
-    const title = el('h2', 'Application health');
+    const title = el('h2', 'Application health', 'health-title');
     const status = el('p', run ? 'Checking host…' : 'Loading health checks…', 'status-muted');
     status.setAttribute('role', 'status');
     if (!auto) tab.replaceChildren(title, status);
@@ -44,7 +45,8 @@
       const pending = ['queued', 'running'].includes(data.status);
       button.disabled = pending;
       const date = t => t ? new Date(t).toLocaleString() : '';
-      const state = data.status === 'success' && !data.checks.length ? 'No checks configured' : data.status;
+      const state = data.status === 'success' && !data.checks.length ? 'No checks configured' :
+        (pending ? 'Checking host…' : data.status);
       status.textContent = [agent, state, date(data.checked_at)].filter(Boolean).join(' · ');
       status.className = pending ? 'status-warn' : data.status === 'failed' ? 'status-error' : 'status-muted';
       const card = el('div', '', 'admin-card');
@@ -64,7 +66,33 @@
       const history = el('div', '', 'admin-card-body');
       recovery.append(el('div', 'Snapshot protection', 'admin-card-title'), history);
       history.append(el('strong', data.protected ? 'Enabled · external worker required' : 'Not configured'));
-      for (const item of data.recovery) history.append(el('p', [date(item.time), item.phase, item.status].join(' · ')));
+      const phases = {
+        reviewed: 'Reviewed · failed', pending: 'Waiting for snapshot worker', preparing: 'Creating snapshot', ready: 'Snapshot ready',
+        checking: 'Verifying application', restoring: 'Restoring snapshot', review: 'Operator review required',
+        restored: 'Update failed · Previous state restored', committed: 'Update verified', blocked: 'Pre-flight blocked'
+      };
+      for (const item of data.recovery) {
+        const warning = ['review','restored','blocked','reviewed'].includes(item.phase);
+        history.append(el('p', [date(item.time), phases[item.phase] || item.phase].filter(Boolean).join(' · '),
+                          warning ? 'status-warn' : item.phase === 'committed' ? 'status-ok' : 'status-muted'));
+        if (item.phase === 'review' && admin) {
+          const unlock = el('button', 'Acknowledge recovery review…', 'btn');
+          unlock.type = 'button';
+          unlock.onclick = async () => {
+            if (!window.confirm('Have you verified the VM, application and snapshot? Queued maintenance can resume. This does not restore or delete the snapshot.')) return;
+            unlock.disabled = true;
+            try {
+              const res = await fetch(url + '/review/' + encodeURIComponent(item.id),
+                {method:'POST', headers:{'X-CSRF-Token': window.getCookie('fleet_csrf')}});
+              if (!res.ok) throw new Error();
+              if (active()) load(agent, admin);
+            } catch {
+              if (active()) status.textContent = 'Could not acknowledge review. Refresh and retry.';
+            }
+          };
+          history.append(unlock);
+        }
+      }
       tab.replaceChildren(title, card, recovery);
       timer = setTimeout(() => { if (active()) load(agent, admin, false, true); }, pending ? 1500 : 10000);
     } catch (e) {

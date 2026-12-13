@@ -424,7 +424,7 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
         raise HTTPException(400, "invalid status")
     # A retry gets a fresh nonce. Delayed/duplicate messages from this completed
     # attempt must not reopen it or overwrite its result and cached inventory.
-    if run.status in ("success", "failed"):
+    if run.status in ("success", "failed") or run.recovery_state in ("checking", "restoring", "review"):
         return {"ok": True}
 
     now = datetime.now(timezone.utc)
@@ -703,5 +703,9 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
             # The savepoint preserves the job result and the previous cache on failure.
             pass
 
+    # Do not publish success or release a rollout wave before the independent probe.
+    if run.status == "success" and run.recovery_state == "ready":
+        run.status, run.finished_at = "running", None
+        run.recovery_state, run.recovery_at = "checking", now
     db.commit()
     return {"ok": True}

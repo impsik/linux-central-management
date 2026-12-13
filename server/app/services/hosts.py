@@ -127,7 +127,7 @@ def repository_result(error: str) -> str:
 
 
 def repository_health(host, now: datetime) -> dict:
-    check = host.repository_check or {}
+    check = getattr(host, "repository_check", None) or {}
     status = check.get("state", "unknown")
     if status == "current" and now.timestamp() - check["time"] >= UPDATE_CHECK_MAX_AGE.total_seconds():
         status = "stale"

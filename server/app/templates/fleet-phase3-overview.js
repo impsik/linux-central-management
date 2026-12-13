@@ -928,7 +928,7 @@
       const checkState = it.update_check_state || 'not_checked';
       const checkedAt = it.updates_checked_at;
       const repo = it.repository?.state;
-      const checkLabel = repo && repo !== 'current' ? 'Repos: ' + w.escapeHtml(repo.replaceAll('_', ' ')) : checkState === 'fresh' ? 'Current' : (checkState === 'stale' ? 'Stale' : 'Not checked');
+      const checkLabel = checkState === 'fresh' ? 'Current' : (checkState === 'stale' ? 'Stale' : 'Not checked');
       const online = it.is_online ? '<span class="status-ok">online</span>' : '<span class="status-error">offline</span>';
       const rebootLabels = { required: 'Required', not_required: 'No', unknown: it.reboot_required ? 'Unknown · previously required' : 'Unknown' };
       const rebootLabel = rebootLabels[it.reboot_state] || (it.reboot_required ? 'Required' : 'Unknown');
@@ -970,6 +970,7 @@
         <td class="host-col-count"><b>${(checkState !== 'fresh' || (repo && repo !== 'current')) && !all ? '—' : all}</b></td>
         <td class="host-col-update-check" data-state="${w.escapeHtml(checkState)}">
           <span class="${checkState === 'fresh' ? 'status-muted' : 'status-warn'}">${checkLabel}</span>
+          ${repo && repo !== 'current' && (repo !== 'unknown' || checkState !== 'not_checked') ? `<div class="status-warn">Repos: ${w.escapeHtml(repo.replaceAll('_', ' '))}</div>` : ''}
           ${checkedAt ? `<time datetime="${w.escapeHtml(checkedAt)}">${w.escapeHtml(formatDateSafe(checkedAt))}</time>` : ''}
         </td>
         <td class="host-col-state ${it.reboot_required ? 'status-warn' : 'status-muted'}">${rebootLabel}</td>

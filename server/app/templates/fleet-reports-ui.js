@@ -90,6 +90,8 @@
         pdfReport.href = `/reports/cve-patch-history.pdf?${reportParams}`;
         const results = {
           applied: ['Packages upgraded', 'status-ok'],
+          rolled_back: ['Update rolled back', 'status-warn'],
+          unconfirmed: ['Review required', 'status-error'],
           no_change: ['No package changes', 'status-muted'],
           failed: ['Failed', 'status-error'],
           completed: ['Completed, change unverified', 'status-warn'],

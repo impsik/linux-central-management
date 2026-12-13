@@ -3,23 +3,21 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+from uuid import UUID
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from fastapi import Request
-from uuid import UUID
 from ..config import settings
 from ..services.backup_verification import recovery_status
-from ..services.hosts import repository_health
 from ..db import get_db
 from ..deps import require_admin_user, require_ui_user
 from ..models import BackupVerificationPolicy, BackupVerificationRun, Host, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun, NotificationDedupeState, OIDCAuthEvent
 from ..services.cve_reporting import collect_high_severity_findings
 from ..services.db_utils import transaction
-from ..services.hosts import is_host_online, join_pending_package_updates, package_update_check_state, reboot_state
+from ..services.hosts import is_host_online, repository_health, join_pending_package_updates, package_update_check_state, reboot_state
 from ..services.jobs import CVE_AUTO_PATCH, create_job_with_runs, job_run_observability, push_job_to_agents
 from ..services.maintenance import is_within_maintenance_window, next_maintenance_window_start
 from ..services.teams import post_teams_message
