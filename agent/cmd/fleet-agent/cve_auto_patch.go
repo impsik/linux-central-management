@@ -33,7 +33,11 @@ type cveAutoPatchResult struct {
 	RebootBootID      string       `json:"reboot_boot_id,omitempty"`
 }
 
-func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string, related ...string) (result cveAutoPatchResult, transactionLog string, err error) {
+func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string, related ...string) (cveAutoPatchResult, string, error) {
+	return runPatchPlan(ctx, client, serverURL, token, cve, deadline, manager, nil, related...)
+}
+
+func runPatchPlan(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string, watch *internal.WatchFeed, related ...string) (result cveAutoPatchResult, transactionLog string, err error) {
 	result.Outcome = "no_change"
 	result.Manager = manager
 	if deadline <= time.Now().Unix() {
@@ -47,11 +51,22 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 	}
 	checks := make(map[string]func() bool)
 	expected := 0
+	kernelTransaction := false
 	var install func() (string, error)
 	var verify func() ([]string, error)
 	switch result.Manager {
 	case "dpkg":
-		plan, err := internal.PlanAptCVE(ctx, client, serverURL, token, cve)
+		var plan internal.AptCVEPlan
+		if watch != nil {
+			var evidence internal.WatchEvidence
+			plan, evidence, err = internal.PlanWatchAPT(ctx, watch, cve)
+			if err == nil && evidence.State != "available" {
+				result.Outcome, result.Summary = "awaiting_fix", "Watch recheck: "+evidence.State
+				return result, "", nil
+			}
+		} else {
+			plan, err = internal.PlanAptCVE(ctx, client, serverURL, token, cve)
+		}
 		if err != nil {
 			return result, "", err
 		}
@@ -72,6 +87,7 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 				}
 			}
 			expected = len(plan.Updates)
+			kernelTransaction = slices.ContainsFunc(plan.Updates, internal.AptCVEUpdate.IncludesKernel)
 			install = func() (string, error) {
 				output, detail, err := installAptCVEUpdates(ctx, plan.Updates, true)
 				return output + detail, err
@@ -101,6 +117,7 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 				}
 			}
 			expected = len(plan.Packages)
+			kernelTransaction = watch != nil && internal.KernelAdvisory(plan.Packages)
 			install = func() (string, error) {
 				output, detail, code, message := internal.UpgradeRPMCVE(ctx, cve, plan.Packages, related...)
 				if code != 0 {
@@ -172,6 +189,11 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 	}
 	result.Outcome, result.Summary = "applied", "CVE fixes installed"
 	result.InstalledAt = &installedAt
+	if kernelTransaction && len(result.Packages) == expected {
+		// Some installations do not provide /run/reboot-required or needs-restarting.
+		required := true
+		result.RebootCheck.Required = &required
+	}
 	for _, id := range related {
 		if checks[id]() {
 			result.VerifiedCVEs = append(result.VerifiedCVEs, id)

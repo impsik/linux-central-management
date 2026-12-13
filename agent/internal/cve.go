@@ -333,6 +333,10 @@ func checkRpmCVEViaUpdateinfo(ctx context.Context, cve string) (string, string, 
 }
 
 func queryRPMCVE(ctx context.Context, cve string, refresh bool) (string, string, int, string) {
+	return queryRPMAdvisory(ctx, cve, refresh, nil)
+}
+
+func queryRPMAdvisory(ctx context.Context, cve string, refresh bool, installed *[]string) (string, string, int, string) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	frontend, dnf5, err := rpmCVEFrontend(ctx)
@@ -366,6 +370,9 @@ func queryRPMCVE(ctx context.Context, cve string, refresh bool) (string, string,
 			continue
 		}
 		if availability == "installed" {
+			if installed != nil {
+				*installed = packages
+			}
 			return cveResult(cve, frontend+"-updateinfo", "fix_installed", "installed advisory found; no applicable update reported", []string{}, advisories)
 		}
 		return cveResult(cve, frontend+"-updateinfo", "patch_available", "applicable update found in enabled RPM repositories", packages, advisories)
@@ -374,8 +381,9 @@ func queryRPMCVE(ctx context.Context, cve string, refresh bool) (string, string,
 }
 
 type RPMCVEPlan struct {
-	Status   string
-	Packages []string
+	Installed []string
+	Status    string
+	Packages  []string
 }
 
 func PlanRPMCVE(ctx context.Context, cve string, refresh bool) (RPMCVEPlan, error) {
@@ -383,7 +391,7 @@ func PlanRPMCVE(ctx context.Context, cve string, refresh bool) (RPMCVEPlan, erro
 	if !cveIDPattern.MatchString(cve) {
 		return plan, fmt.Errorf("invalid CVE identifier")
 	}
-	output, detail, code, message := queryRPMCVE(ctx, cve, refresh)
+	output, detail, code, message := queryRPMAdvisory(ctx, cve, refresh, &plan.Installed)
 	if code != 0 {
 		return plan, fmt.Errorf("%s: %s", message, detail)
 	}

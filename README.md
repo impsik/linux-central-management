@@ -31,6 +31,8 @@ independently verifiable signed audit reports.
   cloud-init for new VMs. Deploy signed agent updates from the portal.
 - **Plan Linux patching centrally.** Review security and regular updates, then
   schedule fixes for a specific CVE or organize a maintenance campaign.
+- **Watch unpublished fixes.** Use the [CVE Watchlist](docs/cve-watchlist.md) to
+  check selected hosts and install a fix when it reaches their repositories.
 - **Handle routine administration in one place.** Manage systemd services,
   users, SSH keys and firewall rules without switching between host sessions.
 - **Track what changed.** Run Ansible playbooks and review job logs, package

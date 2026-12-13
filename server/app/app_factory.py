@@ -391,6 +391,7 @@ async def lifespan(app: FastAPI):
         logger.info('CVE sync loop disabled by configuration')
         task4 = None
 
+    watch_task = None
     policy_task = None
     digest_task = None
     intel_task = None
@@ -398,6 +399,8 @@ async def lifespan(app: FastAPI):
         from .services.policy_intelligence import intelligence_loop
         intel_task = asyncio.create_task(intelligence_loop(stop_event))
     if settings.cve_patch_policy_scan_seconds > 0:
+        from .services.cve_watch import watch_loop
+        watch_task = asyncio.create_task(watch_loop(stop_event))
         from .services.cve_patch_policy import policy_loop
         policy_task = asyncio.create_task(policy_loop(stop_event, settings.cve_patch_policy_scan_seconds))
         from .services.policy_digest import digest_loop
@@ -436,6 +439,8 @@ async def lifespan(app: FastAPI):
             tasks.append(digest_task)
         if intel_task is not None:
             tasks.append(intel_task)
+        if watch_task is not None:
+            tasks.append(watch_task)
         if policy_task is not None:
             tasks.append(policy_task)
         if telemetry_task is not None:
@@ -678,6 +683,8 @@ def create_app() -> FastAPI:
     app.include_router(agent.router)
     app.include_router(dashboard.router)
     app.include_router(cronjobs.router)
+    from .routers import cve_watch
+    app.include_router(cve_watch.router)
     app.include_router(cve_patch_policy.router)
     app.include_router(sshkeys.router)
     app.include_router(hosts.router)

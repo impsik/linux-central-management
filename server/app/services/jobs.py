@@ -120,6 +120,9 @@ def build_agent_job_payload(job: Job, agent_id: str) -> dict:
     if job_type == "query-pkg-info":
         out["package_name"] = payload.get("package_name") or payload.get("name") or ""
 
+    if job_type in ("cve-watch-check", CVE_AUTO_PATCH) and payload.get("watch_id"):
+        out["watch"] = payload["watch"]
+        out["cve"] = payload["cve"]
     if job_type in {"cve-check", "cve-upgrade", CVE_AUTO_PATCH}:
         out["cve"] = payload.get("cve") or payload.get("package_name") or ""
 
@@ -356,6 +359,11 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
             return None
 
         run, job = row
+        if (job.payload or {}).get("watch_id") and job.job_type in (CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT):
+            from .cve_watch import claim_allowed
+            if not claim_allowed(db, job, agent_id, now):
+                run.status, run.finished_at, run.error = "failed", now, "Watch no longer authorizes this action"
+                return None
         if not allowed(run, job, now):
             return None
         if job.job_type == CVE_MAINTENANCE_REBOOT and settings.maintenance_window_enabled:

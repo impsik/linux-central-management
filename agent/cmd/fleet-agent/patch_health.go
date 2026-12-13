@@ -123,7 +123,7 @@ func checkedPatch(ctx context.Context, client *http.Client, serverURL, token str
 	if err != nil {
 		return result, "", err
 	}
-	result, output, err := runCVEAutoPatch(ctx, client, serverURL, token, job.CVE, job.RunBeforeUnix, manager, job.RelatedCVEs...)
+	result, output, err := runPatchPlan(ctx, client, serverURL, token, job.CVE, job.RunBeforeUnix, manager, job.Watch, job.RelatedCVEs...)
 	result.PreflightOK = true
 	after, scanErr := failedUnits(ctx)
 	for unit := range after {

@@ -229,7 +229,7 @@ def _load_history_rows(db: Session, page) -> list[dict]:
             packages = sanitize_package_list(run.result["packages"])
             outcome = "applied"
             manager = {"dpkg": "apt", "rpm": "rpm"}.get(run.result["manager"])
-            initiator = f"Cronjob · {job.created_by}"
+            initiator = f"CVE Watchlist · {job.created_by}" if payload.get("watch_id") else f"Cronjob · {job.created_by}"
             if stamp := run.result.get("installed_at"):
                 installed_at = datetime.fromisoformat(stamp)
         if run.recovery_state in ("restored", "review"):

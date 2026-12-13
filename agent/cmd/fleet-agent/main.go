@@ -89,6 +89,7 @@ type NextJobResponse struct {
 }
 
 type Job struct {
+	Watch                *internal.WatchFeed `json:"watch,omitempty"`
 	TrialID              string              `json:"trial_id,omitempty"`
 	Rules                []FirewallRule      `json:"rules,omitempty"`
 	JobID                string              `json:"job_id"`
@@ -643,6 +644,16 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 		}
 		return
 
+	case "cve-watch-check":
+		evidence, err := internal.ProbeWatch(ctx, job.CVE, job.Watch)
+		if err != nil {
+			ev.Status, ev.Error = "failed", err.Error()
+		} else {
+			data, _ := json.Marshal(evidence)
+			ev.Status, ev.Stdout = "success", string(data)
+		}
+		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
+		return
 	case "cve-auto-patch":
 		ev = cveAutoPatchEvent(ctx, client, serverURL, token, job, ev)
 		mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
