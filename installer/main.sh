@@ -296,13 +296,16 @@ main() {
   esac
   say ""
 
+  progress_start
   preflight
   if [ "$check_only" = "true" ]; then
+    progress_step complete
+    progress_stop
     info "Check complete. Rerun without --check to install."
     return 0
   fi
 
-  progress 1 "System checks passed"
+  if [ "$docker_env_existing" = true ]; then progress_step backup; fi
   mkdir -p "$(dirname "$resume_file")"
   previous_umask="$(umask)"
   umask 077
@@ -340,11 +343,12 @@ main() {
       set_env_value "$resume_file" NEED_BACKUP false
     fi
   fi
+  progress_step packages
   if [ "${FLEET_INSTALL_REEXEC:-0}" != 1 ]; then
     record_install_stage "OS-packages"
     install_packages
   fi
-  progress 2 "Dependencies ready"
+  progress_step source
   # Preserve validated endpoint answers if ensure_repo restarts the updated
   # installer. Environment overrides skip only these already answered prompts.
   export FLEET_HOSTNAME="$application_host" FLEET_SERVER_IP="$fleet_server_ip"
@@ -367,7 +371,7 @@ main() {
       info "Changed migration files: $(git diff --name-only "$previous_revision" HEAD -- server/alembic/versions | wc -l)"
     fi
   fi
-  progress 3 "Application source ready"
+  progress_step config
   record_install_stage "configuration"
   docker_env="$APP_DIR/deploy/docker/.env"
   root_env="$APP_DIR/.env"
@@ -493,7 +497,7 @@ main() {
   [ -z "$saved_ssh_user" ] || set_env_value "$root_env" "ANSIBLE_USER" "$saved_ssh_user"
   [ -z "${FLEET_SSH_IDENTITY:-}" ] || set_env_value "$root_env" "FLEET_SSH_IDENTITY" "$FLEET_SSH_IDENTITY"
 
-  progress 4 "Configuration ready"
+  progress_step tls
   record_install_stage "certificates"
   prepare_https "$server_url" "$fleet_server_ip" "$fleet_ca_cert" "$install_nginx"
   if [ "$install_nginx" = true ]; then
@@ -529,9 +533,9 @@ main() {
 
   [ -z "$deploy_hosts" ] || write_inventory "$deploy_hosts" "$ansible_user"
 
-  progress 5 "Certificates ready"
+  progress_step build
   start_server_stack
-  progress 6 "Application started"
+  progress_step health
   server_ready="true"
   health_attempts=60
   # An external proxy may still need configuration; return the setup instructions promptly.
@@ -546,12 +550,13 @@ main() {
   fi
 
   if [ "$server_ready" = true ]; then
+    progress_step verify
     if [ -f "$APP_DIR/installer/vault.py" ] && [ -f "$APP_DIR/VERSION" ]; then
       verify_running_release
     fi
     rollback_armed=false
-    progress 7 "HTTPS health verified"
     configure_daily
+    progress_step agents
   fi
   node_attach_deferred="false"
   if [ -n "$deploy_hosts" ]; then
@@ -589,12 +594,11 @@ main() {
     record_install_stage "node-attach-deferred"
   elif [ "$server_ready" = "true" ]; then
     record_install_stage "complete"
-    if [ -n "$deploy_hosts" ] || [ "$update_agents" != false ]; then
-      progress 8 "Agent requests submitted"
-    fi
+    progress_step complete
   else
     record_install_stage "waiting-for-proxy"
   fi
+  progress_stop
   say "Linux Guardian installation summary"
   if [ "$server_ready" = "true" ]; then
     if [ "$agent_update_failed" = "true" ]; then
@@ -636,6 +640,10 @@ main() {
   say "  Server certificate: $(dirname "$fleet_ca_cert")/fleet-server.crt"
   say "  Server private key: $(dirname "$fleet_ca_cert")/fleet-server.key"
   [ -n "$deploy_hosts" ] && say "  $APP_DIR/hosts"
+  if [ -n "$progress_summary" ]; then
+    say ""
+    say "$progress_summary"
+  fi
   [ "$agent_update_failed" != "true" ] || return 1
   return 0
 }

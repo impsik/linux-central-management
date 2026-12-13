@@ -214,8 +214,17 @@ to force the numbered menu. For automation, pass explicit switches.
 For a new portal, `./install.sh --express` prompts only for the address,
 admin username and password. It uses nginx and leaves Console disabled.
 `./install.sh --upgrade` requires an existing deployment and uses the saved
-address, proxy and Console settings. The terminal progress bar counts completed
-stages. Long builds can take several minutes.
+address, proxy and Console settings.
+
+An interactive terminal shows a live checklist, the current stage, elapsed
+time and a progress bar. The percentage counts completed stages, so it can
+stay unchanged during a long container build. Short or narrow terminals
+show a compact view. Use `INSTALL_PROGRESS=plain` for line-by-line output.
+Redirected output and non-interactive logs always use plain progress messages.
+
+To try the display on an installed portal without applying changes, run
+`./install.sh --check --upgrade --local-checkout` from the checkout. This
+shows only the preflight checks. Remove `--check` to run the full upgrade.
 
 The standard installation asks for these settings:
 
