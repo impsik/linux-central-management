@@ -300,7 +300,87 @@
     return ['idle', ''];
   }
 
+  function initWatchlist(ctx) {
+    const card = document.getElementById('watch-card');
+    if (!card || card.dataset.ready) return;
+    card.dataset.ready = '1';
+    const esc = ctx.escapeHtml;
+    const field = name => card.querySelector('#watch-' + name);
+    const form = field('form');
+    const status = field('status');
+    const rows = field('rows');
+    const date = value => value ? new Date(value).toLocaleString() : '–';
+    const checked = name => Array.from(form.querySelectorAll('input[name="'+name+'"]:checked'), el => el.value);
+    const buttons = (item) => (item.enabled ? ['check', 'pause'] : ['resume', 'delete']).map(action =>
+      `<button type="button" class="btn" data-action="${action}" data-id="${item.id}">${action === 'check' ? 'Check now' : action[0].toUpperCase()+action.slice(1)}</button>`).join(' ');
+    let last = '', busy = false;
+    async function load(path = '', data) {
+      if (busy && !path && !data) return;
+      busy = true;
+      try {
+        if (path || data) {
+          status.textContent = 'Saving…';
+          const r = await fetch('/cve-watches'+path, {method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(data || {})});
+          if (!r.ok) {
+            const error = (await r.json()).detail;
+            throw new Error(typeof error === 'string' ? error : 'Check the CVE ID and selected hosts.');
+          }
+          if (data) form.reset();
+          status.textContent = 'Saved. Results update automatically.';
+        }
+        const response = await fetch('/cve-watches', {credentials:'include',signal:AbortSignal.timeout(15000)});
+        if (!response.ok) throw new Error('Unable to refresh the watchlist.');
+        const result = await response.json();
+        if (!result.enabled) status.textContent = 'The server scanner is disabled.';
+        if (!field('channels').children.length) {
+          field('channels').innerHTML = result.channels.map(c => `<label><input type="checkbox" name="channel" value="${esc(c)}"> ${esc(c)}</label>`).join(' ');
+        }
+        const signature = JSON.stringify(result.items);
+        if (signature === last) return;
+        last = signature;
+        rows.innerHTML = result.items.map(item => {
+          const url = '/cve-watches/'+item.id+'/report';
+          const items = item.agent_ids.map(id => {
+            const r = item.states[id] || {};
+            const state = (r.state || 'checking').replaceAll('_',' ');
+            return `<tr><td><strong>${esc(r.hostname || id)}</strong><div class="status-muted">${esc(r.source || '')}</div></td>
+              <td><strong class="${r.state === 'failed' ? 'status-error' : ''}">${esc(state)}</strong>
+              <div>${esc(r.detail || 'Checking vendor and package data…')}</div>
+              <div class="status-muted">${esc([r.kernel, ...(r.packages||[])].filter(Boolean).join(' · '))}</div></td>
+              <td>${esc(date(r.checked_at))}</td><td>${item.enabled ? esc(date(r.next || item.next_at)) : 'Paused'}</td></tr>`;
+          }).join('');
+          return `<article style="border-top:1px solid var(--border,#555);margin-top:1rem;padding-top:1rem">
+            <div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap"><strong>${esc(item.cve)}</strong>
+            <span>${item.enabled ? esc(item.mode) : 'Paused'} · ${item.minutes} min</span>${buttons(item)}
+            <a href="${url}" target="_blank" rel="noopener">HTML report</a><a href="${url}?fmt=pdf">Download PDF</a></div>
+            <div style="overflow:auto"><table class="process-table"><thead><tr><th>Host</th><th>Status and evidence</th><th>Last check</th><th>Next check</th></tr></thead><tbody>${items}</tbody></table></div></article>`;
+        }).join('') || '<p class="status-muted">No CVEs watched yet.</p>';
+      } catch (e) {status.textContent = e.message;} finally {busy = false;}
+    }
+    form.onsubmit = e => {
+      e.preventDefault();
+      const agent_ids = checked('agent');
+      if (!agent_ids.length) {status.textContent = 'Select at least one host.'; return;}
+      load('', {cve:field('id').value.trim().toUpperCase(), agent_ids, mode:field('mode').value,
+                minutes:Number(field('minutes').value), channels:checked('channel')});
+    };
+    field('all').onclick = () => form.querySelectorAll('input[name=agent]').forEach(box => box.checked = true);
+    rows.onclick = e => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      if (btn.dataset.action==='delete' && !confirm('Remove this watch and its status history?')) return;
+      load('/'+btn.dataset.id+'/'+btn.dataset.action);
+    };
+    card.updateTargets = hosts => {
+      const selected = checked('agent');
+      field('hosts').innerHTML = hosts.map(h => `<label><input type="checkbox" name="agent" value="${esc(h.agent_id)}" ${selected.includes(h.agent_id) ? 'checked' : ''}> ${esc(h.hostname)} · ${esc(h.ip_address || h.agent_id)}</label>`).join('');
+    };
+    load();
+    setInterval(() => { if (!document.hidden && card.offsetParent) load(); }, 6000);
+  }
+
   function initCvePolicy(card, ctx) {
+    initWatchlist(ctx);
     const byId = id => card.querySelector('#cve-policy-' + id);
     const renderPreview = initCveCronPreview(ctx);
     const renderDecisions = initCveDecisions(ctx);
@@ -538,6 +618,7 @@
         byId('zone').value = config.timezone;
         byId('excluded-cves').value = config.excluded_cves.join('\n');
         renderHostChoices(data.hosts, config);
+        document.getElementById("watch-card")?.updateTargets?.(data.hosts);
         readOptions = window.guardianPolicyOptions?.(byId("options"), data.hosts, config.options, data.public_feeds);
         updateHelp();
       }
@@ -980,6 +1061,8 @@
       if (preview && !d?.can_schedule_cve_patch) preview.hidden = true;
       if (policyCard) {
         policyCard.hidden = !d?.can_schedule_cve_patch;
+        const watches = document.getElementById('watch-card');
+        if (watches) watches.hidden = policyCard.hidden;
         if (!policyCard.hidden) {
           if (policyCard.reloadPolicy) void policyCard.reloadPolicy();
           else policyCard.reloadPolicy = initCvePolicy(policyCard, ctx);

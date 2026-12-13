@@ -59,6 +59,9 @@ def finish_cve_reboot(db: Session, job: Job, run: JobRun, data: dict | None) -> 
 
 def _reboot_cutoff(job: Job, policy, now: datetime) -> datetime | None:
     payload = job.payload or {}
+    if payload.get("watch_id"):
+        from .cve_watch import window_end
+        return window_end(policy, now)
     if payload.get("policy_revision") is not None:
         if settings.maintenance_window_enabled:
             return maintenance_window_end(now)
@@ -126,10 +129,17 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
 
         pending: dict[str, list[tuple[Job, JobRun, datetime]]] = defaultdict(list)
         for job, run in candidates:
-            if _authorized_cron(db, job, run.agent_id, policy) is None:
+            watch_id = (job.payload or {}).get("watch_id")
+            if watch_id:
+                from ..models import CVEWatch
+                from .cve_watch import authorized
+                permitted = authorized(db, db.get(CVEWatch, UUID(watch_id)), run.agent_id, now)
+            else:
+                permitted = _authorized_cron(db, job, run.agent_id, policy) is not None
+            if not permitted:
                 set_maintenance_reboot(run, "canceled", error="The patch schedule no longer authorizes this reboot")
                 continue
-            if (job.payload or {}).get("policy_revision") is None and (
+            if not watch_id and (job.payload or {}).get("policy_revision") is None and (
                 datetime.fromtimestamp(job.payload["run_before_unix"], timezone.utc) < now + MIN_REBOOT_TIME
             ):
                 set_maintenance_reboot(run, "expired", error="The approved maintenance window has ended")
@@ -170,8 +180,9 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
                 "previous_boot_id": boot_id,
                 "verify_services": services,
                 "source_patch_jobs": [job.job_key for job, _, _ in batch],
-                "cronjob_id": newest.payload["cronjob_id"],
             }
+            key = "watch_id" if newest.payload.get("watch_id") else "cronjob_id"
+            payload[key] = newest.payload[key]
             if "policy_revision" in newest.payload:
                 payload["policy_revision"] = newest.payload["policy_revision"]
             reboot = create_job_with_runs(

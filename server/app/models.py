@@ -734,3 +734,15 @@ class BaselineSchedule(Base):
     next_at = Column(DateTime(timezone=True))
     last_at = Column(DateTime(timezone=True))
     targets = Column(Integer)
+
+
+class CVEWatch(Base):
+    __tablename__ = "cve_watches"
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    cve = Column(String(40), nullable=False, unique=True)
+    owner_id = Column(Uuid(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL"))
+    enabled = Column(Boolean, nullable=False, default=True)
+    config = Column(JSON, nullable=False)
+    states = Column(JSON, nullable=False, default=dict)
+    next_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

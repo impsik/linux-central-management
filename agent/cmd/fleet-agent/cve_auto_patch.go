@@ -33,7 +33,11 @@ type cveAutoPatchResult struct {
 	RebootBootID      string       `json:"reboot_boot_id,omitempty"`
 }
 
-func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string, related ...string) (result cveAutoPatchResult, transactionLog string, err error) {
+func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string, related ...string) (cveAutoPatchResult, string, error) {
+	return runPatchPlan(ctx, client, serverURL, token, cve, deadline, manager, nil, related...)
+}
+
+func runPatchPlan(ctx context.Context, client *http.Client, serverURL, token, cve string, deadline int64, manager string, watch *internal.WatchFeed, related ...string) (result cveAutoPatchResult, transactionLog string, err error) {
 	result.Outcome = "no_change"
 	result.Manager = manager
 	if deadline <= time.Now().Unix() {
@@ -51,7 +55,17 @@ func runCVEAutoPatch(ctx context.Context, client *http.Client, serverURL, token,
 	var verify func() ([]string, error)
 	switch result.Manager {
 	case "dpkg":
-		plan, err := internal.PlanAptCVE(ctx, client, serverURL, token, cve)
+		var plan internal.AptCVEPlan
+		if watch != nil {
+			var evidence internal.WatchEvidence
+			plan, evidence, err = internal.PlanWatchAPT(ctx, watch)
+			if err == nil && evidence.State != "available" {
+				result.Outcome, result.Summary = "awaiting_fix", "Watch recheck: "+evidence.State
+				return result, "", nil
+			}
+		} else {
+			plan, err = internal.PlanAptCVE(ctx, client, serverURL, token, cve)
+		}
 		if err != nil {
 			return result, "", err
 		}

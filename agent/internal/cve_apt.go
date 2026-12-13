@@ -15,12 +15,13 @@ var debBinaryName = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]+(?::[a-z0-9][a-z0-9
 var debReleaseVersion = regexp.MustCompile(`^[0-9][0-9a-zA-Z.+:~-]*$`)
 
 type AptCVEUpdate struct {
-	Package   string
-	Version   string
-	installed string
-	source    string
-	release   string
-	fixed     string
+	image, imageVersion string
+	Package             string
+	Version             string
+	installed           string
+	source              string
+	release             string
+	fixed               string
 }
 
 type AptCVEPlan struct {
@@ -211,6 +212,9 @@ func VerifyAptCVE(ctx context.Context, updates []AptCVEUpdate) ([]string, error)
 	confirmed := make([]string, 0, len(updates))
 	for _, update := range updates {
 		pkg := byName[update.Package]
+		if update.image != "" && byName[update.image].version != update.imageVersion {
+			continue
+		}
 		version := pkg.version
 		if update.source != "" {
 			if pkg.source != update.source {
