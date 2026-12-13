@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -36,6 +37,24 @@ func TestSecurityBaseline(t *testing.T) {
 	for _, v := range baseline(func(string, ...string) (string, bool) { return "", false }) {
 		if v != "unknown" {
 			t.Fatal(v)
+		}
+	}
+}
+
+func TestBaselineCommandUsesOnlySystemPrograms(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, name := range []string{"sshd", "ufw", "systemctl", "timedatectl", "apt-config", "dpkg-query", "rpm"} {
+		path := "/usr/bin/" + name
+		if name == "ufw" || name == "sshd" {
+			path = "/usr/sbin/" + name
+		}
+		if cmd := baselineCommand(context.Background(), name, "status"); cmd == nil || cmd.Path != path {
+			t.Fatalf("unexpected executable for %s", name)
+		}
+	}
+	for _, name := range []string{"", "/bin/sh", "systemctl status", "../sshd"} {
+		if baselineCommand(context.Background(), name) != nil {
+			t.Errorf("accepted unexpected tool %q", name)
 		}
 	}
 }

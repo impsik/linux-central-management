@@ -50,3 +50,16 @@ func TestApplicationChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthScriptExecutesOnlyTrustedExecutable(t *testing.T) {
+	ctx := context.Background()
+	// Use a root-owned fixture available on both Debian and RPM-based CI.
+	if !runHealthScript(ctx, "/usr/bin", "true") {
+		t.Fatal("could not run trusted executable via its verified descriptor")
+	}
+	for _, name := range []string{"false", "../bin/true", "true --version", ".", "true/"} {
+		if runHealthScript(ctx, "/usr/bin", name) {
+			t.Errorf("unexpected success for %q", name)
+		}
+	}
+}

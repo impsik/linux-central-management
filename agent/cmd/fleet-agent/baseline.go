@@ -84,14 +84,40 @@ func baseline(run baselineProbe) map[string]string {
 	return result
 }
 
+// Keep executable selection independent of the service's PATH. Only baseline
+// supplies arguments, all from the fixed probes above.
+func baselineCommand(ctx context.Context, tool string, args ...string) *exec.Cmd {
+	switch tool {
+	case "sshd":
+		return exec.CommandContext(ctx, "/usr/sbin/sshd", args...)
+	case "systemctl":
+		return exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
+	case "timedatectl":
+		return exec.CommandContext(ctx, "/usr/bin/timedatectl", args...)
+	case "ufw":
+		return exec.CommandContext(ctx, "/usr/sbin/ufw", args...)
+	case "apt-config":
+		return exec.CommandContext(ctx, "/usr/bin/apt-config", args...)
+	case "dpkg-query":
+		return exec.CommandContext(ctx, "/usr/bin/dpkg-query", args...)
+	case "rpm":
+		return exec.CommandContext(ctx, "/usr/bin/rpm", args...)
+	default:
+		return nil
+	}
+}
+
 func baselineReport(parent context.Context, ev JobEvent) JobEvent {
 	ctx, cancel := context.WithTimeout(parent, 24*time.Second)
 	defer cancel()
 	checks := baseline(func(cmd string, args ...string) (string, bool) {
 		step, stop := context.WithTimeout(ctx, 2*time.Second)
 		defer stop()
-		c := exec.CommandContext(step, cmd, args...)
-		c.Env = []string{"LC_ALL=C", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+		c := baselineCommand(step, cmd, args...)
+		if c == nil {
+			return "", false
+		}
+		c.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
 		out, err := c.Output()
 		return strings.TrimSpace(string(out)), err == nil
 	})

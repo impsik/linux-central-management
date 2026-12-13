@@ -49,6 +49,29 @@ func trustedFile(path string, directory bool) bool {
 	return info.Mode().IsRegular()
 }
 
+// Run the checked inode even when an administrator replaces a probe while it
+// is being checked. Descriptor 3 is inherited so shebang interpreters can
+// reopen the script. Neither a shell command nor probe arguments are accepted.
+func runHealthScript(ctx context.Context, dir, name string) bool {
+	if !checkID.MatchString(name) || !trustedFile(dir, true) {
+		return false
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Uid != 0 ||
+		info.Mode().Perm()&0022 != 0 || info.Mode().Perm()&0100 == 0 {
+		return false
+	}
+	cmd := exec.CommandContext(ctx, "/proc/self/fd/3")
+	cmd.ExtraFiles = []*os.File{f}
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+	return cmd.Run() == nil
+}
+
 func (c applicationCheck) probe(parent context.Context) bool {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
@@ -76,14 +99,7 @@ func (c applicationCheck) probe(parent context.Context) bool {
 		out, err := exec.CommandContext(ctx, "mysql", "--protocol=socket", "--batch", "--skip-column-names", "--execute=SELECT 1").Output()
 		return err == nil && strings.TrimSpace(string(out)) == "1"
 	case "script":
-		const dir = "/etc/fleet-agent/checks"
-		if !checkID.MatchString(c.Target) || !trustedFile(dir, true) || !trustedFile(filepath.Join(dir, c.Target), false) {
-			return false
-		}
-		// Only an administrator-installed, root-owned check can run. No arguments or agent secrets.
-		cmd := exec.CommandContext(ctx, filepath.Join(dir, c.Target))
-		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-		return cmd.Run() == nil
+		return trustedFile("/etc/fleet-agent", true) && runHealthScript(ctx, "/etc/fleet-agent/checks", c.Target)
 	}
 	if c.Port < 1 || c.Port > 65535 {
 		return false
