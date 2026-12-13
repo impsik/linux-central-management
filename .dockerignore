@@ -22,3 +22,5 @@ server/app/templates/fleet-console-bcrypt.js
 **/.pytest_cache
 **/test-results
 **/ansible_logs
+**/*.gdb
+**/guardian-support.*.tar.gz

@@ -1000,9 +1000,40 @@ install_exit_hint() {
       set_env_value "$resume_file" NEED_BACKUP true
       set_env_value "$resume_file" STACK_FINGERPRINT ""
     fi
+    case "$(get_env_value "$resume_file" STAGE)" in
+      server-start|server-health) warn "Check Docker disk space, Compose logs and proxy availability." ;;
+      OS-packages) warn "Check enabled repositories, package locks and internet access." ;;
+      backup) warn "Check database availability, backup space and recovery key permissions." ;;
+      certificates) warn "Check the CA key pair, proxy listeners and certificate paths." ;;
+    esac
     warn "After correcting the problem, continue with: $APP_DIR/install.sh --resume"
   fi
 }
+
+# Check the running application, not just a successful response from an old proxy.
+verify_running_release() (
+  cd "$APP_DIR/deploy/docker"
+  release="$(cat "$APP_DIR/VERSION")"
+  docker_compose exec -T server python -c '
+import sys
+from app.version import APP_VERSION
+from app.db import SessionLocal
+from sqlalchemy import text
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+if APP_VERSION != sys.argv[1]:
+    sys.exit("Unexpected running server version")
+with SessionLocal() as db:
+    revision = db.execute(text("select version_num from alembic_version")).scalar_one()
+    if revision != ScriptDirectory.from_config(Config("alembic.ini")).get_current_head():
+        sys.exit("Incomplete database migration")
+    active, total = db.execute(text("SELECT count(*) FILTER (WHERE last_seen > now() - make_interval(secs => 120)), count(*) FROM hosts")).one()
+    print(f"Running version {APP_VERSION}, schema {revision}, recent heartbeats {active}/{total}")
+    if active < total:
+        print("Review offline hosts in Host Inventory.")
+' "$release"
+)
 
 # --- installer/agents.sh ---
 attach_hosts_with_recovery() {
@@ -1279,10 +1310,7 @@ backup_portal() (
   saved_terminal="${saved_terminal:-$saved_ca}"
   info "Creating a private backup and rehearsing a restore in an isolated database"
   kind="${1:-manual}"
-  if [ ! -f "$APP_DIR/installer/vault.py" ]; then
-    sudo_cmd python3 -IB "$APP_DIR/installer/backup.py" "$database" "$server" "$saved_ca" "$saved_terminal" "$previous_revision"
-    return
-  fi
+  [ -f "$APP_DIR/installer/vault.py" ] || err "Encrypted recovery requires an updated installer checkout."
   point="$(sudo_cmd python3 -IB "$APP_DIR/installer/backup.py" "$database" "$server" \
     "$saved_ca" "$saved_terminal" "$previous_revision" "$kind")"
   if [ "$kind" = upgrade ]; then
@@ -1410,7 +1438,7 @@ main() {
           --channel:preview) INSTALL_REF=@preview ;;
           --channel:development) INSTALL_REF=main ;;
           --version:*) valid_tag "$1" || err "Use --version vX.Y.Z"; INSTALL_REF="$1" ;;
-          *) err "Use --channel stable or --channel development" ;;
+          *) err "Use --channel stable, preview or development" ;;
         esac
         shift ;;
       --advanced) advanced="true" ;;
@@ -1469,7 +1497,9 @@ main() {
     case "$operation" in --restore|--uninstall) ;; *) err "Use --yes only for restore or uninstall" ;; esac
   fi
   if [ -n "$operation" ]; then
-    [ "$doctor$backup_only$check_only$check_updates$resume$express$upgrade_only$advanced$explicit_target$local_checkout" = falsefalsefalsefalsefalsefalsefalsefalsefalse ] || err "Run maintenance options separately"
+    for flag in "$doctor" "$backup_only" "$check_only" "$check_updates" "$resume" "$express" "$upgrade_only" "$advanced" "$explicit_target" "$local_checkout"; do
+      [ "$flag" != true ] || err "Run maintenance options separately"
+    done
     [ -f "$docker_env" ] && [ -f "$root_env" ] || err "Expected an existing installation"
   fi
   if [ "$doctor" = true ]; then
@@ -1674,7 +1704,7 @@ main() {
   need_backup="$(get_env_value "$resume_file" NEED_BACKUP)"
   if [ "$docker_env_existing" = true ] && { [ "$need_backup" != false ] || [ "${saved_stage:-}" = complete ]; }; then
     set_env_value "$resume_file" NEED_BACKUP true
-    if [ -f "$APP_DIR/installer/backup.py" ]; then
+    if [ -f "$APP_DIR/installer/backup.py" ] && { [ "$local_checkout" = true ] || [ -f "$APP_DIR/installer/vault.py" ]; }; then
       record_install_stage "backup"
       set_env_value "$resume_file" RECOVERY_POINT ""
       backup_portal upgrade
@@ -1702,7 +1732,8 @@ main() {
   recovery_point="$(get_env_value "$resume_file" RECOVERY_POINT)"
   if [ "$docker_env_existing" = true ] && [ -n "$recovery_point" ]; then
     rollback_armed=true
-    info "Upgrade to $(cat VERSION). Recovery point: $recovery_point"
+    if [ "$install_nginx" != true ] && wait_for_health "$server_url" "$fleet_ca_cert" 1; then require_proxy=true; fi
+    info "Target version $(cat VERSION). Recovery point: $recovery_point"
     if git cat-file -e "$previous_revision^{commit}" 2>/dev/null; then
       info "Changed migration files: $(git diff --name-only "$previous_revision" HEAD -- server/alembic/versions | wc -l)"
     fi
@@ -1875,9 +1906,9 @@ main() {
   server_ready="true"
   health_attempts=60
   # An external proxy may still need configuration; return the setup instructions promptly.
-  [ "$install_nginx" = "true" ] || health_attempts=1
+  if [ "$install_nginx" != true ] && [ "${require_proxy:-false}" != true ]; then health_attempts=1; fi
   if ! wait_for_health "$server_url" "$fleet_ca_cert" "$health_attempts"; then
-    if [ "$install_nginx" = "true" ]; then
+    if [ "$install_nginx" = "true" ] || [ "${require_proxy:-false}" = true ]; then
       record_install_stage "server-health"
       err "Master did not pass the HTTPS health check at $server_url. Check the application and nginx logs."
     fi
@@ -1886,6 +1917,9 @@ main() {
   fi
 
   if [ "$server_ready" = true ]; then
+    if [ -f "$APP_DIR/installer/vault.py" ] && [ -f "$APP_DIR/VERSION" ]; then
+      verify_running_release
+    fi
     rollback_armed=false
     progress 7 "HTTPS health verified"
     configure_daily

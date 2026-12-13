@@ -130,7 +130,7 @@ def restore(name, database, restore_db, temp):
                                            "--cacert", m["ca"], url + "/health"])
             health = json.loads(raw)
             if health.get("service") == "fleet-server" and health.get("ok") is True:
-                print("Verified application recovery", name, "from", m["commit"])
+                print("Verified application recovery", name, "version", m.get("version") or "unknown")
                 return
         except (ValueError, subprocess.CalledProcessError):
             pass

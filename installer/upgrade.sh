@@ -40,6 +40,37 @@ install_exit_hint() {
       set_env_value "$resume_file" NEED_BACKUP true
       set_env_value "$resume_file" STACK_FINGERPRINT ""
     fi
+    case "$(get_env_value "$resume_file" STAGE)" in
+      server-start|server-health) warn "Check Docker disk space, Compose logs and proxy availability." ;;
+      OS-packages) warn "Check enabled repositories, package locks and internet access." ;;
+      backup) warn "Check database availability, backup space and recovery key permissions." ;;
+      certificates) warn "Check the CA key pair, proxy listeners and certificate paths." ;;
+    esac
     warn "After correcting the problem, continue with: $APP_DIR/install.sh --resume"
   fi
 }
+
+# Check the running application, not just a successful response from an old proxy.
+verify_running_release() (
+  cd "$APP_DIR/deploy/docker"
+  release="$(cat "$APP_DIR/VERSION")"
+  docker_compose exec -T server python -c '
+import sys
+from app.version import APP_VERSION
+from app.db import SessionLocal
+from sqlalchemy import text
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+if APP_VERSION != sys.argv[1]:
+    sys.exit("Unexpected running server version")
+with SessionLocal() as db:
+    revision = db.execute(text("select version_num from alembic_version")).scalar_one()
+    if revision != ScriptDirectory.from_config(Config("alembic.ini")).get_current_head():
+        sys.exit("Incomplete database migration")
+    active, total = db.execute(text("SELECT count(*) FILTER (WHERE last_seen > now() - make_interval(secs => 120)), count(*) FROM hosts")).one()
+    print(f"Running version {APP_VERSION}, schema {revision}, recent heartbeats {active}/{total}")
+    if active < total:
+        print("Review offline hosts in Host Inventory.")
+' "$release"
+)

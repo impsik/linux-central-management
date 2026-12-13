@@ -21,10 +21,7 @@ backup_portal() (
   saved_terminal="${saved_terminal:-$saved_ca}"
   info "Creating a private backup and rehearsing a restore in an isolated database"
   kind="${1:-manual}"
-  if [ ! -f "$APP_DIR/installer/vault.py" ]; then
-    sudo_cmd python3 -IB "$APP_DIR/installer/backup.py" "$database" "$server" "$saved_ca" "$saved_terminal" "$previous_revision"
-    return
-  fi
+  [ -f "$APP_DIR/installer/vault.py" ] || err "Encrypted recovery requires an updated installer checkout."
   point="$(sudo_cmd python3 -IB "$APP_DIR/installer/backup.py" "$database" "$server" \
     "$saved_ca" "$saved_terminal" "$previous_revision" "$kind")"
   if [ "$kind" = upgrade ]; then

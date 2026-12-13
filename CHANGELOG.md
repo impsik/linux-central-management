@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.5.0] - Unreleased
+
+- 2.5.0 adds a reproducible single-file installer build and disposable VM tests.
+- 2.4.0 adds WebSocket and timer checks, private diagnostics, repair and removal.
+- 2.3.0 adds DNF setup, Docker package verification and proxy access configuration.
+- 2.2.0 checks release signatures and adds encrypted daily backups, application rollback and explicit database recovery.
+- 2.1.0 adds an interactive menu, text fallback and elapsed time for long operations.
+
 ## [2.0.1] - Unreleased
 
 - Select stable releases by default and add explicit version and development options.

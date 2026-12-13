@@ -109,7 +109,7 @@ Complete the preparation for your admin node's operating system, then follow
 ### Ubuntu / Debian
 
 On APT-based admin nodes, `install.sh` installs the required packages, including
-Docker, an available Docker Compose package, Python, OpenSSL, Ansible, and Go.
+Docker, Compose, Python with cryptography and OpenSSL. Optional SSH workflows also need Ansible and may require Go.
 Package availability depends on the operating-system version and configured
 repositories. The installer also installs nginx when that option is selected.
 
@@ -118,73 +118,24 @@ The DNF preparation below is for Red Hat-family admin nodes.
 
 ### Red Hat / Rocky Linux / AlmaLinux
 
-On Red Hat, Rocky Linux, AlmaLinux, and other `dnf`-based systems, install the
-required packages manually before running `install.sh`. The installer installs
-OS packages automatically only on `apt`-based systems.
+The installer uses DNF on RHEL, Rocky Linux, AlmaLinux and Oracle Linux 9/10,
+CentOS Stream 9/10, Fedora and Amazon Linux 2023. A recognized family does
+not guarantee availability of every upstream package. RHEL needs entitled
+BaseOS and AppStream repositories or an equivalent managed mirror.
+Check `sudo dnf repolist --enabled` before installation.
 
-Remove Docker packages that conflict with Docker CE:
+If Docker and its Compose plugin are missing, setup uses Docker CE stable
+for the matching RHEL, CentOS or Fedora major release. It verifies the
+signing key fingerprint before importing it. Amazon Linux uses the native
+Docker package and a checksum-pinned Compose plugin. Conflicting packages
+are left for the administrator to resolve. No Docker group membership is needed.
 
-```bash
-sudo dnf remove -y \
-  docker \
-  docker-client \
-  docker-client-latest \
-  docker-common \
-  docker-latest \
-  docker-latest-logrotate \
-  docker-logrotate \
-  docker-engine \
-  podman \
-  runc
-```
-
-Install the repository helper and add Docker's official repository:
-
-```bash
-sudo dnf install -y dnf-plugins-core
-
-sudo dnf config-manager --add-repo \
-  https://download.docker.com/linux/rhel/docker-ce.repo
-```
-
-Install the application prerequisites:
-
-```bash
-sudo dnf install -y \
-  git \
-  curl \
-  ca-certificates \
-  python3 \
-  openssl \
-  docker-ce \
-  docker-ce-cli \
-  containerd.io \
-  docker-buildx-plugin \
-  docker-compose-plugin
-
-sudo systemctl enable --now docker
-sudo usermod -aG docker "$USER"
-```
-
-Install `ansible-core` and `golang` on the Master if you plan to attach hosts
-over SSH. SSH agent updates require `ansible-core` to read saved inventory.
-
-Log out and back in after adding the current user to the `docker` group, or
-start a new group-aware shell with `newgrp docker`. Confirm that Docker works
-before continuing:
-
-```bash
-docker version
-docker compose version
-```
-
-If you want the installer to configure nginx, install nginx on the admin node
-before running `install.sh`: the installer cannot install it automatically on
-systems without APT. Alternatively, choose `no` when asked to install and
-configure nginx, then configure your existing reverse proxy using the
-[reverse proxy instructions](#reverse-proxy-choices).
-
-Continue to the common setup below.
+Managed nginx on SELinux hosts enables `httpd_can_network_connect` for
+outbound proxy connections and labels the default HTTPS key and certificate.
+This boolean affects all confined HTTP servers on the node. Choose an external
+proxy to manage this policy yourself. Active firewalld (default zone) or UFW
+allows inbound TCP/443 unless `FLEET_OPEN_HTTPS=false` is set. Setup leaves
+SSH rules untouched. For custom PKI paths check the SELinux context manually.
 
 ### Common Setup: SSH, Installer and First Login
 
@@ -204,9 +155,7 @@ sh install.sh
 The installer first checks the admin node before installing packages, updating
 the checkout, or writing configuration. It checks Linux/systemd, root or sudo
 access, required tools, conflicting ports, hostname resolution, the Git
-repository/ref, and Docker Hub connectivity. On APT-based systems, missing
-application prerequisites are installed after these checks pass; other systems
-must be prepared manually. Package-source access is checked during dependency
+repository/ref, and Docker Hub connectivity. The installer also checks for 1,500,000 KiB of RAM and 5,000,000 KiB free under `/var/lib`. Allow more space for large databases and Docker builds. Package-source access is checked during dependency
 installation.
 
 To run only the preflight checks from a checkout:
@@ -241,6 +190,10 @@ After preflight passes, the installer prepares TLS, applies database migrations
 and starts the application with Docker Compose.
 
 #### Installer questions
+
+Running `./install.sh` in a terminal opens a menu with hardware information,
+setup, maintenance and resume options as applicable. Set `INSTALL_MENU=text`
+to force the numbered menu. For automation, pass explicit switches.
 
 For a new portal, `./install.sh --express` prompts only for the address,
 admin username and password. It uses nginx and leaves Console disabled.
@@ -647,12 +600,42 @@ a custom-format dump to an isolated PostgreSQL container with no network,
 checks the migration revision and queries the host and job tables. Failed
 verification stops the upgrade. Fix the issue and use `--resume`.
 
-A successful recovery point is stored under
-`/var/backups/linux-guardian/verified-*` with a manifest, database dump,
-configuration, CA and signing material. The directory is root-only and the
-files are **not encrypted**. Budget space for a temporary database and keep
-an independent encrypted off-host backup. These local copies are retained
-until an administrator removes them. No live database is restored automatically.
+The root-only directory `/var/backups/linux-guardian` stores authenticated
+AES-256-GCM `.gdb` snapshots containing the database, deployment settings,
+Compose file, CA and signing material. Keep an independent off-host copy and
+escrow `/etc/linux-guardian/recovery/key` separately. Losing this key makes
+the archives unreadable. Run `./install.sh --backup` immediately to create
+the first snapshot and key. Earlier `verified-*` directories are unencrypted
+and require separate protection.
+
+Bundled deployments enable `linux-guardian-backup.timer` at 03:45 host
+time with up to 15 minutes of jitter. The last seven successful daily copies
+are retained. Manual and upgrade points and tagged rollback images require
+manual retention management. Set `FLEET_DAILY_BACKUP=false` during setup
+or upgrade to disable the timer.
+
+- `./install.sh --doctor` checks the WebSocket handshake and the timer,
+  and warns about low space and missing recent backups.
+- `./install.sh --support-bundle` writes only check names and outcomes to a
+  private archive in the current directory. Review before sharing.
+- `./install.sh --repair` starts Docker and the database, then rebuilds
+  the portal from the current checkout. Review local edits first.
+- `./install.sh --rollback` reverts the application image and settings
+  from the latest upgrade point while keeping the live database. Failed
+  upgrades attempt this automatically after a verified snapshot and before
+  HTTPS readiness. A changed migration revision blocks automatic rollback.
+  The source checkout stays at the target version.
+- `./install.sh --list-backups` lists snapshot filenames. Use
+  `./install.sh --restore FILENAME` on the same host and checkout path,
+  with the database running and the saved Docker image still available.
+  This is a local recovery tool. It needs the original key, Compose project
+  and PKI layout. It verifies a separate database before switching and leaves
+  the former database as `guardian_saved_…`. Review writes since the backup
+  before confirming. The portal is stopped during the switch.
+- `./install.sh --uninstall` backs up the running portal, removes Compose
+  containers and an unchanged managed proxy site, then disables the timer.
+  Volumes, keys, settings, packages, firewall changes and backups remain.
+  Restore and uninstall require confirmation or an explicit `--yes`.
 
 For a custom `DATABASE_URL`, set `FLEET_BACKUP_HOOK` to the absolute path of
 a program that backs up and verifies the external database, portal configuration
@@ -664,8 +647,13 @@ stops installation. Only use a trusted program.
 Use `--version vX.Y.Z` for a specific tag or `--channel development` to follow
 `main`. The default for the official repository is `--channel stable`. It
 resolves GitHub's latest release over HTTPS and stops on an invalid response.
-This does not independently verify a publisher signature. Use
-`--local-checkout` for already reviewed sources or a disconnected Git mirror.
+Use `--channel preview` for a published prerelease. Tagged downloads
+require a matching commit SHA and GitHub's verified commit signature via
+the GitHub API. This trusts GitHub. To require an independently pinned
+OpenPGP signer instead, import the signing key and set
+`FLEET_SIGNER_FINGERPRINT` to the full signing fingerprint of a signed
+annotated tag. Unsigned or unverifiable tags stop installation. Development
+branches and `--local-checkout` rely on your own source review.
 
 The update process is the same whether `install.sh` is started inside the
 repository or downloaded again with `curl`. For an existing checkout it:

@@ -63,7 +63,7 @@ main() {
           --channel:preview) INSTALL_REF=@preview ;;
           --channel:development) INSTALL_REF=main ;;
           --version:*) valid_tag "$1" || err "Use --version vX.Y.Z"; INSTALL_REF="$1" ;;
-          *) err "Use --channel stable or --channel development" ;;
+          *) err "Use --channel stable, preview or development" ;;
         esac
         shift ;;
       --advanced) advanced="true" ;;
@@ -122,7 +122,9 @@ main() {
     case "$operation" in --restore|--uninstall) ;; *) err "Use --yes only for restore or uninstall" ;; esac
   fi
   if [ -n "$operation" ]; then
-    [ "$doctor$backup_only$check_only$check_updates$resume$express$upgrade_only$advanced$explicit_target$local_checkout" = falsefalsefalsefalsefalsefalsefalsefalsefalse ] || err "Run maintenance options separately"
+    for flag in "$doctor" "$backup_only" "$check_only" "$check_updates" "$resume" "$express" "$upgrade_only" "$advanced" "$explicit_target" "$local_checkout"; do
+      [ "$flag" != true ] || err "Run maintenance options separately"
+    done
     [ -f "$docker_env" ] && [ -f "$root_env" ] || err "Expected an existing installation"
   fi
   if [ "$doctor" = true ]; then
@@ -327,7 +329,7 @@ main() {
   need_backup="$(get_env_value "$resume_file" NEED_BACKUP)"
   if [ "$docker_env_existing" = true ] && { [ "$need_backup" != false ] || [ "${saved_stage:-}" = complete ]; }; then
     set_env_value "$resume_file" NEED_BACKUP true
-    if [ -f "$APP_DIR/installer/backup.py" ]; then
+    if [ -f "$APP_DIR/installer/backup.py" ] && { [ "$local_checkout" = true ] || [ -f "$APP_DIR/installer/vault.py" ]; }; then
       record_install_stage "backup"
       set_env_value "$resume_file" RECOVERY_POINT ""
       backup_portal upgrade
@@ -355,7 +357,8 @@ main() {
   recovery_point="$(get_env_value "$resume_file" RECOVERY_POINT)"
   if [ "$docker_env_existing" = true ] && [ -n "$recovery_point" ]; then
     rollback_armed=true
-    info "Upgrade to $(cat VERSION). Recovery point: $recovery_point"
+    if [ "$install_nginx" != true ] && wait_for_health "$server_url" "$fleet_ca_cert" 1; then require_proxy=true; fi
+    info "Target version $(cat VERSION). Recovery point: $recovery_point"
     if git cat-file -e "$previous_revision^{commit}" 2>/dev/null; then
       info "Changed migration files: $(git diff --name-only "$previous_revision" HEAD -- server/alembic/versions | wc -l)"
     fi
@@ -528,9 +531,9 @@ main() {
   server_ready="true"
   health_attempts=60
   # An external proxy may still need configuration; return the setup instructions promptly.
-  [ "$install_nginx" = "true" ] || health_attempts=1
+  if [ "$install_nginx" != true ] && [ "${require_proxy:-false}" != true ]; then health_attempts=1; fi
   if ! wait_for_health "$server_url" "$fleet_ca_cert" "$health_attempts"; then
-    if [ "$install_nginx" = "true" ]; then
+    if [ "$install_nginx" = "true" ] || [ "${require_proxy:-false}" = true ]; then
       record_install_stage "server-health"
       err "Master did not pass the HTTPS health check at $server_url. Check the application and nginx logs."
     fi
@@ -539,6 +542,9 @@ main() {
   fi
 
   if [ "$server_ready" = true ]; then
+    if [ -f "$APP_DIR/installer/vault.py" ] && [ -f "$APP_DIR/VERSION" ]; then
+      verify_running_release
+    fi
     rollback_armed=false
     progress 7 "HTTPS health verified"
     configure_daily

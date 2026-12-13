@@ -46,6 +46,11 @@ def backup(database, server, ca, terminal, revision, kind="manual"):
     project = output("docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}', database)
     if not project or project == "<no value>":
         raise ValueError("Expected the bundled Compose project")
+    current = None
+    if server:
+        current = output("docker", "exec", server, "python", "-c",
+                         "from app.version import APP_VERSION; print(APP_VERSION)")
+        print(f"Running version {current}, database schema {schema}", file=sys.stderr)
     with tempfile.TemporaryDirectory(prefix=".staging-", dir=BACKUPS) as temp:
         path = Path(temp) / "snapshot"
         path.mkdir(mode=0o700)
@@ -73,7 +78,7 @@ def backup(database, server, ca, terminal, revision, kind="manual"):
                            stdout=target, check=True, timeout=900)
         files = {f.name: digest(f) for f in path.iterdir() if f != dump}
         files[dump.name] = digest(dump)
-        manifest = dict(commit=revision, server_image=server_image, db_image=image, schema=schema,
+        manifest = dict(commit=revision, version=current, server_image=server_image, db_image=image, schema=schema,
                         root=str(ROOT), ca=str(ca), terminal=str(terminal), project=project, files=files)
         (path / "manifest.json").write_text(json.dumps(manifest, indent=2))
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
