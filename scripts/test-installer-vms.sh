@@ -19,7 +19,7 @@ trap 'rm -rf -- "$work"' EXIT
 # No developer history, local .env, private keys or uncommitted code in guests.
 git archive "$FROM_REF" >"$work/base.tar"
 git archive HEAD >"$work/target.tar"
-ssh-keygen -q -t ed25519 -N '' -f "$work/key"
+ssh-keygen -q -t ed25519 -C guardian-qa -N '' -f "$work/key"
 test_vm() (
   set -euo pipefail
   image="$(realpath -e "$1")"
@@ -39,12 +39,13 @@ test_vm() (
   }
   trap cleanup EXIT
   chmod 711 "$d"
-  ssh-keygen -q -t ed25519 -N '' -f "$work/$name"
+  ssh-keygen -q -t ed25519 -C guardian-qa -N '' -f "$work/$name"
   cat >"$work/user-data" <<EOF
 #cloud-config
 hostname: ${name,,}
 manage_etc_hosts: true
 ssh_pwauth: false
+ssh_deletekeys: true
 ssh_keys:
   ed25519_private: |
 $(sed 's/^/    /' "$work/$name")
@@ -59,7 +60,7 @@ swap:
   filename: /swap.img
   size: 3221225472
 EOF
-  echo "instance-id: $uuid" >"$work/meta-data"
+  printf "instance-id: %s\nlocal-hostname: %s\n" "$uuid" "${name,,}" >"$work/meta-data"
   cloud-localds "$d/seed.img" "$work/user-data" "$work/meta-data"
   qemu-img create -f qcow2 -F qcow2 -b "$image" "$d/os.qcow2" 40G
   boot=()
@@ -69,8 +70,8 @@ EOF
     *) exit 2 ;;
   esac
   virt-install --name "$name" --uuid "$uuid" --transient --memory 3072 --vcpus 2 \
-    --os-variant generic --import "${boot[@]}" --disk "path=$d/os.qcow2,format=qcow2,bus=virtio" \
-    --disk "path=$d/seed.img,device=cdrom,readonly=on" --network "network=$VM_NETWORK,model=virtio" \
+    --machine q35 --os-variant generic --import "${boot[@]}" --disk "path=$d/os.qcow2,format=qcow2,bus=virtio" \
+    --disk "path=$d/seed.img,device=cdrom,bus=sata,readonly=on" --network "network=$VM_NETWORK,model=virtio" \
     --graphics none --video vga --noautoconsole
   for _ in {1..100}; do
     ip=$(virsh domifaddr "$uuid" | awk '/ipv4/ {split($4,a,"/");print a[1];exit}')
