@@ -892,7 +892,8 @@
       const all = Number(it.updates || 0);
       const checkState = it.update_check_state || 'not_checked';
       const checkedAt = it.updates_checked_at;
-      const checkLabel = checkState === 'fresh' ? 'Current' : (checkState === 'stale' ? 'Stale' : 'Not checked');
+      const repo = it.repository?.state;
+      const checkLabel = repo && repo !== 'current' ? 'Repos: ' + w.escapeHtml(repo.replaceAll('_', ' ')) : checkState === 'fresh' ? 'Current' : (checkState === 'stale' ? 'Stale' : 'Not checked');
       const online = it.is_online ? '<span class="status-ok">online</span>' : '<span class="status-error">offline</span>';
       const rebootLabels = { required: 'Required', not_required: 'No', unknown: it.reboot_required ? 'Unknown · previously required' : 'Unknown' };
       const rebootLabel = rebootLabels[it.reboot_state] || (it.reboot_required ? 'Required' : 'Unknown');
@@ -930,8 +931,8 @@
         <td class="host-col-owner">${owner ? `<code>${w.escapeHtml(owner)}</code>` : '<span class="status-muted">—</span>'}</td>
         <td class="host-col-os">${w.escapeHtml(os)}</td>
         <td class="host-col-kernel"><code>${w.escapeHtml(kernel)}</code></td>
-        <td class="host-col-count"><b>${checkState === 'not_checked' && !sec ? '—' : sec}</b></td>
-        <td class="host-col-count"><b>${checkState === 'not_checked' && !all ? '—' : all}</b></td>
+        <td class="host-col-count"><b>${(checkState !== 'fresh' || (repo && repo !== 'current')) && !sec ? '—' : sec}</b></td>
+        <td class="host-col-count"><b>${(checkState !== 'fresh' || (repo && repo !== 'current')) && !all ? '—' : all}</b></td>
         <td class="host-col-update-check" data-state="${w.escapeHtml(checkState)}">
           <span class="${checkState === 'fresh' ? 'status-muted' : 'status-warn'}">${checkLabel}</span>
           ${checkedAt ? `<time datetime="${w.escapeHtml(checkedAt)}">${w.escapeHtml(formatDateSafe(checkedAt))}</time>` : ''}

@@ -9,7 +9,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..deps import require_admin_user, require_ui_user
+from ..deps import require_admin_user
 from ..models import BackupVerificationPolicy, BackupVerificationRun
 from ..services.audit import log_event
 from ..services.backup_verification import run_and_persist_backup_verification
@@ -59,7 +59,7 @@ def run_backup_verification(
     payload: BackupVerificationRequest,
     request: Request,
     db: Session = Depends(get_db),
-    user=Depends(require_ui_user),
+    user=Depends(require_admin_user),
 ):
     from pathlib import Path
 
@@ -103,7 +103,7 @@ def run_backup_verification(
 
 
 @router.get("/latest", response_model=BackupVerificationResponse)
-def latest_backup_verification(db: Session = Depends(get_db), user=Depends(require_ui_user)):
+def latest_backup_verification(db: Session = Depends(get_db), user=Depends(require_admin_user)):
     row = db.execute(select(BackupVerificationRun).order_by(desc(BackupVerificationRun.finished_at)).limit(1)).scalar_one_or_none()
     if not row:
         raise HTTPException(404, "No backup verification runs yet")
@@ -126,7 +126,7 @@ def latest_backup_verification(db: Session = Depends(get_db), user=Depends(requi
 
 
 @router.get("/runs/{run_id}", response_model=BackupVerificationResponse)
-def get_backup_verification_run(run_id: str, db: Session = Depends(get_db), user=Depends(require_ui_user)):
+def get_backup_verification_run(run_id: str, db: Session = Depends(get_db), user=Depends(require_admin_user)):
     row = db.execute(select(BackupVerificationRun).where(BackupVerificationRun.id == uuid.UUID(run_id))).scalar_one_or_none()
     if not row:
         raise HTTPException(404, "Run not found")

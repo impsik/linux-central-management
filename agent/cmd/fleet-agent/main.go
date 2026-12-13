@@ -2112,7 +2112,11 @@ func queryAptPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	if refresh {
 		updOut, updErr := internal.PackageCommand(queryCtx, "apt-get", "-o", "APT::Update::Error-Mode=any", "update").CombinedOutput()
 		if updErr != nil {
-			return string(updOut), "", 1, fmt.Sprintf("apt-get update failed: %v", updErr)
+			return "", string(updOut), 1, fmt.Sprintf("apt-get update failed: %v", updErr)
+		}
+		indexes, indexErr := exec.CommandContext(queryCtx, "apt-get", "indextargets", "--format", "$(FILENAME)", "Identifier: Packages").Output()
+		if indexErr != nil || len(strings.TrimSpace(string(indexes))) == 0 {
+			return "", "", 1, "no APT repositories with usable package indexes"
 		}
 	}
 
@@ -2120,11 +2124,7 @@ func queryAptPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	cmd := exec.CommandContext(queryCtx, "apt", "list", "--upgradable")
 	b, err := cmd.CombinedOutput()
 	if err != nil {
-		// apt returns non-zero sometimes; still may contain useful output
-		// We'll treat complete failure as error only if output is empty.
-		if len(b) == 0 {
-			return "", string(b), 1, fmt.Sprintf("apt list --upgradable failed: %v", err)
-		}
+		return "", string(b), 1, fmt.Sprintf("apt list --upgradable failed: %v", err)
 	}
 
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
@@ -2260,7 +2260,7 @@ func installedRpmVersion(ctx context.Context, name string) string {
 	return strings.TrimPrefix(strings.TrimSpace(string(b)), "0:")
 }
 
-func rpmSecurityUpdateNames(ctx context.Context, frontend string, dnf5 bool) map[string]bool {
+func rpmSecurityUpdateNames(ctx context.Context, frontend string, dnf5 bool) (map[string]bool, error) {
 	names := map[string]bool{}
 	args := []string{"-q", "updateinfo", "list", "updates", "--security"}
 	if dnf5 {
@@ -2273,12 +2273,12 @@ func rpmSecurityUpdateNames(ctx context.Context, frontend string, dnf5 bool) map
 	output, err := cmd.Output()
 	if err != nil {
 		log.Printf("could not read %s security advisories: %v", frontend, err)
-		return names
+		return names, err
 	}
 	for _, name := range internal.RPMSecurityUpdatePackages(string(output)) {
 		names[name] = true
 	}
-	return names
+	return names, nil
 }
 
 func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int, string) {
@@ -2317,7 +2317,7 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	}
 	args := []string{checkCommand, "-q"}
 	if refresh {
-		args = append([]string{"--refresh"}, args...)
+		args = append([]string{"--refresh", "--setopt=*.skip_if_unavailable=False"}, args...)
 	}
 	// RPMFrontend selects dnf, dnf5, or yum. Refresh only adds a fixed flag.
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
@@ -2335,7 +2335,10 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 		}
 	}
 
-	securityNames := rpmSecurityUpdateNames(queryCtx, frontend, dnf5)
+	securityNames, advisoryErr := rpmSecurityUpdateNames(queryCtx, frontend, dnf5)
+	if advisoryErr != nil {
+		return "", "", 1, "security metadata check failed: " + advisoryErr.Error()
+	}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
 		parsed, ok := parseRpmCheckUpdateLine(line)

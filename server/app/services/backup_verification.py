@@ -54,6 +54,17 @@ def rehearse_restore(path: Path, expected_schema_version: int | None) -> tuple[b
 
     Returns: restore_ok, compatibility_ok, schema_version, detail
     """
+    with path.open("rb") as source:
+        header = source.read(16)
+    if header.startswith(b"PGDMP"):
+        # The portal never executes uploaded SQL. Only trust the read-only worker's proof.
+        try:
+            proof = json.loads(Path("/run/guardian-recovery/status.json").read_text())["restore"]
+            if expected_schema_version is None and proof["sha256"] == sha256_file(path) and proof["revision"]:
+                return True, True, None, f"PostgreSQL restore passed (Alembic {proof['revision']})"
+        except (ValueError, KeyError, TypeError, OSError):
+            pass
+        return False, False, None, "No matching isolated PostgreSQL rehearsal"
     sqlite_candidate = detect_sqlite_file(path)
 
     with tempfile.TemporaryDirectory(prefix="lcm-backup-verify-") as tmp:
@@ -68,7 +79,10 @@ def rehearse_restore(path: Path, expected_schema_version: int | None) -> tuple[b
             shutil.copy2(sqlite_candidate, rehearse_copy)
 
         if not rehearse_copy.exists():
-            return True, True, None, "No sqlite payload found; archive inspection succeeded"
+            return False, False, None, "No supported database payload"
+        with rehearse_copy.open("rb") as source:
+            if source.read(16) != b"SQLite format 3\x00":
+                return False, False, None, "Invalid SQLite header"
 
         conn = sqlite3.connect(str(rehearse_copy))
         try:
@@ -78,6 +92,8 @@ def rehearse_restore(path: Path, expected_schema_version: int | None) -> tuple[b
                 return False, False, None, f"SQLite integrity_check failed: {row}"
             schema_row = cur.execute("PRAGMA user_version;").fetchone()
             schema_version = int(schema_row[0] if schema_row else 0)
+        except sqlite3.DatabaseError:
+            return False, False, None, "Invalid SQLite database"
         finally:
             conn.close()
 

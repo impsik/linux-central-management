@@ -20,7 +20,7 @@ from ..services.package_history import record_package_history
 from ..services.agent_auth import hash_agent_token, require_agent_token_dep
 from ..services.audit import log_event
 from ..services.background import run_blocking
-from ..services.hosts import record_package_update_check, record_reboot_check
+from ..services.hosts import repository_result, record_package_update_check, record_reboot_check
 from ..services.jobs import CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT, claim_queued_job_for_agent, create_job_with_runs
 from ..services.cve_maintenance import finish_cve_reboot, stage_cve_reboot
 from ..services.package_manager import inventory_package_manager, package_version_comparator
@@ -592,6 +592,15 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
         except Exception:
             # best-effort cache invalidation/refresh scheduling
             pass
+
+    # A cached inventory must never turn a failed refresh green.
+    if host and payload.status in ("success", "failed") and job.job_type in ("query-pkg-updates", "query-rpm-cves"):
+        if payload.status == "failed" or (job.payload or {}).get("refresh") or job.job_type == "query-rpm-cves":
+            started = run.started_at or now
+            stamp = (started if started.tzinfo else started.replace(tzinfo=timezone.utc)).timestamp()
+            if stamp >= (host.repository_check or {}).get("time", 0):
+                state = repository_result(f"{payload.error} {payload.stderr} {payload.stdout}") if payload.status == "failed" else "current"
+                host.repository_check = {"state": state, "time": stamp}
 
     # Persist package update availability cache when an update-check job completes
     if payload.status == "success" and job.job_type == "query-pkg-updates" and payload.stdout:

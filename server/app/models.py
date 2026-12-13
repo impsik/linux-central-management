@@ -23,6 +23,7 @@ class Host(Base):
     reboot_required_since = Column(DateTime(timezone=True))
     reboot_checked_at = Column(DateTime(timezone=True))
     reboot_status_known = Column(Boolean, nullable=False, default=False)
+    repository_check = Column(JSON)
     package_updates_checked_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)

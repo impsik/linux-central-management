@@ -554,6 +554,12 @@
 
       metaEl.textContent = `Showing ${pkgs.length} of ${total}${collectedAt ? ` (inventory: ${new Date(collectedAt).toLocaleString()})` : ''}${updatesCheckedAt ? ` • updates checked: ${new Date(updatesCheckedAt).toLocaleString()}` : ''}.`;
 
+      if (data.repository) {
+        const { state, checked_at } = data.repository;
+        const stamp = checked_at ? ' · ' + new Date(checked_at * 1000).toLocaleString() : '';
+        metaEl.textContent += ' Repositories: ' + state.replaceAll('_', ' ') + stamp + '.';
+        if (state !== 'current') metaEl.textContent += ' Cached results only. Check updates to retry.';
+      }
       if (rpmMissing) metaEl.textContent += ' No recent DNF CVE scan available.';
       const current = getState(ctx);
       const activePackage = pkgs.find(p => p.name === current.currentPackageName && (!selectedArch || p.arch === selectedArch));

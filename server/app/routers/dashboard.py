@@ -10,6 +10,7 @@ from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from ..config import settings
+from ..services.hosts import repository_health
 from ..db import get_db
 from ..deps import require_admin_user, require_ui_user
 from ..models import BackupVerificationPolicy, BackupVerificationRun, Host, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun, NotificationDedupeState, OIDCAuthEvent
@@ -108,7 +109,7 @@ def dashboard_maintenance_backlog(db: Session = Depends(get_db), user=Depends(re
         if host.reboot_required:
             items.append({"kind": "reboot_required", "since": _utc(host.reboot_required_since), "host": details})
         checked_at = _utc(host.package_updates_checked_at)
-        if package_update_check_state(checked_at, now) != "fresh":
+        if package_update_check_state(checked_at, now) != "fresh" or repository_health(host, now)["state"] not in ("unknown", "current"):
             items.append({"kind": "update_check_due", "since": checked_at, "host": details})
 
     items.extend(_maintenance_job_items(db, hosts, now))

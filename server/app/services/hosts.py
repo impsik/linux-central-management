@@ -110,3 +110,25 @@ def resolve_host_target(host: Host) -> str | None:
     if host.hostname:
         return host.hostname
     return host.agent_id
+
+
+def repository_result(error: str) -> str:
+    text = error.lower()
+    for status, terms in (
+        ("signature_error", ("gpg", "signature", "no_pubkey", "not signed", "expkeysig")),
+        ("subscription_error", ("not registered", "entitlement", "subscription expired", "status code: 403")),
+        ("no_repositories", ("no enabled repositories", "no enabled repos", "no apt repositories")),
+        ("stale", ("release file is expired", "metadata expired")),
+        ("unavailable", ("could not resolve", "metadata", "failed to fetch", "mirror", "timeout", "connection")),
+    ):
+        if any(term in text for term in terms):
+            return status
+    return "check_failed"
+
+
+def repository_health(host, now: datetime) -> dict:
+    check = host.repository_check or {}
+    status = check.get("state", "unknown")
+    if status == "current" and now.timestamp() - check["time"] >= UPDATE_CHECK_MAX_AGE.total_seconds():
+        status = "stale"
+    return {"state": status, "checked_at": check.get("time")}

@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from ..services.hosts import repository_health
 from ..db import get_db
 from ..deps import require_admin_user, require_ui_user
 from ..config import settings
@@ -959,6 +960,7 @@ def list_host_packages(
         "agent_id": agent_id,
         "package_manager": package_manager,
         "rpm_cves_checked_at": rpm_checked_at,
+        "repository": repository_health(host, datetime.now(timezone.utc)),
         "scheduled_cves": scheduled,
         "packages": [
             {
