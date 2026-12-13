@@ -196,7 +196,9 @@ admin node.
 Run the installer on the server that will host the web UI:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh | sh
+curl --proto '=https' -fL -o install.sh https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh
+# Review the downloaded installer before running it.
+sh install.sh
 ```
 
 The installer first checks the admin node before installing packages, updating
@@ -216,7 +218,7 @@ To run only the preflight checks from a checkout:
 For a downloaded installer, pass the option to `sh`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh | sh -s -- --check
+sh install.sh --check
 ```
 
 If you already copied or prepared the application checkout on the admin node,
@@ -240,9 +242,15 @@ and starts the application with Docker Compose.
 
 #### Installer questions
 
+For a new portal, `./install.sh --express` prompts only for the address,
+admin username and password. It uses nginx and leaves Console disabled.
+`./install.sh --upgrade` requires an existing deployment and uses the saved
+address, proxy and Console settings. The terminal progress bar counts completed
+stages. Long builds can take several minutes.
+
 The standard installation asks for these settings:
 
-1. **Application hostname** — without `https://` or a path; default `fleet.local`.
+1. **Application hostname** — without `https://` or a path; defaults to the detected IPv4 address. Confirm it is reachable by agents.
 2. **HTTPS setup** — let the installer configure nginx (the default for new
    installations), or choose `no` to use an existing reverse proxy.
 3. **Admin account** — username and password. A blank password generates a
@@ -269,8 +277,13 @@ For additional options:
 ./install.sh --advanced
 ```
 
+The bootstrap account is created only when absent. Change an existing account's
+password in the portal. The installer never prints a password you enter.
+
 Advanced mode includes server IP and CA-path questions and explicit secret-rotation
-choices. To opt in to SSH attachment during installation, set `ATTACH_HOSTS` and
+choices. Rotating the bundled PostgreSQL password also updates the generated
+connection URL. Custom database connections keep their own credentials.
+To opt in to SSH attachment during installation, set `ATTACH_HOSTS` and
 optionally `ANSIBLE_USER` in either mode. Rotating agent or terminal tokens
 requires redeploying affected agents. Rotating the MFA key can invalidate enrollments.
 
@@ -610,16 +623,57 @@ Run the installed copy of the installer on the admin node:
 
 ```bash
 cd ~/linux-central-management
-./install.sh
+./install.sh --upgrade
 ```
+
+### Check the release and recovery point
+
+From a checkout with the new installer, run these independent commands as needed.
+
+```bash
+./install.sh --check-updates
+./install.sh --doctor
+./install.sh --backup
+```
+
+The version check compares the checkout version with GitHub's latest stable
+release. Diagnostics check the running server's database schema, HTTPS response,
+certificate lifetime and signing keys, and summarize recent agent heartbeats.
+They do not change the configuration.
+
+For the bundled database, the installer creates a recovery point before
+changing portal settings on upgrade. The database must be running. It restores
+a custom-format dump to an isolated PostgreSQL container with no network,
+checks the migration revision and queries the host and job tables. Failed
+verification stops the upgrade. Fix the issue and use `--resume`.
+
+A successful recovery point is stored under
+`/var/backups/linux-guardian/verified-*` with a manifest, database dump,
+configuration, CA and signing material. The directory is root-only and the
+files are **not encrypted**. Budget space for a temporary database and keep
+an independent encrypted off-host backup. These local copies are retained
+until an administrator removes them. No live database is restored automatically.
+
+For a custom `DATABASE_URL`, set `FLEET_BACKUP_HOOK` to the absolute path of
+a program that backs up and verifies the external database, portal configuration
+and keys. It runs under the invoking account in `deploy/docker`. A nonzero exit
+stops installation. Only use a trusted program.
+
+### Select the application version
+
+Use `--version vX.Y.Z` for a specific tag or `--channel development` to follow
+`main`. The default for the official repository is `--channel stable`. It
+resolves GitHub's latest release over HTTPS and stops on an invalid response.
+This does not independently verify a publisher signature. Use
+`--local-checkout` for already reviewed sources or a disconnected Git mirror.
 
 The update process is the same whether `install.sh` is started inside the
 repository or downloaded again with `curl`. For an existing checkout it:
 
 1. checks that tracked files have no local modifications;
 2. runs `git fetch origin --prune`;
-3. checks out the configured ref (`main` by default);
-4. runs `git pull --ff-only origin main`;
+3. fetches the configured release tag or development branch;
+4. checks out a detached release tag or fast-forwards the branch;
 5. when new commits were downloaded, restarts once using the updated
    `install.sh`;
 6. preserves existing configuration and secrets; rotation is offered only in
@@ -646,10 +700,10 @@ the private key with mode `0600`. The directory is mounted read-only at
 old `/root/.ssh` path to the new mount path. The default installation uses
 HTTPS and mounts an empty SSH directory.
 
-For example, update both the Master and its registered agents from `cleanup`:
+To update the portal and queue signed upgrades for registered agents from the stable release, run
 
 ```bash
-UPDATE_AGENTS=true INSTALL_REF=cleanup ./install.sh
+UPDATE_AGENTS=true ./install.sh --channel stable
 ```
 
 ### Agent updates over HTTPS
@@ -731,7 +785,7 @@ An active process check does not prove application compatibility; failed agents
 are never reported as updated. Custom binary paths and inactive agent services
 are left unchanged and reported for review.
 
-To update only the Master, use `INSTALL_REF=cleanup ./install.sh`.
+To update only the portal, run `./install.sh --channel stable`.
 Set `AGENT_UPDATE_WORKERS=1` for sequential agent updates (maximum: 16).
 
 If tracked files contain local changes, the installer stops before updating.
@@ -741,12 +795,17 @@ hard reset or silently overwrites local work.
 To update from another directory, the download command is also supported:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh | sh
+curl --proto '=https' -fL -o install.sh https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh
+# Review the downloaded installer before running it.
+sh install.sh
 ```
 
 Existing secrets and the internal CA are preserved unless rotation is
-explicitly selected. Keeping the same CA allows application and agent terminal
-certificates to be renewed without changing trust stores.
+explicitly selected. Newly issued Console certificates use a separate CA.
+Upgrades from a shared issuer retain the old public CA in the Console trust
+bundle for existing agents. The portal CA private key is excluded from the
+enrollment mount. After all old Console certificates have been renewed, clear
+`FLEET_LEGACY_TERMINAL_CA` in the root `.env` and rerun the installer.
 
 ## Non-interactive Defaults
 
@@ -770,7 +829,7 @@ also be supplied through environment variables.
 - `AGENT_UPDATE_WORKERS` — concurrent SSH updates, default `4` (range 1–16);
 - `INSTALL_DIR` — repository/install directory, defaulting to
   `~/linux-central-management`;
-- `INSTALL_REF` — Git branch or ref to install, defaulting to `main`;
+- `INSTALL_REF` — explicit Git ref, overriding automatic stable selection;
 - `REPO_URL` — Git URL for a new clone, defaulting to
   `https://github.com/impsik/linux-central-management.git`. The installer uses
   the existing checkout's `origin` for updates. An SSH remote requires a Git key.
@@ -819,7 +878,7 @@ curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/mai
 
 The bootstrap admin password is still generated securely when no existing
 password is configured. The installer displays a newly generated password in
-its final summary. Browser terminal access remains an explicit opt-in in the
+its final summary only on an interactive terminal. Browser terminal access remains an explicit opt-in in the
 standard installer and is not enabled by non-interactive defaults.
 
 Review `install.sh` before unattended production use. Secret rotation and host

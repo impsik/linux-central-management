@@ -268,7 +268,9 @@ preflight() {
       git_check_dir="."
       git_check_remote="$REPO_URL"
     fi
-    if ! GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$git_check_dir" ls-remote --exit-code "$git_check_remote" "$INSTALL_REF" >/dev/null 2>&1; then
+    check_ref="$INSTALL_REF"
+    if valid_release "$INSTALL_REF"; then check_ref="refs/tags/$INSTALL_REF"; fi
+    if ! GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$git_check_dir" ls-remote --exit-code "$git_check_remote" "$check_ref" >/dev/null 2>&1; then
       preflight_fail "Cannot reach repository/ref $INSTALL_REF. Check REPO_URL, network access and Git credentials, then rerun."
     else
       info "Git repository and installation ref are reachable"
@@ -310,8 +312,12 @@ install_packages() {
     compose_pkg="docker-compose"
   fi
 
-  set -- git curl openssh-client ca-certificates openssl python3 docker.io
-  [ -z "$compose_pkg" ] || set -- "$@" "$compose_pkg"
+  set -- git curl openssh-client ca-certificates openssl python3
+  if ! have docker; then set -- "$@" docker.io; fi
+  if ! sudo_cmd docker compose version >/dev/null 2>&1 && ! have docker-compose; then
+    [ -n "$compose_pkg" ] || err "No Compose package found. Install the Docker Compose plugin and retry."
+    set -- "$@" "$compose_pkg"
+  fi
   if [ -n "$deploy_hosts" ] || [ "$update_agents" = "ssh" ]; then
     ansible_pkg="ansible-core"
     if ! apt-cache show ansible-core >/dev/null 2>&1 && apt-cache show ansible >/dev/null 2>&1; then
@@ -323,7 +329,7 @@ install_packages() {
   run_logged "Installing required packages" sudo_cmd apt-get install -y "$@"
 
   if have systemctl; then
-    sudo_cmd systemctl enable --now docker >/dev/null 2>&1 || true
+    sudo_cmd systemctl enable --now docker >/dev/null 2>&1 || err "Cannot start Docker. Check systemctl status docker."
   fi
 }
 
@@ -339,6 +345,10 @@ ensure_repo() {
   mkdir -p "$(dirname "$INSTALL_DIR")"
   run_logged "Downloading application code" git clone --branch "$INSTALL_REF" "$REPO_URL" "$INSTALL_DIR"
   APP_DIR="$INSTALL_DIR"
+  if valid_release "$INSTALL_REF"; then
+    # clone --branch can also match a branch with the same name.
+    run_logged "Selecting release tag" git -C "$APP_DIR" checkout --detach "refs/tags/$INSTALL_REF"
+  fi
 }
 
 is_application_checkout() {
@@ -353,8 +363,13 @@ update_existing_checkout() {
 
   previous_head="$(git -C "$APP_DIR" rev-parse HEAD)"
   run_logged "Checking repository updates" git -C "$APP_DIR" fetch origin --prune
-  run_logged "Selecting installation branch" git -C "$APP_DIR" checkout "$INSTALL_REF"
-  run_logged "Updating application code" git -C "$APP_DIR" pull --ff-only origin "$INSTALL_REF"
+  if valid_release "$INSTALL_REF"; then
+    run_logged "Fetching release" git -C "$APP_DIR" fetch origin "refs/tags/$INSTALL_REF:refs/tags/$INSTALL_REF"
+    run_logged "Selecting release" git -C "$APP_DIR" checkout --detach "refs/tags/$INSTALL_REF"
+  else
+    run_logged "Selecting installation branch" git -C "$APP_DIR" checkout "$INSTALL_REF"
+    run_logged "Updating application code" git -C "$APP_DIR" pull --ff-only origin "$INSTALL_REF"
+  fi
   current_head="$(git -C "$APP_DIR" rev-parse HEAD)"
 
   if [ "$previous_head" = "$current_head" ]; then
@@ -383,18 +398,24 @@ is_placeholder_value() {
   esac
 }
 
-set_env_value() {
+set_env_value() (
+  # Keep both the temporary file and the replacement private, including on resume.
+  # Pass values on stdin, not via argv or awk -v (which interprets escapes).
+  umask 077
   file="$1"
   key="$2"
-  value="$3"
-  tmp="${file}.tmp.$$"
-  if [ -f "$file" ] && grep -q "^[[:space:]]*$key=" "$file"; then
-    awk -v key="$key" -v val="$value" 'BEGIN{done=0} $0 ~ "^[[:space:]]*" key "=" && done==0 {print key "=" val; done=1; next} {print}' "$file" > "$tmp"
-    mv "$tmp" "$file"
-  else
-    printf '\n%s=%s\n' "$key" "$value" >> "$file"
-  fi
-}
+  [ ! -L "$file" ] || err "Refusing to overwrite a configuration symlink: $file"
+  tmp="$(mktemp "$file.XXXXXXXX")"
+  trap 'rm -f "$tmp"' EXIT
+  [ -f "$file" ] || touch "$file"
+  printf '%s\n' "$3" | awk -v key="$key" '
+    BEGIN { if ((getline val < "/dev/stdin") != 1) exit 1 }
+    $0 ~ "^[[:space:]]*" key "=" { if (!done++) print key "=" val; next }
+    {print}
+    END {if (!done) print key "=" val}
+  ' "$file" > "$tmp"
+  mv -f "$tmp" "$file"
+)
 
 write_inventory() {
   hosts_input="$1"
@@ -444,6 +465,34 @@ docker_compose() {
   fi
 }
 
+configure_database() {
+  current_postgres_password="$(get_env_value "$docker_env" "POSTGRES_PASSWORD")"
+  current_database_url="$(get_env_value "$docker_env" "DATABASE_URL")"
+  bundled_db=true
+  case "$current_database_url" in
+    ""|postgresql+psycopg://fleet:*@db:5432/fleet) ;;
+    *) bundled_db=false ;;
+  esac
+  postgres_password="$current_postgres_password"
+  database_url="$current_database_url"
+  if [ "$bundled_db" = false ]; then
+    # Compose still requires a password for its own database container.
+    [ -n "$postgres_password" ] || postgres_password="$(random_hex 24)"
+    info "Preserved custom DATABASE_URL. Manage its credentials independently."
+    return
+  fi
+  if is_placeholder_value "$current_postgres_password" ||
+     advanced_confirm "Rotate the bundled Postgres password and update its connection URL?" "n"; then
+    postgres_password="$(random_hex 24)"
+  fi
+  if [ "$postgres_password" != "$current_postgres_password" ] || [ -z "$current_database_url" ] ||
+     [ "$current_database_url" = 'postgresql+psycopg://fleet:fleet@db:5432/fleet' ] ||
+     [ "$current_database_url" = 'postgresql+psycopg://fleet:change-me-postgres-password@db:5432/fleet' ]; then
+    url_password="$(printf '%s' "$postgres_password" | python3 -c 'from urllib.parse import quote; import sys; print(quote(sys.stdin.read(), safe=""))')"
+    database_url="postgresql+psycopg://fleet:${url_password}@db:5432/fleet"
+  fi
+}
+
 sync_postgres_password() {
   password="$1"
   escaped_password="$(printf '%s' "$password" | sed "s/'/''/g")"
@@ -478,24 +527,32 @@ wait_for_health() {
   i=0
   while [ "$i" -lt "$attempts" ]; do
     if [ -n "$ca_cert" ]; then
-      health_ok="$(curl --connect-timeout 5 --max-time 10 -fsS --cacert "$ca_cert" "$url/health" 2>/dev/null || true)"
+      health_ok="$(curl --connect-timeout 5 --max-time 10 --max-filesize 65536 -fsS --cacert "$ca_cert" "$url/health" 2>/dev/null)" || health_ok=""
     else
-      health_ok="$(curl --connect-timeout 5 --max-time 10 -fsS "$url/health" 2>/dev/null || true)"
+      health_ok="$(curl --connect-timeout 5 --max-time 10 --max-filesize 65536 -fsS "$url/health" 2>/dev/null)" || health_ok=""
     fi
-    if [ -n "$health_ok" ]; then
+    if printf '%s' "$health_ok" | python3 -c '
+import json, sys
+try:
+    reply = json.load(sys.stdin)
+    sys.exit(0 if isinstance(reply, dict) and reply.get("ok") is True
+             and reply.get("service") == "fleet-server" else 1)
+except ValueError:
+    sys.exit(1)
+'; then
       info "Server health check passed"
       return 0
     fi
     i=$((i + 1))
-    sleep 2
+    if [ "$i" -lt "$attempts" ]; then sleep 2; fi
   done
-  warn "Server did not answer $url/health yet. Check: cd $APP_DIR/deploy/docker && docker compose logs server"
+  warn "Expected Linux Guardian health JSON (service fleet-server, ok true). Server did not answer $url/health yet. Check: cd $APP_DIR/deploy/docker && docker compose logs server"
   warn "TLS/connectivity diagnostic:"
   # Keep certificate verification enabled and expose the actual final error.
   if [ -n "$ca_cert" ]; then
-    curl -sS --cacert "$ca_cert" --connect-timeout 10 "$url/health" >/dev/null || true
+    curl -sS --cacert "$ca_cert" --connect-timeout 10 --max-time 15 "$url/health" >/dev/null || true
   else
-    curl -sS --connect-timeout 10 "$url/health" >/dev/null || true
+    curl -sS --connect-timeout 10 --max-time 15 "$url/health" >/dev/null || true
   fi
   return 1
 }
@@ -521,9 +578,9 @@ prepare_https() (
   trap 'exit 130' INT
   trap 'exit 143' HUP TERM
 
-  sudo_cmd mkdir -p "$pki_dir"
-  sudo_cmd chmod 755 "$pki_dir"
+  sudo_cmd mkdir -p -m 755 "$pki_dir"
   if ! sudo_cmd test -f "$ca_cert"; then
+    if sudo_cmd test -e "$ca_key"; then err "Restore the missing CA certificate before continuing"; fi
     info "Creating the fleet internal CA"
     run_logged "Creating internal CA" sudo_cmd openssl req -x509 -newkey rsa:4096 -nodes -sha256 -days 3650 \
       -keyout "$ca_key" -out "$ca_cert" -subj '/CN=Fleet Internal CA' \
@@ -541,10 +598,12 @@ prepare_https() (
     sudo_cmd install -m 0644 "$ca_cert" /etc/pki/ca-trust/source/anchors/fleet-internal-ca.crt
     sudo_cmd update-ca-trust extract
   fi
-  info "Persisting local fallback resolution for $server_host"
-  sudo_cmd python3 -c "$(cat "$APP_DIR/server/app/templates/master-hosts.py")
+  if [ "$server_host" != "$server_ip" ]; then
+    info "Persisting local fallback resolution for $server_host"
+    sudo_cmd python3 -c "$(cat "$APP_DIR/server/app/templates/master-hosts.py")
 import sys
 ensure_master_hosts(sys.argv[1], sys.argv[2])" "$server_host" "$server_ip"
+  fi
 
   cat > "$work_dir/server-ext.cnf" <<EOF
 basicConstraints=critical,CA:FALSE
@@ -692,6 +751,18 @@ run_logged() (
   "$@" >> "$FLEET_INSTALL_LOG" 2>&1
 )
 
+progress() {
+  # Count completed stages, never guess duration or display 100% on failure.
+  [ -t 1 ] || return 0
+  [ "${TERM:-}" != dumb ] || return 0
+  completed="$1"
+  total=7
+  if [ -n "$deploy_hosts" ] || [ "$update_agents" != false ]; then total=8; fi
+  filled=$((24 * completed / total))
+  bar="$(printf '%*s' "$filled" '' | tr ' ' '=')"
+  printf '[%-24s] %s/%s  %s\n' "$bar" "$completed" "$total" "$2"
+}
+
 record_install_stage() {
   set_env_value "$resume_file" "STAGE" "$1"
   info "Installation stage: $1"
@@ -720,9 +791,11 @@ start_server_stack() {
   info "Starting server with Docker Compose"
   (
     cd "$APP_DIR/deploy/docker"
+    # Do not rotate credentials under a running server during a long build.
+    run_logged "Building application" docker_compose build server
     run_logged "Starting database" docker_compose up -d db
-    sync_postgres_password "$postgres_password"
-    run_logged "Building and starting application" docker_compose up -d --build --remove-orphans
+    if [ "${bundled_db:-true}" = true ]; then sync_postgres_password "$postgres_password"; fi
+    run_logged "Starting application" docker_compose up -d --no-build --remove-orphans
   )
   set_env_value "$resume_file" "STACK_FINGERPRINT" "$stack_fingerprint"
 }
@@ -833,6 +906,54 @@ with SessionLocal() as db:
 '
 )
 
+select_terminal_ca() {
+  terminal_ca_cert="$(get_env_value "$root_env" FLEET_TERMINAL_CA_CERT)"
+  legacy_terminal_ca="$(get_env_value "$root_env" FLEET_LEGACY_TERMINAL_CA)"
+  default_terminal_ca="$(dirname "$fleet_ca_cert")/terminal-ca.crt"
+  if [ "$default_terminal_ca" = "$fleet_ca_cert" ]; then
+    default_terminal_ca="$(dirname "$fleet_ca_cert")/console-ca.crt"
+  fi
+  if [ "$terminal_ca_cert" = "$fleet_ca_cert" ] || [ -z "$terminal_ca_cert" ]; then
+    if [ "$docker_env_existing" = true ] && [ -n "$(get_env_value "$docker_env" AGENT_TERMINAL_TOKEN)" ] &&
+       { [ "$terminal_ca_cert" = "$fleet_ca_cert" ] || [ ! -f "$default_terminal_ca" ]; }; then
+      legacy_terminal_ca="$fleet_ca_cert"
+    fi
+    terminal_ca_cert="$default_terminal_ca"
+  fi
+  case "$terminal_ca_cert" in /*.crt) ;; *) err "Invalid Console CA certificate path" ;; esac
+  case "$legacy_terminal_ca" in ""|"$fleet_ca_cert") ;; *) err "Check the legacy Console trust path before changing the portal CA" ;; esac
+}
+
+prepare_terminal_ca() (
+  # Only the dedicated Console issuer goes into the enrollment mount.
+  sudo_cmd sh -eu -c '
+    umask 077
+    cert=$1
+    key=${cert%.crt}.key
+    if [ ! -e "$cert" ] && [ ! -e "$key" ] && [ "$cert" = "$3" ]; then
+      work=$(mktemp -d "$(dirname "$cert")/.console-ca.XXXXXXXX")
+      trap '\''rm -rf "$work"'\'' EXIT
+      openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 3650 \
+        -subj "/CN=Linux Guardian Console CA" \
+        -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" \
+        -keyout "$work/key" -out "$work/cert"
+      chmod 644 "$work/cert"
+      ln "$work/key" "$key"
+      ln "$work/cert" "$cert"
+    fi
+    test -f "$key" && test -f "$cert" || { echo "Restore the missing Console CA certificate/key pair" >&2; exit 1; }
+    master=$(openssl pkey -in "${2%.crt}.key" -pubout)
+    signing=$(openssl pkey -in "$key" -pubout)
+    public=$(openssl x509 -in "$cert" -pubkey -noout)
+    [ "$public" = "$signing" ] && [ "$master" != "$signing" ] || {
+      echo "Console CA must have its own matching private key" >&2
+      exit 1
+    }
+    openssl x509 -in "$cert" -checkend 0 -noout
+  ' sh "$terminal_ca_cert" "$fleet_ca_cert" "$default_terminal_ca"
+)
+
 prepare_agent_signing_key() {
   sudo_cmd sh -eu -c '
     umask 077
@@ -863,22 +984,116 @@ prepare_agent_signing_key() {
   ' sh "$1"
 }
 
+latest_release() (
+  release_url="$(curl --proto '=https' -fsS --connect-timeout 5 --max-time 20 -o /dev/null \
+    -w '%{redirect_url}' https://github.com/impsik/linux-central-management/releases/latest)" ||
+      err "Could not resolve the stable release. Check connectivity or specify --version."
+  prefix=https://github.com/impsik/linux-central-management/releases/tag/
+  case "$release_url" in
+    "$prefix"*) tag="${release_url#"$prefix"}" ;;
+    *) err "Unexpected release response. Specify --version vX.Y.Z." ;;
+  esac
+  valid_release "$tag" || err "Invalid stable release tag."
+  printf '%s' "$tag"
+)
+
+valid_release() {
+  case "$1" in *[!v0-9.]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Exq 'v[0-9]+\.[0-9]+\.[0-9]+'
+}
+
+select_release() {
+  [ "$local_checkout" != true ] || return 0
+  if [ -z "$INSTALL_REF_WAS_SET" ]; then
+    case "${explicit_target:-false}:$REPO_URL" in
+      true:*|*:https://github.com/impsik/linux-central-management.git)
+        INSTALL_REF="$(latest_release)"
+        if [ -f "$APP_DIR/VERSION" ] && [ -f "$docker_env" ]; then
+          installed="v$(cat "$APP_DIR/VERSION")"
+          if valid_release "$installed" && [ "$(printf '%s\n' "$installed" "$INSTALL_REF" | sort -V | head -1)" != "$installed" ]; then
+            err "Checkout $installed is newer than stable $INSTALL_REF. Use --local-checkout to keep this checkout."
+          fi
+        fi ;;
+    esac
+  fi
+  case "$INSTALL_REF" in -*|*..*|*[!a-zA-Z0-9./_-]*|"") err "Invalid installation ref" ;; esac
+  info "Installation target: $INSTALL_REF"
+}
+
+backup_portal() (
+  cd "$APP_DIR/deploy/docker"
+  [ -f "$docker_env" ] && [ -f "$root_env" ] || err "No existing portal configuration to back up."
+  case "$(get_env_value "$docker_env" DATABASE_URL)" in
+    ""|postgresql+psycopg://fleet:*@db:5432/fleet) ;;
+    *)
+      case "${FLEET_BACKUP_HOOK:-}" in
+        /*) info "Verifying a backup via the configured external database hook"
+            "$FLEET_BACKUP_HOOK"
+            return ;;
+        *) err "Set FLEET_BACKUP_HOOK to the absolute path of a verified backup program for this custom DATABASE_URL." ;;
+      esac ;;
+
+  esac
+  database="$(docker_compose ps -q db)"
+  server="$(docker_compose ps -q server)"
+  [ -n "$database" ] || err "Cannot back up the existing database. Start the db service and retry."
+  saved_ca="$(get_env_value "$root_env" FLEET_CA_CERT)"
+  saved_ca="${saved_ca:-/etc/fleet-pki/fleet-ca.crt}"
+  saved_terminal="$(get_env_value "$root_env" FLEET_TERMINAL_CA_CERT)"
+  saved_terminal="${saved_terminal:-$saved_ca}"
+  info "Creating a private backup and rehearsing a restore in an isolated database"
+  sudo_cmd python3 -IB "$APP_DIR/installer/backup.py" "$database" "$server" \
+    "$saved_ca" "$saved_terminal" "$previous_revision"
+)
+
 main() {
-  say "Linux Central Management installer"
+  say "Linux Guardian installer"
   say "----------------------------------"
 
   advanced="${INSTALL_ADVANCED:-false}"
   check_only="${INSTALL_CHECK_ONLY:-false}"
   resume="${INSTALL_RESUME:-false}"
   local_checkout=""
-  for option in "$@"; do
+  express="${INSTALL_EXPRESS:-false}"
+  upgrade_only="${INSTALL_UPGRADE_ONLY:-false}"
+  doctor=false
+  backup_only=false
+  check_updates=false
+  explicit_target=false
+  while [ "$#" -gt 0 ]; do
+    option="$1"
+    shift
     case "$option" in
+      --express) express=true ;;
+      --upgrade) upgrade_only=true ;;
+      --doctor) doctor=true ;;
+      --backup) backup_only=true ;;
+      --check-updates) check_updates=true ;;
+      --channel|--version)
+        [ "$explicit_target" = false ] || err "Select one installation target"
+        [ "$#" -gt 0 ] || err "$option needs a value"
+        explicit_target=true
+        INSTALL_REF_WAS_SET=true
+        case "$option:$1" in
+          --channel:stable) INSTALL_REF_WAS_SET="" ;;
+          --channel:development) INSTALL_REF=main ;;
+          --version:*) valid_release "$1" || err "Use --version vX.Y.Z"; INSTALL_REF="$1" ;;
+          *) err "Use --channel stable or --channel development" ;;
+        esac
+        shift ;;
       --advanced) advanced="true" ;;
       --check) check_only="true" ;;
       --resume) resume="true" ;;
       --local-checkout) local_checkout="true" ;;
       --help|-h)
         say "Usage: sh install.sh [--check] [--advanced] [--resume] [--local-checkout]"
+        say "  --express   New portal with managed HTTPS and Console off"
+        say "  --upgrade   Upgrade an existing portal, keeping its Console setting"
+        say "  --channel stable|development  Use the latest release (default) or main"
+        say "  --version vX.Y.Z  Pin an exact release tag"
+        say "  --check-updates   Compare the local and published versions"
+        say "  --doctor    Check an installed portal, TLS, migrations, keys and agents"
+        say "  --backup    Create and verify a local recovery point without upgrading"
         say "  --check     Run preflight only; do not install or write configuration"
         say "  --advanced  Include CA/IP and token rotation options"
         say "  --resume    Reuse saved answers/ref and skip rebuilding an unchanged healthy Master"
@@ -894,6 +1109,7 @@ main() {
   if [ "$resume" = "true" ]; then
     [ "$advanced" != "true" ] || err "Use --resume or --advanced separately; resume preserves existing credentials."
   fi
+  export INSTALL_EXPRESS="$express" INSTALL_UPGRADE_ONLY="$upgrade_only"
   export INSTALL_ADVANCED="$advanced" INSTALL_CHECK_ONLY="$check_only" INSTALL_RESUME="$resume"
   case "$INSTALL_DIR" in
     /*) ;;
@@ -909,14 +1125,35 @@ main() {
   docker_env="$APP_DIR/deploy/docker/.env"
   root_env="$APP_DIR/.env"
   resume_file="$APP_DIR.install-progress"
+  if [ "$doctor" = true ]; then
+    [ "$backup_only" = false ] && [ "$check_updates" = false ] && [ "$check_only" = false ] || err "Use --doctor separately"
+    [ -r "$APP_DIR/installer/doctor.sh" ] || err "Run --doctor in an installed Linux Guardian checkout."
+    . "$APP_DIR/installer/doctor.sh"
+    portal_doctor
+    return
+  fi
+  if [ "$check_updates" = true ]; then
+    [ "$backup_only" = false ] || err "Choose one operation"
+    if [ -f "$APP_DIR/VERSION" ]; then say "Checkout version: $(cat "$APP_DIR/VERSION")"; fi
+    say_tag="$(latest_release)"
+    say "Latest stable release: $say_tag"
+    return 0
+  fi
+  previous_revision="${FLEET_PREVIOUS_REVISION:-$(git -C "$APP_DIR" rev-parse --verify HEAD 2>/dev/null || echo unknown)}"
+  if [ "$backup_only" = true ]; then
+    [ "$check_only" = false ] && [ "$resume" = false ] || err "Use --backup separately"
+    backup_portal
+    return
+  fi
   if [ "$resume" = "true" ]; then
     [ -f "$resume_file" ] || err "No saved installation progress. Run ./install.sh normally first."
     saved_stage="$(get_env_value "$resume_file" STAGE)"
     info "Resuming installation from: $saved_stage"
     [ -n "$local_checkout" ] || local_checkout="$(get_env_value "$resume_file" LOCAL_CHECKOUT)"
-    if [ -z "$INSTALL_REF_WAS_SET" ]; then
+    if [ -z "$INSTALL_REF_WAS_SET" ] && [ "$explicit_target" = false ]; then
       saved_ref="$(get_env_value "$resume_file" INSTALL_REF)"
       INSTALL_REF="${saved_ref:-$INSTALL_REF}"
+      INSTALL_REF_WAS_SET="${saved_ref:+true}"
     fi
     FLEET_HOSTNAME="${FLEET_HOSTNAME:-$(get_env_value "$resume_file" FLEET_HOSTNAME)}"
     FLEET_SERVER_IP="${FLEET_SERVER_IP:-$(get_env_value "$resume_file" FLEET_SERVER_IP)}"
@@ -929,6 +1166,10 @@ main() {
     fi
   fi
   local_checkout="${local_checkout:-false}"
+  if [ "$local_checkout" = true ] && [ "$explicit_target" = true ]; then
+    err "--local-checkout cannot select a different release"
+  fi
+  select_release
   deploy_hosts="${ATTACH_HOSTS:-}"
   case "${UPDATE_AGENTS:-false}" in
     false|no|0) update_agents="false" ;;
@@ -938,10 +1179,19 @@ main() {
   esac
   docker_env_existing="false"
   [ -f "$docker_env" ] && docker_env_existing="true"
+  if [ "$upgrade_only" = true ] && [ "$docker_env_existing" != true ]; then
+    err "--upgrade requires an installed portal"
+  fi
+  if [ "$express" = true ]; then
+    [ "$docker_env_existing" = false ] || err "Use --upgrade for an existing portal"
+    [ "$advanced" = false ] && [ "$resume" = false ] && [ "$upgrade_only" = false ] || err "Use --express for a new installation only"
+    INSTALL_NGINX="${INSTALL_NGINX:-yes}"
+  fi
 
   existing_url="$(get_env_value "$root_env" "SERVER_URL")"
   default_host="$(url_host "$existing_url")"
-  [ -n "$default_host" ] || default_host="fleet.local"
+  if [ "$upgrade_only" = true ] && [ -n "$default_host" ]; then FLEET_HOSTNAME="${FLEET_HOSTNAME:-$default_host}"; fi
+  [ -n "$default_host" ] || default_host="${FLEET_SERVER_IP:-$(primary_ip)}"
   application_host="${FLEET_HOSTNAME:-$(prompt "Application hostname (without https:// or a path)" "$default_host")}"
   validate_hostname "$application_host"
   server_url="https://$application_host"
@@ -963,11 +1213,7 @@ main() {
     fleet_ca_cert="${FLEET_CA_CERT:-$fleet_ca_cert}"
   fi
 
-  terminal_ca_cert="$(get_env_value "$root_env" "FLEET_TERMINAL_CA_CERT")"
-  if [ -z "$terminal_ca_cert" ] && test -f /etc/fleet-pki/terminal-ca.crt; then
-    terminal_ca_cert="/etc/fleet-pki/terminal-ca.crt"
-  fi
-  [ -n "$terminal_ca_cert" ] || terminal_ca_cert="$fleet_ca_cert"
+  select_terminal_ca
 
   proxy_default="yes"
   if [ "$docker_env_existing" = "true" ]; then
@@ -977,6 +1223,7 @@ main() {
       if have systemctl && systemctl is-active --quiet nginx; then proxy_default="yes"; fi
     fi
   fi
+  if [ "$upgrade_only" = true ]; then INSTALL_NGINX="${INSTALL_NGINX:-$proxy_default}"; fi
   install_nginx="false"
   if [ -n "${INSTALL_NGINX:-}" ]; then
     case "$(printf '%s' "$INSTALL_NGINX" | tr '[:upper:]' '[:lower:]')" in
@@ -1000,8 +1247,12 @@ main() {
   else
     say "  Reverse proxy:   externally managed"
   fi
-  say "  Usage statistics are on by default and send a random portal ID and VM count daily."
-  say "  To opt out, run this installer with FLEET_TELEMETRY_ENABLED=false."
+  stats="${FLEET_TELEMETRY_ENABLED:-$(get_env_value "$docker_env" FLEET_TELEMETRY_ENABLED)}"
+  case "${stats:-true}" in
+    false|no|0) say "  Usage statistics: disabled" ;;
+    true|yes|1) say "  Usage statistics: random portal ID and VM count daily. Opt out with FLEET_TELEMETRY_ENABLED=false." ;;
+    *) err "FLEET_TELEMETRY_ENABLED must be true or false" ;;
+  esac
   say ""
 
   preflight
@@ -1010,9 +1261,24 @@ main() {
     return 0
   fi
 
+  progress 1 "System checks passed"
   mkdir -p "$(dirname "$resume_file")"
-  (umask 077; touch "$resume_file")
+  previous_umask="$(umask)"
+  umask 077
+  if have flock && [ "${FLEET_INSTALL_REEXEC:-0}" != 1 ]; then
+    [ ! -L "$APP_DIR.install-lock" ] || err "Refusing a symbolic link for the installer lock"
+    exec 8>>"$APP_DIR.install-lock"
+    flock -n 8 || err "Another installer is already running for $APP_DIR"
+  fi
+  [ ! -L "$resume_file" ] || err "Refusing a symbolic link for installer state"
+  touch "$resume_file"
   chmod 600 "$resume_file"
+  # Do not impose the state file's restrictive umask on public Git sources:
+  # those files also have to be readable by the non-root container user.
+  umask "$previous_umask"
+  if [ "$resume" != true ] && [ "${FLEET_INSTALL_REEXEC:-0}" != 1 ]; then
+    set_env_value "$resume_file" NEED_BACKUP "$docker_env_existing"
+  fi
   set_env_value "$resume_file" INSTALL_REF "$INSTALL_REF"
   set_env_value "$resume_file" LOCAL_CHECKOUT "$local_checkout"
   set_env_value "$resume_file" FLEET_HOSTNAME "$application_host"
@@ -1025,16 +1291,36 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' HUP TERM
   init_install_log
-  record_install_stage "OS-packages"
-  install_packages
+  # A failed backup is always retried, including on --resume. On a first
+  # installation a half-written .env does not imply a database already exists.
+  need_backup="$(get_env_value "$resume_file" NEED_BACKUP)"
+  if [ "$docker_env_existing" = true ] && { [ "$need_backup" != false ] || [ "${saved_stage:-}" = complete ]; }; then
+    set_env_value "$resume_file" NEED_BACKUP true
+    if [ -f "$APP_DIR/installer/backup.py" ]; then
+      record_install_stage "backup"
+      backup_portal
+      set_env_value "$resume_file" NEED_BACKUP false
+    fi
+  fi
+  if [ "${FLEET_INSTALL_REEXEC:-0}" != 1 ]; then
+    record_install_stage "OS-packages"
+    install_packages
+  fi
+  progress 2 "Dependencies ready"
   # Preserve validated endpoint answers if ensure_repo restarts the updated
   # installer. Environment overrides skip only these already answered prompts.
   export FLEET_HOSTNAME="$application_host" FLEET_SERVER_IP="$fleet_server_ip"
   export FLEET_CA_CERT="$fleet_ca_cert" INSTALL_NGINX="$install_nginx"
-  export INSTALL_REF
+  export INSTALL_REF FLEET_PREVIOUS_REVISION="$previous_revision"
   record_install_stage "checkout-update"
   ensure_repo
   cd "$APP_DIR"
+  if [ "$(get_env_value "$resume_file" NEED_BACKUP)" = true ]; then
+    record_install_stage "backup"
+    backup_portal
+    set_env_value "$resume_file" NEED_BACKUP false
+  fi
+  progress 3 "Application source ready"
   record_install_stage "configuration"
   docker_env="$APP_DIR/deploy/docker/.env"
   root_env="$APP_DIR/.env"
@@ -1048,22 +1334,21 @@ main() {
   current_bootstrap_user="$(get_env_value "$docker_env" "BOOTSTRAP_USERNAME")"
   [ -n "$current_bootstrap_user" ] || current_bootstrap_user="admin"
   bootstrap_user="$current_bootstrap_user"
-  if [ "$docker_env_existing" != "true" ] || [ "$advanced" = "true" ]; then
+  if [ "$docker_env_existing" != "true" ]; then
     bootstrap_user="$(prompt "Admin username" "$current_bootstrap_user")"
   fi
 
   current_bootstrap_password="$(get_env_value "$docker_env" "BOOTSTRAP_PASSWORD")"
   bootstrap_password_display=""
   if is_placeholder_value "$current_bootstrap_password"; then
-    bootstrap_password="$(prompt_secret_or_generate "Bootstrap admin password" "$(random_password)")"
-    bootstrap_password_display="$bootstrap_password"
-  elif advanced_confirm "Bootstrap admin password already exists. Rotate it now?" "n"; then
-    bootstrap_password="$(prompt_secret_or_generate "New bootstrap admin password" "$(random_password)")"
-    bootstrap_password_display="$bootstrap_password"
+    generated_password="$(random_password)"
+    bootstrap_password="$(prompt_secret_or_generate "Bootstrap admin password" "$generated_password")"
+    # Never echo an operator-supplied password.
+    if [ "$bootstrap_password" = "$generated_password" ]; then bootstrap_password_display="$bootstrap_password"; fi
   else
     bootstrap_password="$current_bootstrap_password"
     bootstrap_password_display=""
-    info "Preserved existing BOOTSTRAP_PASSWORD"
+    info "Preserved bootstrap credentials. Manage existing user passwords in the portal."
   fi
 
   current_agent_token="$(get_env_value "$docker_env" "AGENT_SHARED_TOKEN")"
@@ -1089,7 +1374,7 @@ main() {
   current_terminal_token="$(get_env_value "$docker_env" "AGENT_TERMINAL_TOKEN")"
   terminal_token=""
   if is_placeholder_value "$current_terminal_token"; then
-    if [ "$resume" != "true" ] && confirm "Enable browser Console now? (yes/no)" "no"; then
+    if [ "$resume" != "true" ] && [ "$express" != true ] && [ "$upgrade_only" != true ] && confirm "Enable browser Console now? (yes/no)" "no"; then
       terminal_token="$(random_hex 32)"
     fi
   elif advanced_confirm "Browser terminal proxy token already exists. Rotate it now? Existing agents must be redeployed if rotated." "n"; then
@@ -1099,30 +1384,7 @@ main() {
     info "Console is already enabled; preserved existing AGENT_TERMINAL_TOKEN"
   fi
 
-  current_postgres_password="$(get_env_value "$docker_env" "POSTGRES_PASSWORD")"
-  current_database_url="$(get_env_value "$docker_env" "DATABASE_URL")"
-  if [ "$docker_env_existing" = "true" ] && [ -z "$current_postgres_password" ] && [ -z "$current_database_url" ]; then
-    postgres_password="fleet"
-    warn "Existing Docker env has no POSTGRES_PASSWORD; preserving legacy database password. Rotate it before production/non-local use."
-  elif is_placeholder_value "$current_postgres_password"; then
-    postgres_password="$(random_hex 24)"
-  elif advanced_confirm "Postgres password already exists. Rotate it now? Existing database volume may need manual migration if rotated." "n"; then
-    postgres_password="$(random_hex 24)"
-  else
-    postgres_password="$current_postgres_password"
-    info "Preserved existing POSTGRES_PASSWORD"
-  fi
-
-  case "$current_database_url" in
-    ""|*fleet:fleet@db*|*change-me*@db*)
-      database_url="postgresql+psycopg://fleet:${postgres_password}@db:5432/fleet"
-      ;;
-    *)
-      database_url="$current_database_url"
-      info "Preserved existing DATABASE_URL"
-      ;;
-  esac
-
+  configure_database
   ansible_user=""
   if [ -n "$deploy_hosts" ]; then
     ansible_user="${ANSIBLE_USER:-$(prompt "SSH username for managed hosts" "$(id -un 2>/dev/null || printf ubuntu)")}"
@@ -1162,8 +1424,12 @@ main() {
   set_env_value "$docker_env" "DATABASE_URL" "$database_url"
   set_env_value "$docker_env" "AGENT_TERMINAL_TOKEN" "$terminal_token"
   set_env_value "$docker_env" "AGENT_TERMINAL_SCHEME" "$agent_terminal_scheme"
-  set_env_value "$docker_env" "HIGH_RISK_APPROVAL_ENABLED" "true"
-  set_env_value "$docker_env" "HIGH_RISK_APPROVAL_ACTIONS" "dist-upgrade,security-campaign"
+  if [ -z "$(get_env_value "$docker_env" HIGH_RISK_APPROVAL_ENABLED)" ]; then
+    set_env_value "$docker_env" "HIGH_RISK_APPROVAL_ENABLED" "true"
+  fi
+  if [ -z "$(get_env_value "$docker_env" HIGH_RISK_APPROVAL_ACTIONS)" ]; then
+    set_env_value "$docker_env" "HIGH_RISK_APPROVAL_ACTIONS" "dist-upgrade,security-campaign"
+  fi
 
   final_agent_token="$(get_env_value "$docker_env" "AGENT_SHARED_TOKEN")"
   final_terminal_token="$(get_env_value "$docker_env" "AGENT_TERMINAL_TOKEN")"
@@ -1172,6 +1438,7 @@ main() {
   set_env_value "$root_env" "FLEET_HOSTNAME" "$application_host"
   set_env_value "$root_env" "FLEET_SERVER_IP" "$fleet_server_ip"
   set_env_value "$root_env" "FLEET_CA_CERT" "$fleet_ca_cert"
+  set_env_value "$root_env" "FLEET_LEGACY_TERMINAL_CA" "$legacy_terminal_ca"
   set_env_value "$root_env" "FLEET_TERMINAL_CA_CERT" "$terminal_ca_cert"
   set_env_value "$root_env" "AGENT_TOKEN" "$final_agent_token"
   set_env_value "$root_env" "TERM_TOKEN" "$final_terminal_token"
@@ -1179,7 +1446,10 @@ main() {
   [ -z "$saved_ssh_user" ] || set_env_value "$root_env" "ANSIBLE_USER" "$saved_ssh_user"
   [ -z "${FLEET_SSH_IDENTITY:-}" ] || set_env_value "$root_env" "FLEET_SSH_IDENTITY" "$FLEET_SSH_IDENTITY"
 
+  progress 4 "Configuration ready"
+  record_install_stage "certificates"
   prepare_https "$server_url" "$fleet_server_ip" "$fleet_ca_cert" "$install_nginx"
+  run_logged "Preparing separate Console certificate authority" prepare_terminal_ca
   enrollment_pki_dir="$(dirname "$fleet_ca_cert")/enrollment"
   # Match the dedicated portal GID in server/Dockerfile. Private CA source
   # files stay root-only outside the read-only container mount.
@@ -1197,14 +1467,20 @@ main() {
   set_env_value "$docker_env" FLEET_ENROLLMENT_PKI_DIR "$enrollment_pki_dir"
   set_env_value "$docker_env" FLEET_ENROLLMENT_MASTER_IP "$fleet_server_ip"
   set_env_value "$docker_env" FLEET_PUBLIC_URL "$server_url"
-  terminal_ca_b64="$(sudo_cmd base64 "$terminal_ca_cert" | tr -d '\r\n')"
+  # Trust the previous issuer for existing agent leaves, without mounting its key.
+  set -- "$terminal_ca_cert"
+  if [ -n "$legacy_terminal_ca" ]; then set -- "$@" "$legacy_terminal_ca"; fi
+  trust_bundle="$(sudo_cmd cat "$@")"
+  terminal_ca_b64="$(printf '%s\n' "$trust_bundle" | base64 | tr -d '\r\n')"
   set_env_value "$docker_env" "AGENT_TERMINAL_TLS_CA_B64" "$terminal_ca_b64"
 
   chmod 600 "$docker_env" "$root_env"
 
   [ -z "$deploy_hosts" ] || write_inventory "$deploy_hosts" "$ansible_user"
 
+  progress 5 "Certificates ready"
   start_server_stack
+  progress 6 "Application started"
   server_ready="true"
   health_attempts=60
   # An external proxy may still need configuration; return the setup instructions promptly.
@@ -1218,6 +1494,7 @@ main() {
     warn "Agent deployment is deferred until $server_url is reachable with a trusted certificate."
   fi
 
+  if [ "$server_ready" = true ]; then progress 7 "HTTPS health verified"; fi
   node_attach_deferred="false"
   if [ -n "$deploy_hosts" ]; then
     if [ "$server_ready" != "true" ]; then
@@ -1254,10 +1531,13 @@ main() {
     record_install_stage "node-attach-deferred"
   elif [ "$server_ready" = "true" ]; then
     record_install_stage "complete"
+    if [ -n "$deploy_hosts" ] || [ "$update_agents" != false ]; then
+      progress 8 "Agent requests submitted"
+    fi
   else
     record_install_stage "waiting-for-proxy"
   fi
-  say "Master installation complete."
+  say "Linux Guardian installation summary"
   if [ "$server_ready" = "true" ]; then
     if [ "$agent_update_failed" = "true" ]; then
       say "Status: Master ready; agent updates pending"
@@ -1272,7 +1552,9 @@ main() {
     say "Expected URL: $server_url/"
     say "Proxy upstream: http://127.0.0.1:18000"
   fi
-  say "Next: sign in, complete MFA setup, then open Connect a Linux host and create a join command."
+  if [ "$server_ready" = true ]; then
+    say "Next: sign in, complete MFA setup, then open Connect a Linux host and create a join command."
+  fi
   if [ -n "$final_terminal_token" ]; then
     say "Console: enabled on Master; managed hosts also need Console configured."
   else
@@ -1281,11 +1563,11 @@ main() {
   say "Trust this CA on your browser machine: $fleet_ca_cert"
   say "Optional SSH/Ansible attachment: cd $APP_DIR && ./add-host.sh"
   say "Advanced setup remains available with: ./install.sh --advanced"
-  say "Login: $bootstrap_user"
+  say "Initial account: $bootstrap_user"
   if is_tty && [ -n "$bootstrap_password_display" ]; then
     printf 'Password: %s\n' "$bootstrap_password_display" > /dev/tty
   else
-    say "Bootstrap password is in the protected configuration file: $docker_env"
+    say "Bootstrap credentials are only used for initial account creation. Protected configuration: $docker_env"
   fi
   say ""
   say "Installation log: ${FLEET_INSTALL_LOG:-not enabled}"

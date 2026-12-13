@@ -2,7 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
-## [2.0.0] - Unreleased
+## [2.0.1] - Unreleased
+
+- Select stable releases by default and add explicit version and development options.
+- Add express installation, upgrade checks, terminal stage progress and diagnostics.
+- Verify a local recovery point before changing an existing portal.
+- Keep custom approval rules and rotate bundled database credentials consistently.
+- Issue Console certificates with a dedicated signing key. Retain trust in existing agents.
+- Check the service identity and readiness response before offering enrollment.
+
+## [2.0.0] - 2026-12-13
 
 - Add a [Compliance workspace](docs/compliance.md), scheduled scans and dashboard alerts.
 - 1.9.0 adds signed evidence bundles, offline verification and audit JSONL downloads.

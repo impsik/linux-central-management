@@ -102,6 +102,7 @@ def test_local_checkout_uses_invoked_script_directory_and_preserves_local_files(
     progress.write_text(saved)
     harness = r'''
 . "$1"
+INSTALL_REF_WAS_SET=true
 FLEET_HOSTNAME=192.0.2.10
 FLEET_SERVER_IP=192.0.2.10
 INSTALL_NGINX=yes
@@ -233,6 +234,7 @@ def test_standard_install_questions_and_secret_preservation(installer, tmp_path,
     (app / 'deploy/docker/env.example').write_text(config)
     if existing:
         (app / 'deploy/docker/.env').write_text(
+            'HIGH_RISK_APPROVAL_ENABLED=false\nHIGH_RISK_APPROVAL_ACTIONS=reboot,dist-upgrade\n'
             'BOOTSTRAP_USERNAME=existing-admin\nBOOTSTRAP_PASSWORD=existing-password\n'
             'AGENT_SHARED_TOKEN=existing-token\nMFA_ENCRYPTION_KEY=existing-key\n'
             'POSTGRES_PASSWORD=existing-postgres\nAGENT_TERMINAL_TOKEN='
@@ -245,6 +247,8 @@ def test_standard_install_questions_and_secret_preservation(installer, tmp_path,
     harness = r'''
 . "$1"
 INSTALL_DIR="$2"
+INSTALL_REF_WAS_SET=true
+backup_portal() { printf "backup\n" >> "$trace"; }
 trace="$3"
 ATTACH_HOSTS="$4"
 agent_update_ok="$5"
@@ -299,6 +303,9 @@ main
     assert 'Rotate' not in prompts
     env = (app / 'deploy/docker/.env').read_text()
     if existing:
+        assert 'backup' in prompts
+        assert 'HIGH_RISK_APPROVAL_ENABLED=false\n' in env
+        assert 'HIGH_RISK_APPROVAL_ACTIONS=reboot,dist-upgrade\n' in env
         assert 'Admin username' not in prompts
         for secret in ('existing-password', 'existing-token', 'existing-key', 'existing-postgres'):
             assert secret in env
@@ -385,6 +392,7 @@ printf 'resumed:%s|%s|%s|%s|%s|%s\\n' "$FLEET_HOSTNAME" "$FLEET_SERVER_IP" "$FLE
     harness = r'''
 . "$1"
 INSTALL_DIR="$2/app"
+INSTALL_REF_WAS_SET=true
 INSTALL_ADVANCED="$3"
 nginx_answer="$4"
 unset FLEET_HOSTNAME FLEET_SERVER_IP FLEET_CA_CERT INSTALL_NGINX FLEET_INSTALL_REEXEC
@@ -630,3 +638,243 @@ false
 ''', 'sh', str(installer)], capture_output=True, text=True, timeout=10)
     assert result.returncode != 0
     assert 'OUTER_EXIT' in result.stdout
+
+
+def shell(installer, work, body, *args):
+    return subprocess.run(['sh', '-ec', '. "$1"; shift; ' + body, 'sh', str(installer), *args],
+                          cwd=work, text=True, capture_output=True, timeout=30)
+
+
+@pytest.mark.parametrize('reply, status, ready', [
+    ('{"service":"fleet-server","ok":true}', 0, True),
+    ('<html>default proxy page</html>', 0, False),
+    ('{"service":"fleet-server","ok":false}', 0, False),
+    ('{"service":"fleet-server","ok":1}', 0, False),
+    ('{"service":"other","ok":true}', 0, False),
+    ('{"service":"fleet-server","ok":true}', 18, False),
+])
+def test_health_checks_response_identity(installer, tmp_path, reply, status, ready):
+    result = shell(installer, tmp_path, '''
+APP_DIR=$PWD
+reply=$1
+status=$2
+curl() { printf '%s' "$reply"; return "$status"; }
+wait_for_health https://example.test ca.crt 1
+''', reply, str(status))
+    assert (result.returncode == 0) == ready, result.stderr
+
+
+@pytest.mark.parametrize('destination, expected', [
+    ('db:5432/fleet', 'updated'),
+    ('db.example.test:5432/fleet', 'original'),
+    ('db:5432/custom', 'original'),
+    ('db:5432/fleet?sslmode=require', 'original'),
+])
+def test_rotate_only_installer_managed_database(installer, tmp_path, destination, expected):
+    url = f'postgresql+psycopg://fleet:original@{destination}'
+    (tmp_path / 'settings').write_text(f'POSTGRES_PASSWORD=original\nDATABASE_URL={url}\n')
+    result = shell(installer, tmp_path, '''
+docker_env=settings
+advanced=true
+confirm() { return 0; }
+random_hex() { printf updated; }
+configure_database
+printf '%s|%s' "$postgres_password" "$database_url"
+''')
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith(f'{expected}|{url.replace("original", expected)}')
+
+
+def test_private_env_replacement_is_literal_and_deduplicated(installer, tmp_path):
+    settings = tmp_path / 'settings'
+    settings.write_text('BEFORE=ok\nSECRET=first\nSECRET=last\n')
+    value = r'hello\nworld=4&5'
+    result = shell(installer, tmp_path, 'umask 022; set_env_value settings SECRET "$1"', value)
+    assert result.returncode == 0, result.stderr
+    assert settings.read_text() == f'BEFORE=ok\nSECRET={value}\n'
+    assert settings.stat().st_mode & 0o777 == 0o600
+    assert not result.stdout and not result.stderr
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_console_ca_is_separate_and_stable(installer, tmp_path, legacy):
+    ca = tmp_path / 'master.crt'
+    key = ca.with_suffix('.key')
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                    '-keyout', str(key), '-out', str(ca), '-subj', '/CN=Test CA'],
+                   check=True, capture_output=True, timeout=15)
+    (tmp_path / 'settings').write_text(f'FLEET_TERMINAL_CA_CERT={ca}\n' if legacy else '')
+    (tmp_path / 'docker').write_text('AGENT_TERMINAL_TOKEN=enabled\n')
+    harness = '''
+root_env=settings
+docker_env=docker
+docker_env_existing=$1
+fleet_ca_cert=$PWD/master.crt
+sudo_cmd() { "$@"; }
+select_terminal_ca
+prepare_terminal_ca
+printf 'legacy=%s' "$legacy_terminal_ca"
+'''
+    result = shell(installer, tmp_path, harness, str(legacy).lower())
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith('legacy=' + (str(ca) if legacy else ''))
+    issuer = tmp_path / 'terminal-ca.key'
+    original = issuer.read_bytes()
+    assert original != key.read_bytes()
+    assert issuer.stat().st_mode & 0o777 == 0o600
+    assert shell(installer, tmp_path, harness, str(legacy).lower()).returncode == 0
+    assert issuer.read_bytes() == original
+    issuer.write_bytes(key.read_bytes())
+    (tmp_path / 'terminal-ca.crt').write_bytes(ca.read_bytes())
+    assert shell(installer, tmp_path, harness, str(legacy).lower()).returncode != 0
+
+
+def test_failed_backup_is_retried_on_resume_before_mutation(installer, tmp_path):
+    app = tmp_path / 'portal'
+    (app / 'installer').mkdir(parents=True)
+    (app / 'installer/backup.py').touch()
+    (app / 'deploy/docker').mkdir(parents=True)
+    settings = app / 'deploy/docker/.env'
+    settings.write_text('HIGH_RISK_APPROVAL_ACTIONS=reboot\n')
+    harness = '''
+INSTALL_DIR=$PWD/portal
+FLEET_HOSTNAME=example.test
+FLEET_SERVER_IP=192.0.2.1
+INSTALL_NGINX=yes
+preflight() { :; }
+backup_portal() { echo backup >> attempts; return 37; }
+install_packages() { echo changed >> attempts; }
+main "$@"
+'''
+    for args in (['--local-checkout'], ['--resume']):
+        result = shell(installer, tmp_path, harness, *args)
+        assert result.returncode == 37, result.stderr
+        assert 'stopped during: backup' in result.stderr
+        assert settings.read_text() == 'HIGH_RISK_APPROVAL_ACTIONS=reboot\n'
+    assert (tmp_path / 'attempts').read_text() == 'backup\nbackup\n'
+
+
+@pytest.mark.parametrize('reply, valid', [
+    ('https://github.com/impsik/linux-central-management/releases/tag/v2.0.1', True),
+    ('https://github.com/impsik/linux-central-management/releases/tag/v2.0.1-beta', False),
+    ('https://github.com/other/project/releases/tag/v2.0.1', False),
+    ('https://example.test/other', False),
+    ('', False),
+])
+def test_stable_release_never_falls_back_to_main(installer, tmp_path, reply, valid):
+    result = shell(installer, tmp_path, '''
+unset INSTALL_REF_WAS_SET
+INSTALL_REF_WAS_SET=""
+REPO_URL=https://github.com/impsik/linux-central-management.git
+APP_DIR=$PWD
+local_checkout=false
+reply=$1
+curl() { printf '%s' "$reply"; }
+select_release
+printf '%s' "$INSTALL_REF"
+''', reply)
+    assert (result.returncode == 0) == valid
+    if valid:
+        assert result.stdout.endswith('v2.0.1')
+
+
+@pytest.mark.parametrize('args', [
+    ['--check', '--backup'], ['--channel', 'unsupported'], ['--version', '--help'],
+    ['--version', 'v1.0.1', '--local-checkout'], ['--channel', 'stable', '--version', 'v1.0.0'],
+])
+def test_conflicting_targets_never_run_setup(installer, tmp_path, args):
+    result = shell(installer, tmp_path, '''
+preflight() { echo unexpected; }
+backup_portal() { echo unexpected; }
+main "$@"
+''', *args)
+    assert result.returncode != 0
+    assert 'unexpected' not in result.stdout
+
+
+def test_build_failure_precedes_database_rotation(installer, tmp_path):
+    (tmp_path / 'deploy/docker').mkdir(parents=True)
+    result = shell(installer, tmp_path, '''
+APP_DIR="$PWD"
+resume_file="$PWD/progress"
+resume=false
+installation_fingerprint() { printf build; }
+docker_compose() { echo "$*" >> "$APP_DIR/ops"; return 35; }
+sync_postgres_password() { echo rotation >> "$APP_DIR/ops"; }
+start_server_stack
+''')
+    assert result.returncode == 35, result.stderr
+    assert (tmp_path / 'ops').read_text() == 'build server\n'
+
+
+def test_doctor_only_reports_counts_not_private_configuration(installer, tmp_path):
+    app = tmp_path / 'app'
+    (app / 'deploy/docker').mkdir(parents=True)
+    (app / 'installer').mkdir()
+    shutil.copyfile(ROOT / 'installer/doctor.sh', app / 'installer/doctor.sh')
+    (app / '.env').write_text('SERVER_URL=https://example.test\nFLEET_CA_CERT=/tmp/ca.crt\n')
+    (app / 'deploy/docker/.env').write_text('POSTGRES_PASSWORD=never-print-me\n')
+    result = shell(installer, tmp_path, '''
+INSTALL_DIR=$PWD/app
+sudo_cmd() { echo never-print-me; }
+docker_compose() { echo 2/3; }
+wait_for_health() { return 1; }
+main --doctor
+''')
+    assert result.returncode == 1, result.stderr
+    assert '[FAIL] Portal HTTPS health' in result.stdout
+    assert 'Failed checks: 1' in result.stdout
+    assert '120 seconds: 2/3' in result.stdout
+    assert 'never-print-me' not in result.stdout + result.stderr
+
+
+def test_express_addresses_and_upgrade_guard(installer, tmp_path):
+    harness = '''
+INSTALL_DIR=$PWD/portal
+unset FLEET_SERVER_IP FLEET_HOSTNAME INSTALL_NGINX
+primary_ip() { printf 192.0.2.100; }
+prompt() { echo "$1" >> prompts; printf '%s' "$2"; }
+preflight() { echo "$application_host $install_nginx"; }
+main --local-checkout --check "$@"
+'''
+    result = shell(installer, tmp_path, harness, '--express')
+    assert result.returncode == 0, result.stderr
+    assert '192.0.2.100 true' in result.stdout
+    assert len((tmp_path / 'prompts').read_text().splitlines()) == 1
+    result = shell(installer, tmp_path, harness, '--upgrade')
+    assert result.returncode != 0
+    assert 'requires an installed portal' in result.stderr
+
+
+def test_standalone_clone_pins_tag_and_preserves_source_modes(installer, tmp_path):
+    # No network or root commands. Use an actual tag and a shadowing branch.
+    repo = tmp_path / 'remote'
+    repo.mkdir()
+    def git(*args):
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.test', *args],
+                       cwd=repo, check=True, capture_output=True, timeout=10)
+    git('init', '-q')
+    (repo / 'VERSION').write_text('2.0.1\n')
+    git('add', 'VERSION')
+    git('commit', '-qm', 'Release')
+    git('tag', 'v2.0.1')
+    git('checkout', '-qb', 'v2.0.1')
+    (repo / 'VERSION').write_text('development\n')
+    git('commit', '-qam', 'Development')
+    result = shell(installer, tmp_path, '''
+umask 022
+INSTALL_DIR=$PWD/install
+REPO_URL=$PWD/remote
+FLEET_HOSTNAME=example.test
+FLEET_SERVER_IP=192.0.2.1
+INSTALL_NGINX=yes
+preflight() { :; }
+install_packages() { :; }
+record_install_stage() { if [ "$1" = configuration ]; then exit 0; fi; }
+main --version v2.0.1
+''')
+    assert result.returncode == 0, result.stderr
+    version = tmp_path / 'install/VERSION'
+    assert version.read_text().strip() == '2.0.1'
+    assert version.stat().st_mode & 0o777 == 0o644
+    assert (tmp_path / 'install.install-progress').stat().st_mode & 0o777 == 0o600

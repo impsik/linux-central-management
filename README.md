@@ -10,7 +10,7 @@ infrastructure. A Go `fleet-agent` service runs on each managed host.
 The web interface currently displays the name **Linux Guardian**; it is the UI
 of this project.
 
-**Version: 2.0.0.** Start with a pilot fleet and validate the operations you
+**Version: 2.0.1.** Start with a pilot fleet and validate the operations you
 need on your distributions before broader deployment. See the
 [changelog](CHANGELOG.md) and [distribution support](#linux-distribution-support).
 
@@ -58,17 +58,27 @@ the data sent and how to opt out after installation.
 ```bash
 git clone https://github.com/impsik/linux-central-management.git
 cd linux-central-management
-sh install.sh --check --local-checkout
-sh install.sh --local-checkout
+sh install.sh --check --express
+sh install.sh --express
 ```
+
+Express setup offers the detected IPv4 address, sets up HTTPS with nginx,
+and leaves browser Console access off. Omit `--express` to choose another
+reverse proxy or enable Console. For an existing installation, run
+`./install.sh --upgrade`.
+
+By default, the installer selects the latest stable GitHub release. Use
+`--local-checkout` with both commands to install the checkout exactly as
+reviewed. See [version selection and verified upgrade backups](docs/installation.md#check-the-release-and-recovery-point)
+for `--version`, `--check-updates`, `--backup` and `--doctor`.
 
 On systems without Git, download the script and review it before running it.
 The installer can install Git on supported APT-based admin nodes.
 
 ```bash
 curl --proto '=https' -fL -o install.sh https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh
-sh install.sh --check
-sh install.sh
+sh install.sh --check --express
+sh install.sh --express
 ```
 
 The installer checks prerequisites, asks for the hostname and setup choices,
