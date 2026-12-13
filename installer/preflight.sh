@@ -107,6 +107,7 @@ preflight() {
       preflight_fail "Port 18000 is already occupied. Free the application upstream port before installing."
     fi
   fi
+  if [ "$preflight_errors" -eq 0 ]; then progress_step network; fi
   if have getent && have timeout; then
     resolved_ips="$(timeout 10 getent ahostsv4 "$application_host" | awk '{print $1}' | sort -u)" || resolved_ips=""
     if [ -z "$resolved_ips" ]; then
@@ -142,6 +143,7 @@ preflight() {
       *) preflight_fail "Install git to verify this repository before continuing." ;;
     esac
   fi
+  if [ "$preflight_errors" -eq 0 ]; then progress_step registry; fi
   if have curl; then
     registry_status="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 15 https://registry-1.docker.io/v2/ 2>/dev/null)" || registry_status=""
     case "$registry_status" in

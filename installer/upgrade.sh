@@ -23,8 +23,10 @@ start_server_stack() {
     cd "$APP_DIR/deploy/docker"
     # Do not rotate credentials under a running server during a long build.
     run_logged "Building application" docker_compose build server
+    progress_step db
     run_logged "Starting database" docker_compose up -d db
     if [ "${bundled_db:-true}" = true ]; then sync_postgres_password "$postgres_password"; fi
+    progress_step launch
     run_logged "Starting application" docker_compose up -d --no-build --remove-orphans
   )
   set_env_value "$resume_file" "STACK_FINGERPRINT" "$stack_fingerprint"
@@ -32,6 +34,7 @@ start_server_stack() {
 
 install_exit_hint() {
   install_exit_status=$?
+  progress_stop "$install_exit_status"
   if [ "$install_exit_status" -ne 0 ] && [ -f "$resume_file" ]; then
     warn "Installation stopped during: $(get_env_value "$resume_file" STAGE)"
     if [ "${rollback_armed:-false}" = true ]; then

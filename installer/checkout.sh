@@ -47,7 +47,8 @@ update_existing_checkout() {
   info "Updated application checkout: $previous_head -> $current_head"
   if [ "${FLEET_INSTALL_REEXEC:-0}" != "1" ]; then
     info "Restarting with the updated installer"
-    FLEET_INSTALL_REEXEC=1 exec "$APP_DIR/install.sh" "$@"
+    progress_stop
+    FLEET_PROGRESS_START="${progress_started:-}" FLEET_INSTALL_REEXEC=1 exec "$APP_DIR/install.sh" "$@"
   fi
 }
 
