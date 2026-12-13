@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -53,13 +55,40 @@ func TestApplicationChecks(t *testing.T) {
 
 func TestHealthScriptExecutesOnlyTrustedExecutable(t *testing.T) {
 	ctx := context.Background()
-	// Use a root-owned fixture available on both Debian and RPM-based CI.
-	if !runHealthScript(ctx, "/usr/bin", "true") {
-		t.Fatal("could not run trusted executable via its verified descriptor")
-	}
-	for _, name := range []string{"false", "../bin/true", "true --version", ".", "true/"} {
-		if runHealthScript(ctx, "/usr/bin", name) {
-			t.Errorf("unexpected success for %q", name)
+	// Use a real local script instead of relying on the runner's /usr/bin layout.
+	dir := t.TempDir()
+	uid := uint32(os.Geteuid())
+	script := filepath.Join(dir, "health")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
 		}
+	}
+	must(os.Chmod(dir, 0700))
+	t.Setenv("FLEET_PROBE_SENTINEL", "must not be inherited")
+	must(os.WriteFile(script, []byte(`#!/bin/sh
+test "$#" = 0 && test -z "$FLEET_PROBE_SENTINEL"
+`), 0700))
+	if !runHealthScript(ctx, dir, "health", uid) {
+		t.Fatal("local script did not run via the verified descriptor with a clean environment")
+	}
+	if runHealthScript(ctx, dir, "health", uid+1) {
+		t.Fatal("accepted wrong directory owner")
+	}
+	must(os.Symlink(script, filepath.Join(dir, "alias")))
+	for _, name := range []string{"alias", "../health", "health --version", ".", "health/"} {
+		if runHealthScript(ctx, dir, name, uid) {
+			t.Errorf("accepted %q", name)
+		}
+	}
+	must(os.Chmod(script, 0770))
+	if runHealthScript(ctx, dir, "health", uid) {
+		t.Fatal("accepted group-writable file")
+	}
+	must(os.Chmod(script, 0700))
+	must(os.Chmod(dir, 0770))
+	if runHealthScript(ctx, dir, "health", uid) {
+		t.Fatal("accepted group-writable directory")
 	}
 }

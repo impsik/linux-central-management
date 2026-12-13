@@ -40,7 +40,11 @@ var checkID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,79}$")
 
 func trustedFile(path string, directory bool) bool {
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
+	return err == nil && trustedInfo(info, directory, 0)
+}
+
+func trustedInfo(info os.FileInfo, directory bool, owner uint32) bool {
+	if info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != owner {
 		return false
 	}
 	if directory {
@@ -52,8 +56,9 @@ func trustedFile(path string, directory bool) bool {
 // Run the checked inode even when an administrator replaces a probe while it
 // is being checked. Descriptor 3 is inherited so shebang interpreters can
 // reopen the script. Neither a shell command nor probe arguments are accepted.
-func runHealthScript(ctx context.Context, dir, name string) bool {
-	if !checkID.MatchString(name) || !trustedFile(dir, true) {
+func runHealthScript(ctx context.Context, dir, name string, owner uint32) bool {
+	dirInfo, err := os.Lstat(dir)
+	if err != nil || !checkID.MatchString(name) || !trustedInfo(dirInfo, true, owner) {
 		return false
 	}
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -62,8 +67,7 @@ func runHealthScript(ctx context.Context, dir, name string) bool {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Uid != 0 ||
-		info.Mode().Perm()&0022 != 0 || info.Mode().Perm()&0100 == 0 {
+	if err != nil || !trustedInfo(info, false, owner) || info.Mode().Perm()&0100 == 0 {
 		return false
 	}
 	cmd := exec.CommandContext(ctx, "/proc/self/fd/3")
@@ -99,7 +103,7 @@ func (c applicationCheck) probe(parent context.Context) bool {
 		out, err := exec.CommandContext(ctx, "mysql", "--protocol=socket", "--batch", "--skip-column-names", "--execute=SELECT 1").Output()
 		return err == nil && strings.TrimSpace(string(out)) == "1"
 	case "script":
-		return trustedFile("/etc/fleet-agent", true) && runHealthScript(ctx, "/etc/fleet-agent/checks", c.Target)
+		return trustedFile("/etc/fleet-agent", true) && runHealthScript(ctx, "/etc/fleet-agent/checks", c.Target, 0)
 	}
 	if c.Port < 1 || c.Port > 65535 {
 		return false
