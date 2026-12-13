@@ -249,6 +249,40 @@
     list.replaceChildren(...rows);
   }
 
+  function renderRecovery(state) {
+    const header = document.getElementById('guardian-last-updated')?.parentElement?.parentElement?.parentElement;
+    if (!header) return;
+    let card = document.getElementById('recovery-card');
+    if (!state) { card?.remove(); return; }
+    if (!card) {
+      card = document.createElement('section');
+      card.id = 'recovery-card';
+      card.className = 'admin-card';
+      card.setAttribute('aria-label', 'Portal recovery');
+      header.after(card);
+    }
+    const time = stamp => stamp ? new Date(stamp * 1000).toLocaleString() : 'Never';
+    const age = Math.floor((Date.now() / 1000 - state.saved) / 3600);
+    const fields = [
+      ['Portal backup', state.status + (state.status === 'failed' ? ' · ' + state.stage : '')],
+      ['Last saved', time(state.saved) + (age >= 0 ? ' · ' + age + 'h ago' : '')],
+      ['Restore tested', time(state.verified)],
+      ['Destination at last check', (state.destination || '').toUpperCase() + ' · ' +
+        (state.available == null ? 'Unknown' : state.available ? 'Available' : 'Unavailable')],
+    ];
+    card.replaceChildren(...fields.map(([name, value], i) => {
+      const field = document.createElement('div');
+      const label = document.createElement('div');
+      label.className = 'status-muted';
+      label.textContent = name;
+      const text = document.createElement('strong');
+      if (!i) text.className = state.status === 'verified' ? 'status-ok' : 'status-warn';
+      text.textContent = value;
+      field.append(label, text);
+      return field;
+    }));
+  }
+
   async function loadMaintenanceBacklog(ctx, backgroundRefresh = false) {
     if (maintenanceLoadPromise) return maintenanceLoadPromise;
     const list = document.getElementById('maintenance-backlog-items');
@@ -259,6 +293,7 @@
         const response = await fetch('/dashboard/maintenance-backlog', { credentials: 'include', cache: 'no-store' });
         if (!response.ok) throw await buildHttpError(response, 'Maintenance backlog unavailable');
         const data = await response.json();
+        renderRecovery(data.recovery);
         const signature = JSON.stringify(data);
         if (signature === renderedMaintenance) return;
         renderMaintenanceBacklog(ctx, data, list, status);
@@ -892,6 +927,7 @@
       const all = Number(it.updates || 0);
       const checkState = it.update_check_state || 'not_checked';
       const checkedAt = it.updates_checked_at;
+      const repo = it.repository?.state;
       const checkLabel = checkState === 'fresh' ? 'Current' : (checkState === 'stale' ? 'Stale' : 'Not checked');
       const online = it.is_online ? '<span class="status-ok">online</span>' : '<span class="status-error">offline</span>';
       const rebootLabels = { required: 'Required', not_required: 'No', unknown: it.reboot_required ? 'Unknown · previously required' : 'Unknown' };
@@ -930,10 +966,11 @@
         <td class="host-col-owner">${owner ? `<code>${w.escapeHtml(owner)}</code>` : '<span class="status-muted">—</span>'}</td>
         <td class="host-col-os">${w.escapeHtml(os)}</td>
         <td class="host-col-kernel"><code>${w.escapeHtml(kernel)}</code></td>
-        <td class="host-col-count"><b>${checkState === 'not_checked' && !sec ? '—' : sec}</b></td>
-        <td class="host-col-count"><b>${checkState === 'not_checked' && !all ? '—' : all}</b></td>
+        <td class="host-col-count"><b>${(checkState !== 'fresh' || (repo && repo !== 'current')) && !sec ? '—' : sec}</b></td>
+        <td class="host-col-count"><b>${(checkState !== 'fresh' || (repo && repo !== 'current')) && !all ? '—' : all}</b></td>
         <td class="host-col-update-check" data-state="${w.escapeHtml(checkState)}">
           <span class="${checkState === 'fresh' ? 'status-muted' : 'status-warn'}">${checkLabel}</span>
+          ${repo && repo !== 'current' && (repo !== 'unknown' || checkState !== 'not_checked') ? `<div class="status-warn">Repos: ${w.escapeHtml(repo.replaceAll('_', ' '))}</div>` : ''}
           ${checkedAt ? `<time datetime="${w.escapeHtml(checkedAt)}">${w.escapeHtml(formatDateSafe(checkedAt))}</time>` : ''}
         </td>
         <td class="host-col-state ${it.reboot_required ? 'status-warn' : 'status-muted'}">${rebootLabel}</td>
@@ -1668,6 +1705,12 @@
     navFirewallManagement?.addEventListener('click', (e) => { e.preventDefault(); showFirewallManagementTab(); });
     navCronjobs?.addEventListener('click', (e) => { e.preventDefault(); showCronjobsTab(); });
     navSshKeys?.addEventListener('click', (e) => { e.preventDefault(); showSshKeysTab(); });
+    document.getElementById('nav-compliance')?.addEventListener('click', () => {
+      ctx.clearCurrentHostSelection();
+      document.querySelectorAll('.tab-content-custom, .tab-content').forEach(c => c.classList.remove('active'));
+      document.getElementById('compliance-tab')?.classList.add('active');
+      window.guardianCompliance.open();
+    });
     navReports?.addEventListener('click', (e) => { e.preventDefault(); showReportsTab(); });
     nextCronjobsOpenBtn?.addEventListener('click', (e) => { e.preventDefault(); showCronjobsTab(); });
 

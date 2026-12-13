@@ -849,6 +849,17 @@ prepare_agent_signing_key() {
     openssl pkey -in update-signing.key -pubout -out "$p"
     chmod 644 "$p"
     mv -f "$p" update-signing.pub
+    if [ ! -f evidence-signing.key ]; then
+      tmp=$(mktemp .evidence.XXXXXX)
+      openssl genpkey -algorithm ED25519 -out "$tmp"
+      ln "$tmp" evidence-signing.key || test -s evidence-signing.key
+      rm -- "$tmp"
+    fi
+    chmod 0600 evidence-signing.key
+    pub=$(mktemp .evidence-pub.XXXXXX)
+    openssl pkey -in evidence-signing.key -pubout -out "$pub"
+    chmod 0644 "$pub"
+    mv "$pub" evidence-signing.pub
   ' sh "$1"
 }
 
@@ -1179,6 +1190,8 @@ main() {
   prepare_agent_signing_key "$enrollment_pki_dir"
   sudo_cmd chgrp 10001 "$enrollment_pki_dir/update-signing.key"
   sudo_cmd chmod 0640 "$enrollment_pki_dir/update-signing.key"
+  sudo_cmd chgrp 10001 "$enrollment_pki_dir/evidence-signing.key"
+  sudo_cmd chmod 0640 "$enrollment_pki_dir/evidence-signing.key"
   [ ! -L "$APP_DIR/ansible_logs" ] || err "Ansible log directory must not be a symbolic link"
   sudo_cmd install -d -o 10001 -g 10001 -m 0750 "$APP_DIR/ansible_logs"
   set_env_value "$docker_env" FLEET_ENROLLMENT_PKI_DIR "$enrollment_pki_dir"

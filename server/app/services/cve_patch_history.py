@@ -129,7 +129,8 @@ def list_cve_patch_history(
         select(cast(JobRun.id, String).label("key"), JobRun.finished_at.label("stamp"), literal("portal").label("origin"))
         .join(Job, JobRun.job_id == Job.id)
         .where(or_(Job.job_type == "cve-upgrade",
-                   (Job.job_type == CVE_AUTO_PATCH) & (JobRun.result["outcome"].as_string() == "applied")),
+                   (Job.job_type == CVE_AUTO_PATCH) & or_(JobRun.result["outcome"].as_string() == "applied",
+                                                     JobRun.result["original_outcome"].as_string() == "applied")),
                cve_field.is_not(None),
                JobRun.status.in_(("success", "failed")), JobRun.finished_at.is_not(None))
     )
@@ -137,7 +138,8 @@ def list_cve_patch_history(
         CVEPackageHistory.id, CVEPackageHistory.installed_at, literal("package-log"),
     )
     aliases = (select(cast(VerifiedRelatedFix.id, String), JobRun.finished_at, literal("portal"))
-               .join(JobRun, JobRun.id == VerifiedRelatedFix.run_id))
+               .join(JobRun, JobRun.id == VerifiedRelatedFix.run_id)
+               .where(JobRun.finished_at.is_not(None), JobRun.status.in_(("success", "failed"))))
     if cve:
         aliases = aliases.where(VerifiedRelatedFix.cve == cve)
         job_rows = job_rows.where(cve_field == cve)
@@ -230,6 +232,8 @@ def _load_history_rows(db: Session, page) -> list[dict]:
             initiator = f"Cronjob · {job.created_by}"
             if stamp := run.result.get("installed_at"):
                 installed_at = datetime.fromisoformat(stamp)
+        if run.recovery_state in ("restored", "review"):
+            outcome = "rolled_back" if run.recovery_state == "restored" else "unconfirmed"
         finished_at = run.finished_at
         if finished_at.tzinfo is None:
             finished_at = finished_at.replace(tzinfo=timezone.utc)

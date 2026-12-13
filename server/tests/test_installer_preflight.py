@@ -207,9 +207,17 @@ prepare_agent_signing_key "$2"
     previous = key.read_bytes(), public.read_bytes()
     assert key.stat().st_mode & 0o777 == 0o600
     assert public.stat().st_mode & 0o777 == 0o644
+    evidence = tmp_path / 'evidence-signing.key'
+    evidence_public = tmp_path / 'evidence-signing.pub'
+    signing_material = evidence.read_bytes(), evidence_public.read_bytes()
+    assert signing_material[1] != previous[1]
+    assert evidence.stat().st_mode & 0o777 == 0o600
+    assert evidence_public.stat().st_mode & 0o777 == 0o644
     public.unlink()
+    evidence_public.unlink()
     subprocess.run(args, check=True, capture_output=True, timeout=10)
     assert (key.read_bytes(), public.read_bytes()) == previous
+    assert (evidence.read_bytes(), evidence_public.read_bytes()) == signing_material
 
 
 @pytest.mark.parametrize('existing', [False, True, 'console-disabled'])

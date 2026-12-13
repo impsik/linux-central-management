@@ -13,6 +13,7 @@ from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..services.hosts import repository_health
 from ..db import SessionLocal, get_db
 from ..deps import require_ui_user
 from ..models import Host, HostPackageUpdate, HostUser, Job, JobRun
@@ -378,6 +379,7 @@ def hosts_updates_report(
             Host.reboot_required,
             Host.reboot_status_known,
             Host.reboot_checked_at,
+            Host.repository_check,
             Host.package_updates_checked_at,
             updates_total,
             updates_security,
@@ -439,7 +441,9 @@ def hosts_updates_report(
                 "reboot_state": reboot_state(r),
                 "reboot_checked_at": r.reboot_checked_at,
                 "updates_checked_at": r.package_updates_checked_at,
-                "update_check_state": package_update_check_state(r.package_updates_checked_at, now),
+                "repository": repository_health(r, now),
+                "update_check_state": ("stale" if repository_health(r, now)["state"] not in ("unknown", "current")
+                                       else package_update_check_state(r.package_updates_checked_at, now)),
                 "updates": int(r.updates or 0),
                 "security_updates": int(r.security_updates or 0),
             }

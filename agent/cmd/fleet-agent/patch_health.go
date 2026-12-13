@@ -18,9 +18,10 @@ import (
 
 // Host-specific checks are configured locally. The controller cannot supply URLs or paths.
 type patchHealth struct {
-	Port        int    `json:"http_port"`
-	Path        string `json:"http_path"`
-	BackupHours int    `json:"max_backup_age_hours"`
+	Checks      []applicationCheck `json:"checks,omitempty"`
+	Port        int                `json:"http_port"`
+	Path        string             `json:"http_path"`
+	BackupHours int                `json:"max_backup_age_hours"`
 }
 
 func loadHealth() (patchHealth, error) {
@@ -34,32 +35,23 @@ func loadHealth() (patchHealth, error) {
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
-	if !json.Valid(data) || decoder.Decode(&config) != nil || config.Port < 0 || config.Port > 65535 || config.BackupHours < 0 || config.BackupHours > 8760 ||
+	if !trustedFile("/etc/fleet-agent", true) || !trustedFile("/etc/fleet-agent/patch-health.json", false) || !json.Valid(data) || decoder.Decode(&config) != nil || len(config.Checks) > 12 || config.Port < 0 || config.Port > 65535 || config.BackupHours < 0 || config.BackupHours > 8760 ||
 		(config.Port > 0 && !strings.HasPrefix(config.Path, "/")) || (config.Port == 0 && config.Path != "") {
 		return config, errors.New("invalid local patch health configuration")
+	}
+	seen := map[string]bool{}
+	for _, c := range config.Checks {
+		if len(c.Name) == 0 || len(c.Name) > 80 || seen[c.Name] || !checkID.MatchString(c.Kind) {
+			return config, errors.New("invalid or duplicate health check")
+		}
+		seen[c.Name] = true
 	}
 	return config, nil
 }
 
 func (cfg patchHealth) checkHTTP(ctx context.Context) error {
-	if cfg.Port == 0 {
-		return nil
-	}
-	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://127.0.0.1:%d%s", cfg.Port, cfg.Path), nil)
-	if err != nil {
-		return errors.New("invalid local health path")
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return errors.New("local HTTP probe unavailable")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("local HTTP probe returned %d", resp.StatusCode)
-	}
-	return nil
+	_, err := cfg.evaluate(ctx)
+	return err
 }
 
 func (cfg patchHealth) ready(ctx context.Context, manager string) error {

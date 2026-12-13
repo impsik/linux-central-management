@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/yourorg/fleet-agent/internal"
@@ -631,6 +629,12 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 	ev.JobNonce = job.JobNonce
 
 	switch job.Type {
+	case "security-baseline":
+		mustPostJSON(client, serverURL+"/agent/job-event", baselineReport(ctx, ev), token)
+		return
+	case "application-health":
+		mustPostJSON(client, serverURL+"/agent/job-event", applicationReport(ctx, ev), token)
+		return
 	case "agent-update":
 		pending, err := stockAgentUpdate().stage(ctx, serverURL, agentID, token, job)
 		if !pending || err != nil {
@@ -647,6 +651,11 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 	case "pkg-upgrade", "pkg-install", "pkg-reinstall", "pkg-remove", "dist-upgrade", "cve-upgrade":
 		if job.RunBeforeUnix > 0 && time.Now().Unix() >= job.RunBeforeUnix {
 			ev.Status, ev.Error = "failed", "The scheduled maintenance window expired before installation"
+			mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
+			return
+		}
+		if err := packageHealth(ctx); err != nil {
+			ev.Status, ev.Error = "failed", "pre-flight: "+err.Error()
 			mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
 			return
 		}
@@ -672,6 +681,9 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 			}
 			markCVERebootRequirement(result)
 			ev.PatchMaintenance = result
+		}
+		if err := packageHealth(ctx); err != nil && code == 0 && errMsg == "" {
+			code, errMsg = 1, "post-flight: "+err.Error()
 		}
 		ev.Status = "success"
 		if code != 0 || errMsg != "" {
@@ -1465,7 +1477,7 @@ func queryUserDetails(ctx context.Context, username string) (string, string, int
 	b3, _ := cmd3.CombinedOutput()
 	ps := strings.TrimSpace(string(b3))
 	out["password_status"] = ps
-	passwordLocked := strings.Contains(ps, " L ") || strings.Contains(ps, "LK")
+	passwordLocked := lockedPasswordStatus(parsePasswdStatusAll(ps)[u])
 	shellStr := strings.TrimSpace(fmt.Sprintf("%v", out["shell"]))
 	shellBlocked := shellStr == "/usr/sbin/nologin" || shellStr == "/sbin/nologin" || shellStr == "/bin/false"
 	out["locked"] = passwordLocked && shellBlocked
@@ -2112,7 +2124,11 @@ func queryAptPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	if refresh {
 		updOut, updErr := internal.PackageCommand(queryCtx, "apt-get", "-o", "APT::Update::Error-Mode=any", "update").CombinedOutput()
 		if updErr != nil {
-			return string(updOut), "", 1, fmt.Sprintf("apt-get update failed: %v", updErr)
+			return "", string(updOut), 1, fmt.Sprintf("apt-get update failed: %v", updErr)
+		}
+		indexes, indexErr := exec.CommandContext(queryCtx, "apt-get", "indextargets", "--format", "$(FILENAME)", "Identifier: Packages").Output()
+		if indexErr != nil || len(strings.TrimSpace(string(indexes))) == 0 {
+			return "", "", 1, "no APT repositories with usable package indexes"
 		}
 	}
 
@@ -2120,11 +2136,7 @@ func queryAptPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	cmd := exec.CommandContext(queryCtx, "apt", "list", "--upgradable")
 	b, err := cmd.CombinedOutput()
 	if err != nil {
-		// apt returns non-zero sometimes; still may contain useful output
-		// We'll treat complete failure as error only if output is empty.
-		if len(b) == 0 {
-			return "", string(b), 1, fmt.Sprintf("apt list --upgradable failed: %v", err)
-		}
+		return "", string(b), 1, fmt.Sprintf("apt list --upgradable failed: %v", err)
 	}
 
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
@@ -2260,7 +2272,7 @@ func installedRpmVersion(ctx context.Context, name string) string {
 	return strings.TrimPrefix(strings.TrimSpace(string(b)), "0:")
 }
 
-func rpmSecurityUpdateNames(ctx context.Context, frontend string, dnf5 bool) map[string]bool {
+func rpmSecurityUpdateNames(ctx context.Context, frontend string, dnf5 bool) (map[string]bool, error) {
 	names := map[string]bool{}
 	args := []string{"-q", "updateinfo", "list", "updates", "--security"}
 	if dnf5 {
@@ -2273,12 +2285,12 @@ func rpmSecurityUpdateNames(ctx context.Context, frontend string, dnf5 bool) map
 	output, err := cmd.Output()
 	if err != nil {
 		log.Printf("could not read %s security advisories: %v", frontend, err)
-		return names
+		return names, err
 	}
 	for _, name := range internal.RPMSecurityUpdatePackages(string(output)) {
 		names[name] = true
 	}
-	return names
+	return names, nil
 }
 
 func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int, string) {
@@ -2317,7 +2329,7 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 	}
 	args := []string{checkCommand, "-q"}
 	if refresh {
-		args = append([]string{"--refresh"}, args...)
+		args = append([]string{"--refresh", "--setopt=*.skip_if_unavailable=False"}, args...)
 	}
 	// RPMFrontend selects dnf, dnf5, or yum. Refresh only adds a fixed flag.
 	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
@@ -2335,7 +2347,10 @@ func queryRpmPkgUpdates(ctx context.Context, refresh bool) (string, string, int,
 		}
 	}
 
-	securityNames := rpmSecurityUpdateNames(queryCtx, frontend, dnf5)
+	securityNames, advisoryErr := rpmSecurityUpdateNames(queryCtx, frontend, dnf5)
+	if advisoryErr != nil {
+		return "", "", 1, "security metadata check failed: " + advisoryErr.Error()
+	}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
 		parsed, ok := parseRpmCheckUpdateLine(line)
@@ -2680,7 +2695,7 @@ func queryUsers(ctx context.Context) (string, string, int, string) {
 		passwordLocked := false
 		if passwdStatusOK {
 			if st, ok := passwdStatusMap[username]; ok {
-				passwordLocked = (st == "L")
+				passwordLocked = lockedPasswordStatus(st)
 			}
 		} else {
 			// Best-effort fallback if passwd status isn't available.
@@ -2690,7 +2705,7 @@ func queryUsers(ctx context.Context) (string, string, int, string) {
 				parts := strings.Split(shadowLine, ":")
 				if len(parts) >= 2 {
 					passwordField := parts[1]
-					passwordLocked = strings.HasPrefix(passwordField, "!")
+					passwordLocked = passwordDisabled(passwordField)
 				}
 			}
 		}
@@ -3301,161 +3316,6 @@ func scheduleReboot(ctx context.Context) (string, string, int, string) {
 	}
 	// include command output too, but keep it readable
 	return string(b) + "\n" + string(out), "", 0, ""
-}
-
-func controlUser(ctx context.Context, username, action string) (string, string, int, string) {
-	if username == "" || strings.HasPrefix(username, "-") || shellEscape(username) != username {
-		return "", "", 1, "invalid username"
-	}
-	if username == "root" {
-		return "", "", 1, "cannot lock or unlock root account"
-	}
-
-	// Create a context with timeout to prevent hanging
-	controlCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	var allOutput strings.Builder
-
-	if action == "user-lock" {
-		// To completely disable account (prevent all logins including SSH keys):
-		// 1. Lock the password (passwd -l)
-		// 2. Expire the account (usermod --expiredate 1) - sets expire date to 1970-01-02
-		// 3. Change shell to nologin (usermod -s /usr/sbin/nologin)
-
-		// Lock password
-		cmd1 := exec.CommandContext(controlCtx, "sudo", "-n", "passwd", "-l", username)
-		out1, err1 := cmd1.CombinedOutput()
-		allOutput.WriteString(string(out1))
-		if err1 != nil {
-			// Check if it's a timeout error
-			if controlCtx.Err() == context.DeadlineExceeded {
-				return allOutput.String(), "", 1, fmt.Sprintf("passwd -l timed out after 10 seconds")
-			}
-			// passwd -l might return error even on success, check output
-			if !strings.Contains(string(out1), "password expiry information changed") &&
-				!strings.Contains(string(out1), "Lock password") {
-				return allOutput.String(), "", 1, fmt.Sprintf("passwd -l failed: %v, output: %s", err1, string(out1))
-			}
-		}
-
-		// Expire account to prevent all logins (including SSH keys)
-		cmd2 := exec.CommandContext(controlCtx, "sudo", "-n", "usermod", "--expiredate", "1", username)
-		out2, err2 := cmd2.CombinedOutput()
-		allOutput.WriteString(string(out2))
-		if err2 != nil {
-			if controlCtx.Err() == context.DeadlineExceeded {
-				return allOutput.String(), "", 1, fmt.Sprintf("usermod --expiredate timed out")
-			}
-			return allOutput.String(), "", 1, fmt.Sprintf("usermod --expiredate failed: %v, output: %s", err2, string(out2))
-		}
-
-		// Change shell to nologin to prevent interactive logins
-		cmd3 := exec.CommandContext(controlCtx, "sudo", "-n", "usermod", "-s", "/usr/sbin/nologin", username)
-		out3, err3 := cmd3.CombinedOutput()
-		allOutput.WriteString(string(out3))
-		if err3 != nil {
-			if controlCtx.Err() == context.DeadlineExceeded {
-				return allOutput.String(), "", 1, fmt.Sprintf("usermod -s timed out")
-			}
-			return allOutput.String(), "", 1, fmt.Sprintf("usermod -s failed: %v, output: %s", err3, string(out3))
-		}
-
-		return allOutput.String(), "", 0, ""
-
-	} else if action == "user-unlock" {
-		// To unlock account:
-		// 1. Unlock password (passwd -u)
-		// 2. Remove expiration (usermod --expiredate "" or future date)
-		// 3. Restore original shell (we need to get it from /etc/passwd first)
-
-		// Get original shell from /etc/passwd before we potentially change it
-		// We'll try to get it from the current passwd entry
-		getentCmd := exec.CommandContext(controlCtx, "getent", "passwd", username)
-		getentOut, err := getentCmd.Output()
-		originalShell := "/bin/bash" // Default shell if we can't determine
-		if err == nil {
-			parts := strings.Split(strings.TrimSpace(string(getentOut)), ":")
-			if len(parts) >= 7 {
-				currentShell := parts[6]
-				// If shell is nologin or false, use bash as default
-				if currentShell != "/usr/sbin/nologin" && currentShell != "/bin/false" && currentShell != "/sbin/nologin" {
-					originalShell = currentShell
-				}
-			}
-		}
-
-		// Unlock password
-		cmd1 := exec.CommandContext(controlCtx, "sudo", "-n", "passwd", "-u", username)
-		out1, err1 := cmd1.CombinedOutput()
-		allOutput.WriteString(string(out1))
-		if err1 != nil {
-			if controlCtx.Err() == context.DeadlineExceeded {
-				return allOutput.String(), "", 1, fmt.Sprintf("passwd -u timed out")
-			}
-
-			outStr := string(out1)
-			// Common case for newly created accounts: unlocking would create a passwordless account.
-			// Fix by setting a random password (so it's not passwordless) and then unlock.
-			if strings.Contains(outStr, "passwordless account") {
-				// generate random password from /dev/urandom (do not log it)
-				pwBytes := make([]byte, 32)
-				_, pwErr := rand.Read(pwBytes)
-				if pwErr == nil {
-					pw := hex.EncodeToString(pwBytes)
-					if pw != "" {
-						// set password
-						setCmd := exec.CommandContext(controlCtx, "sudo", "-n", "chpasswd")
-						setCmd.Stdin = strings.NewReader(username + ":" + pw + "\n")
-						setOut, setErr := setCmd.CombinedOutput()
-						allOutput.WriteString(string(setOut))
-						if setErr == nil {
-							// retry unlock
-							retryCmd := exec.CommandContext(controlCtx, "sudo", "-n", "passwd", "-u", username)
-							retryOut, retryErr := retryCmd.CombinedOutput()
-							allOutput.WriteString(string(retryOut))
-							if retryErr == nil {
-								goto passwd_unlocked
-							}
-						}
-					}
-				}
-			}
-
-			// passwd -u might return error even on success
-			if !strings.Contains(outStr, "password expiry information changed") &&
-				!strings.Contains(outStr, "Unlock password") {
-				return allOutput.String(), "", 1, fmt.Sprintf("passwd -u failed: %v, output: %s", err1, outStr)
-			}
-		}
-	passwd_unlocked:
-
-		// Remove expiration (set to empty string to clear expiration)
-		cmd2 := exec.CommandContext(controlCtx, "sudo", "-n", "usermod", "--expiredate", "", username)
-		out2, err2 := cmd2.CombinedOutput()
-		allOutput.WriteString(string(out2))
-		if err2 != nil {
-			if controlCtx.Err() == context.DeadlineExceeded {
-				return allOutput.String(), "", 1, fmt.Sprintf("usermod --expiredate timed out")
-			}
-			return allOutput.String(), "", 1, fmt.Sprintf("usermod --expiredate failed: %v, output: %s", err2, string(out2))
-		}
-
-		// Restore shell
-		cmd3 := exec.CommandContext(controlCtx, "sudo", "-n", "usermod", "-s", originalShell, username)
-		out3, err3 := cmd3.CombinedOutput()
-		allOutput.WriteString(string(out3))
-		if err3 != nil {
-			if controlCtx.Err() == context.DeadlineExceeded {
-				return allOutput.String(), "", 1, fmt.Sprintf("usermod -s timed out")
-			}
-			return allOutput.String(), "", 1, fmt.Sprintf("usermod -s failed: %v, output: %s", err3, string(out3))
-		}
-
-		return allOutput.String(), "", 0, ""
-	} else {
-		return "", "", 1, fmt.Sprintf("invalid action: %s (must be user-lock or user-unlock)", action)
-	}
 }
 
 func deploySSHKey(ctx context.Context, username, publicKey, sudoProfile string) (string, string, int, string) {

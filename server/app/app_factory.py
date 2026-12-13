@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .db import Base, SessionLocal, engine
 from .deps import sha256_hex
+from .routers import baseline
 from .routers import agent, agent_releases, ansible, approvals, audit, auth, backup_verification, cronjobs, cve_patch_policy, dashboard, hosts, jobs, maintenance_windows, migrations, mfa, onboarding, enrollment, patching, reports, reports_html, search, sshkeys, terminal_ws, ui
 
 logger = logging.getLogger(__name__)
@@ -418,6 +419,8 @@ async def lifespan(app: FastAPI):
     # Bound automatic metrics job history independently of interactive requests.
     from .services.job_retention import job_retention_loop
     retention_task = asyncio.create_task(job_retention_loop(stop_event))
+    from .services.baseline import monitor
+    baseline_task = asyncio.create_task(monitor(stop_event))
 
     telemetry_task = None
     if settings.fleet_telemetry_enabled:
@@ -428,7 +431,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         stop_event.set()
-        tasks = [task, retention_task]
+        tasks = [task, retention_task, baseline_task]
         if digest_task is not None:
             tasks.append(digest_task)
         if intel_task is not None:
@@ -536,7 +539,7 @@ def create_app() -> FastAPI:
     async def auth_middleware(request: Request, call_next):
         # Agent and provisioning handlers enforce their own header authentication.
         path = request.url.path or ""
-        if request.method == "POST" and path == enrollment.PROVISIONING_PATH:
+        if request.method == "POST" and path in (enrollment.PROVISIONING_PATH, "/dashboard/recovery-worker"):
             return await call_next(request)
         if path.startswith("/agent/") or path.startswith("/patching/cve/") or path == "/health" or path.startswith("/auth/") or path == "/login":
             return await call_next(request)
@@ -664,6 +667,7 @@ def create_app() -> FastAPI:
 
     # Routers
     app.include_router(ui.router)
+    app.include_router(baseline.router)
     app.include_router(onboarding.router)
     app.include_router(enrollment.router)
     app.include_router(agent_releases.router)

@@ -249,3 +249,24 @@ def test_service_presence_action_targets_online_selected_hosts(monkeypatch):
             assert job.payload["action"] == "start"
             runs = db.execute(select(JobRun).where(JobRun.job_id == job.id)).scalars().all()
             assert [run.agent_id for run in runs] == ["srv-online"]
+
+
+def test_account_unlock_reports_key_only_access(monkeypatch):
+    from types import SimpleNamespace
+    app = _boot_app(monkeypatch)
+    from app.db import SessionLocal
+    from app.models import Host
+    from app.routers import hosts
+    from fastapi.testclient import TestClient
+
+    async def finished(**kwargs):
+        return SimpleNamespace(run=SimpleNamespace(status="success", stdout='{"password_login_disabled":true}'))
+
+    monkeypatch.setattr(hosts, "wait_for_job_run", finished)
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            db.add(Host(agent_id="account-node", hostname="account-node", last_seen=datetime.now(timezone.utc)))
+            db.commit()
+        assert client.post("/auth/login", json={"username": "admin", "password": "admin-password-123"}).is_success
+        res = client.post("/hosts/account-node/users/keyuser/unlock", headers={"X-CSRF-Token": client.cookies.get("fleet_csrf")})
+        assert res.status_code == 200 and res.json()["password_login_disabled"] is True

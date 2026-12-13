@@ -23,6 +23,7 @@ class Host(Base):
     reboot_required_since = Column(DateTime(timezone=True))
     reboot_checked_at = Column(DateTime(timezone=True))
     reboot_status_known = Column(Boolean, nullable=False, default=False)
+    repository_check = Column(JSON)
     package_updates_checked_at = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -180,6 +181,8 @@ class JobRun(Base):
     id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_id = Column(Uuid(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
     agent_id = Column(String, nullable=False, index=True)
+    recovery_state = Column(String(32))
+    recovery_at = Column(DateTime(timezone=True))
     job_nonce = Column(String, nullable=True, index=True)
     status = Column(String, nullable=False, index=True)
     retry_count = Column(Integer, nullable=False, default=0)
@@ -703,3 +706,31 @@ class PolicySummary(Base):
     day = Column(String(10), primary_key=True)
     data = Column(JSON, nullable=False)
     delivery = Column(JSON, nullable=False, default=dict)
+
+
+class BaselineSample(Base):
+    __tablename__ = "baseline_samples"
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    host_id = Column(Uuid(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
+    run_id = Column(Uuid(as_uuid=True), nullable=False, unique=True)
+    observed_at = Column(DateTime(timezone=True), nullable=False)
+    checks = Column(JSON, nullable=False)
+    __table_args__ = (Index("ix_baseline_host_time", "host_id", "observed_at"),)
+
+
+class BaselineException(Base):
+    __tablename__ = "baseline_exceptions"
+    host_id = Column(Uuid(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
+    control = Column(String(40), primary_key=True)
+    reason = Column(String(240), nullable=False)
+    actor = Column(String, nullable=False)
+    until = Column(DateTime(timezone=True), nullable=False)
+
+
+class BaselineSchedule(Base):
+    __tablename__ = "baseline_schedule"
+    id = Column(Integer, primary_key=True)
+    hours = Column(Integer, nullable=False, default=0)
+    next_at = Column(DateTime(timezone=True))
+    last_at = Column(DateTime(timezone=True))
+    targets = Column(Integer)

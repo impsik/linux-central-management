@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.0.0] - Unreleased
+
+- Add a [Compliance workspace](docs/compliance.md), scheduled scans and dashboard alerts.
+- 1.9.0 adds signed evidence bundles, offline verification and audit JSONL downloads.
+- 1.8.0 adds per-host change tracking, daily history and expiring exceptions.
+- 1.7.0 adds six read-only Linux configuration checks and scoped results.
+
 ## [1.4.0] - Unreleased
 
 - Display KEV and EPSS evidence and allow explicit priority rules.

@@ -559,8 +559,10 @@
         throw new Error(errorMsg);
       }
 
-      await response.json();
-      w.showToast(`${action === 'lock' ? 'Locked' : 'Unlocked'} ${username}`, 'success');
+      const result = await response.json();
+      const note = action === 'unlock' && result.password_login_disabled
+        ? '. Password login remains disabled.' : '';
+      w.showToast(`${action === 'lock' ? 'Locked' : 'Unlocked'} ${username}${note}`, 'success');
       await new Promise(resolve => setTimeout(resolve, 500));
       await loadUsers(ctx, agentId);
     } catch (error) {

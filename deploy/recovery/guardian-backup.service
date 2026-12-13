@@ -1,0 +1,16 @@
+[Unit]
+Description=Linux Guardian encrypted backup and isolated restore rehearsal
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/guardian-backup/settings
+ExecStart=/usr/bin/python3 -B /usr/local/lib/guardian/guardian_backup.py
+UMask=0077
+Environment=RESTIC_CACHE_DIR=/var/cache/guardian-restic
+CacheDirectory=guardian-restic
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=2h

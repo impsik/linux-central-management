@@ -10,7 +10,7 @@ infrastructure. A Go `fleet-agent` service runs on each managed host.
 The web interface currently displays the name **Linux Guardian**; it is the UI
 of this project.
 
-**Version: 1.4.0.** Start with a pilot fleet and validate the operations you
+**Version: 2.0.0.** Start with a pilot fleet and validate the operations you
 need on your distributions before broader deployment. See the
 [changelog](CHANGELOG.md) and [distribution support](#linux-distribution-support).
 
@@ -18,6 +18,10 @@ need on your distributions before broader deployment. See the
 [Latest release](https://github.com/impsik/linux-central-management/releases/latest) ·
 [Installation guide](docs/installation.md) ·
 [Report an issue](https://github.com/impsik/linux-central-management/issues)
+
+**New in 2.0** · [Security compliance](docs/compliance.md) adds six read-only
+Linux checks, scheduled scans, change history, expiring exceptions and
+independently verifiable signed audit reports.
 
 ## Why use Linux Central Management?
 
@@ -96,6 +100,7 @@ and troubleshooting.
 | Workflow | What you can do |
 |---|---|
 | **Host inventory and health** | Browse system metrics and available updates. Use the dashboard's maintenance backlog, host filters and saved views to select targets. |
+| **Recovery and health checks** | Track repository failures, verify encrypted PostgreSQL backups and use opt-in snapshots with application checks and rollback. See the [recovery guide](docs/recovery.md). |
 | **Linux patch management** | Review security and regular updates, manage packages in the background or through Console, and preview unused dependency removal. |
 | **CVE detection and patching** | Find affected hosts and available fixes. Plan targeted fixes with a fleet policy, verify affected services and report pending reboots. |
 | **Package and CVE history** | Search installed fixes and package transactions across hosts and distributions, including changes made outside the portal. Review dependencies and initiators when recorded, and export HTML or PDF reports. |

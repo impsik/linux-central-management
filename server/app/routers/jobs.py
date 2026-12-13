@@ -52,7 +52,7 @@ def _job_run_stderr(job_type: str, run: JobRun) -> str | None:
         return run.stderr
 
     if job_type == CVE_AUTO_PATCH:
-        applied = cve_patch_outcome(run.status, (run.result or {}).get("outcome")) == CVE_APPLIED_WITH_WARNINGS
+        applied = run.recovery_state not in ("restored", "review") and cve_patch_outcome(run.status, (run.result or {}).get("outcome")) == CVE_APPLIED_WITH_WARNINGS
         heading = "CVE fix installed with warnings" if applied else "CVE patch failed"
         message = f"{heading}: {run.error}" if run.error else heading
         if run.stderr and run.stderr.strip():
@@ -713,7 +713,8 @@ def job_status(job_id: str, db: Session = Depends(get_db), user=Depends(require_
             "ip_address": host.ip_address if host else None,
             "status": run.status,
             **observation,
-            "can_retry": may_retry and run.status == "failed" and not observation["is_cancelled"],
+            "recovery_state": run.recovery_state,
+            "can_retry": may_retry and not run.recovery_state and run.status == "failed" and not observation["is_cancelled"],
             "started_at": run.started_at,
             "finished_at": run.finished_at,
             "exit_code": run.exit_code,
@@ -820,6 +821,8 @@ async def requeue_failed_job(
     requeue_runs = [r for r in visible_runs if r.status == "failed" and (
         agent_id is None or not job_run_observability(r)["is_cancelled"]
     )]
+    if any(run.recovery_state for run in requeue_runs):
+        raise HTTPException(409, "Create a new protected job after reviewing snapshot recovery")
     requeued_agent_ids = [r.agent_id for r in requeue_runs]
     with transaction(db):
         for run in requeue_runs:

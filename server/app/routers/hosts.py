@@ -26,7 +26,7 @@ from ..services.jobs import (
     CVE_APPLIED_WITH_WARNINGS, CVE_AUTO_PATCH, build_agent_job_payload, create_job_with_runs, cve_patch_outcome,
     push_job_to_agents,
 )
-from ..services.hosts import is_host_online, join_pending_package_updates, reboot_state, record_package_update_check, seconds_since_seen
+from ..services.hosts import is_host_online, repository_health, join_pending_package_updates, reboot_state, record_package_update_check, seconds_since_seen
 from ..services.firewall_edit import describe_rules
 from ..services.job_wait import wait_for_job_run
 from ..services.maintenance import assert_action_allowed_now
@@ -352,7 +352,7 @@ def host_cve_patch_progress(
     outcome = JobRun.result["outcome"].as_string()
     reboot = JobRun.result["maintenance_reboot"]
     runs = db.execute(
-        select(JobRun.status, Job.job_key, Job.payload, outcome, JobRun.error, reboot)
+        select(JobRun.status, Job.job_key, Job.payload, outcome, JobRun.error, reboot, JobRun.recovery_state)
         .join(Job, JobRun.job_id == Job.id)
         .where(
             JobRun.agent_id == agent_id, Job.job_type == CVE_AUTO_PATCH,
@@ -362,8 +362,8 @@ def host_cve_patch_progress(
     )
     counts = {status: 0 for status in ("queued", "running", "success", "failed", CVE_APPLIED_WITH_WARNINGS)}
     current = last_finished = None
-    for status, job_key, payload, reported_outcome, error, maintenance in runs:
-        if cve_patch_outcome(status, reported_outcome) == CVE_APPLIED_WITH_WARNINGS:
+    for status, job_key, payload, reported_outcome, error, maintenance, recovery in runs:
+        if recovery not in ("restored", "review") and cve_patch_outcome(status, reported_outcome) == CVE_APPLIED_WITH_WARNINGS:
             status = CVE_APPLIED_WITH_WARNINGS
         if status not in counts:
             continue
@@ -959,6 +959,7 @@ def list_host_packages(
         "agent_id": agent_id,
         "package_manager": package_manager,
         "rpm_cves_checked_at": rpm_checked_at,
+        "repository": repository_health(host, datetime.now(timezone.utc)),
         "scheduled_cves": scheduled,
         "packages": [
             {
@@ -1428,7 +1429,14 @@ async def control_user(
         msg = run.error or run.stderr or "Unknown error"
         raise HTTPException(500, f"User {action_norm} failed: {msg}")
 
-    return {"job_id": created.job_key, "status": "success"}
+    result = {"job_id": created.job_key, "status": "success"}
+    if action_norm == "unlock":
+        from ..services.json_utils import loads_or
+
+        details = loads_or(getattr(run, "stdout", None) or "", {})
+        if isinstance(details, dict) and details.get("password_login_disabled") is True:
+            result["password_login_disabled"] = True
+    return result
 
 
 @router.get("/{agent_id}/services")
@@ -2178,3 +2186,60 @@ async def get_top_processes(agent_id: str, wait: bool = True, db: Session = Depe
     if isinstance(payload, dict) and "top_processes" in payload:
         return payload
     return {"top_processes": []}
+
+
+@router.get("/{agent_id}/application-health")
+def application_health(agent_id: str, db: Session = Depends(get_db), user=Depends(require_ui_user)):
+    import json
+    from ..services.recovery import protected
+    host = db.scalar(select(Host).where(Host.agent_id == agent_id))
+    if not host or not is_host_visible_to_user(db, user, host):
+        raise HTTPException(404, "Host not found")
+    query = select(JobRun).join(Job).where(JobRun.agent_id == agent_id).order_by(Job.created_at.desc())
+    last = db.scalar(query.where(Job.job_type == "application-health").limit(1))
+    checks = []
+    if last and last.stdout:
+        try:
+            data = json.loads(last.stdout)
+            if isinstance(data, list):
+                checks = [item for item in data[:13] if isinstance(item, dict)]
+        except ValueError:
+            pass
+    history = db.scalars(query.where(JobRun.recovery_state.is_not(None)).order_by(None)
+                         .order_by((JobRun.recovery_state == "review").desc(), Job.created_at.desc()).limit(10))
+    return {"protected": agent_id in protected(), "checks": checks, "status": last.status if last else "not checked",
+            "checked_at": last.finished_at if last else None,
+            "recovery": [{"id": str(r.id), "phase": r.recovery_state, "time": r.recovery_at, "status": r.status} for r in history]}
+
+
+@router.post("/{agent_id}/application-health")
+async def check_application_health(agent_id: str, db: Session = Depends(get_db), user=Depends(require_admin_user)):
+    host = db.scalar(select(Host).where(Host.agent_id == agent_id).with_for_update())
+    if not host or not is_host_visible_to_user(db, user, host):
+        raise HTTPException(404, "Host not found")
+    if not is_host_online(host, datetime.now(timezone.utc)):
+        raise HTTPException(409, "Host offline")
+    pending = db.scalar(select(JobRun).join(Job).where(JobRun.agent_id == agent_id,
+                        Job.job_type == "application-health", JobRun.status.in_(("queued", "running"))))
+    if not pending:
+        created = create_job_with_runs(db=db, job_type="application-health", agent_ids=[agent_id],
+                                       created_by=user.username, payload={})
+        await push_job_to_agents(agent_ids=[agent_id], job_payload_builder=lambda aid: {"job_id": created.job_key})
+    return {"queued": True}
+
+
+@router.post("/{agent_id}/application-health/review/{run_id}")
+def acknowledge_recovery(agent_id: str, run_id: UUID, request: Request, db: Session = Depends(get_db),
+                         user=Depends(require_admin_user)):
+    """Unlock the next protected run without altering the failed job or deleting a snapshot."""
+    with transaction(db):
+        host = db.scalar(select(Host).where(Host.agent_id == agent_id).with_for_update())
+        if not host or not is_host_visible_to_user(db, user, host):
+            raise HTTPException(404, "Host not found")
+        run = db.scalar(select(JobRun).where(JobRun.id == run_id, JobRun.agent_id == agent_id).with_for_update())
+        if not run or run.status != "failed" or run.recovery_state != "review":
+            raise HTTPException(409, "No failed recovery awaiting review")
+        run.recovery_state, run.recovery_at = "reviewed", datetime.now(timezone.utc)
+        log_event(db, action="recovery.reviewed", actor=user, request=request, target_type="job_run",
+                  target_id=str(run.id), meta={"agent_id": agent_id})
+    return {"reviewed": True}

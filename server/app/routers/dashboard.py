@@ -3,19 +3,21 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+from uuid import UUID
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from ..config import settings
+from ..services.backup_verification import recovery_status
 from ..db import get_db
 from ..deps import require_admin_user, require_ui_user
 from ..models import BackupVerificationPolicy, BackupVerificationRun, Host, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun, NotificationDedupeState, OIDCAuthEvent
 from ..services.cve_reporting import collect_high_severity_findings
 from ..services.db_utils import transaction
-from ..services.hosts import is_host_online, join_pending_package_updates, package_update_check_state, reboot_state
+from ..services.hosts import is_host_online, repository_health, join_pending_package_updates, package_update_check_state, reboot_state
 from ..services.jobs import CVE_AUTO_PATCH, create_job_with_runs, job_run_observability, push_job_to_agents
 from ..services.maintenance import is_within_maintenance_window, next_maintenance_window_start
 from ..services.teams import post_teams_message
@@ -108,7 +110,7 @@ def dashboard_maintenance_backlog(db: Session = Depends(get_db), user=Depends(re
         if host.reboot_required:
             items.append({"kind": "reboot_required", "since": _utc(host.reboot_required_since), "host": details})
         checked_at = _utc(host.package_updates_checked_at)
-        if package_update_check_state(checked_at, now) != "fresh":
+        if package_update_check_state(checked_at, now) != "fresh" or repository_health(host, now)["state"] not in ("unknown", "current"):
             items.append({"kind": "update_check_due", "since": checked_at, "host": details})
 
     items.extend(_maintenance_job_items(db, hosts, now))
@@ -118,6 +120,7 @@ def dashboard_maintenance_backlog(db: Session = Depends(get_db), user=Depends(re
         item["host"]["agent_id"], item.get("job_id", ""),
     ))
     return {
+        **({"recovery": recovery_status(now)} if is_admin(user) else {}),
         "items": items[:MAINTENANCE_BACKLOG_LIMIT],
         "total": len(items),
         "maintenance_window": {
@@ -938,6 +941,24 @@ def dashboard_notifications(db: Session = Depends(get_db), user=Depends(require_
         h.agent_id for h in db.execute(select(Host)).scalars().all() if is_host_visible_to_user(db, user, h)
     }
 
+    if is_admin(user):
+        recovery = recovery_status(now)
+        if recovery["status"] in ("failed", "stale", "interrupted", "unknown", "unverified"):
+            candidates.append({"id": "portal-recovery", "dedupe_key": "portal-recovery", "severity": "high",
+                               "kind": "backup", "title": "Check portal backup", "detail": recovery["status"],
+                               "ts": now.isoformat()})
+        for run in db.scalars(select(JobRun).where(
+            JobRun.agent_id.in_(allowed_agent_ids), JobRun.recovery_at >= now - timedelta(days=1),
+            JobRun.recovery_state.in_(("review", "restored", "blocked"))
+        ).order_by(JobRun.recovery_at.desc()).limit(20)):
+            key = f"recovery:{run.id}:{run.recovery_state}"
+            candidates.append({"id": key, "dedupe_key": key, "severity": "high", "kind": "recovery",
+                               "title": f"Protected maintenance · {run.recovery_state}", "detail": run.agent_id,
+                               "ts": run.recovery_at.isoformat()})
+
+    from ..services.baseline import notifications
+    candidates.extend(notifications(db, now, allowed_agent_ids))
+
     # Offline hosts (top priority)
     hosts = db.execute(select(Host).order_by(Host.last_seen.asc().nullsfirst()).limit(200)).scalars().all()
     for h in hosts:
@@ -1245,3 +1266,11 @@ def dashboard_teams_morning_brief(db: Session = Depends(get_db), user=Depends(re
         ],
     )
     return {"ok": True}
+
+
+@router.post("/recovery-worker")
+def recovery_worker(request: Request, agent_id: str, run_id: UUID | None = None, state: str | None = None,
+                    db: Session = Depends(get_db)):
+    from ..services.recovery import authorize, worker_step
+    authorize(agent_id, request.headers.get("X-Recovery-Key"))
+    return worker_step(db, agent_id, run_id, state)

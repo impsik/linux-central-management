@@ -20,7 +20,7 @@ from ..services.package_history import record_package_history
 from ..services.agent_auth import hash_agent_token, require_agent_token_dep
 from ..services.audit import log_event
 from ..services.background import run_blocking
-from ..services.hosts import record_package_update_check, record_reboot_check
+from ..services.hosts import repository_result, record_package_update_check, record_reboot_check
 from ..services.jobs import CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT, claim_queued_job_for_agent, create_job_with_runs
 from ..services.cve_maintenance import finish_cve_reboot, stage_cve_reboot
 from ..services.package_manager import inventory_package_manager, package_version_comparator
@@ -378,6 +378,10 @@ async def agent_next_job(agent_id: str, request: Request):
     # the source of truth.
     wake = await dispatcher.pop_job(agent_id, timeout=settings.agent_poll_timeout_seconds)
     if wake is not None:
+        # A restarted agent may still have an abandoned long poll. Do not claim
+        # durable work on a connection that can no longer receive the response.
+        if hasattr(request, "is_disconnected") and await request.is_disconnected():
+            return {"job": None}
         job_key = str((wake or {}).get("job_id") or "").strip() or None
         claimed = await run_blocking(_claim_next_agent_job, agent_id, request, job_key=job_key)
         if claimed is not None:
@@ -424,7 +428,7 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
         raise HTTPException(400, "invalid status")
     # A retry gets a fresh nonce. Delayed/duplicate messages from this completed
     # attempt must not reopen it or overwrite its result and cached inventory.
-    if run.status in ("success", "failed"):
+    if run.status in ("success", "failed") or run.recovery_state in ("checking", "restoring", "review"):
         return {"ok": True}
 
     now = datetime.now(timezone.utc)
@@ -444,6 +448,10 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
     host = db.execute(select(Host).where(Host.agent_id == payload.agent_id)).scalar_one_or_none()
     if host:
         host.last_seen = now
+
+    if host and payload.status == "success" and job.job_type == "security-baseline":
+        from ..services.baseline import save_sample
+        save_sample(db, host, run, now)
 
     # Persist successful user discovery even when no browser is waiting for it.
     # A malformed result must preserve the previous snapshot and job completion.
@@ -593,6 +601,15 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
             # best-effort cache invalidation/refresh scheduling
             pass
 
+    # A cached inventory must never turn a failed refresh green.
+    if host and payload.status in ("success", "failed") and job.job_type in ("query-pkg-updates", "query-rpm-cves"):
+        if payload.status == "failed" or (job.payload or {}).get("refresh") or job.job_type == "query-rpm-cves":
+            started = run.started_at or now
+            stamp = (started if started.tzinfo else started.replace(tzinfo=timezone.utc)).timestamp()
+            if stamp >= (host.repository_check or {}).get("time", 0):
+                state = repository_result(f"{payload.error} {payload.stderr} {payload.stdout}") if payload.status == "failed" else "current"
+                host.repository_check = {"state": state, "time": stamp}
+
     # Persist package update availability cache when an update-check job completes
     if payload.status == "success" and job.job_type == "query-pkg-updates" and payload.stdout:
         try:
@@ -694,5 +711,9 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
             # The savepoint preserves the job result and the previous cache on failure.
             pass
 
+    # Do not publish success or release a rollout wave before the independent probe.
+    if run.status == "success" and run.recovery_state == "ready":
+        run.status, run.finished_at = "running", None
+        run.recovery_state, run.recovery_at = "checking", now
     db.commit()
     return {"ok": True}
