@@ -100,9 +100,10 @@ def report(key: UUID, fmt: Literal["html", "pdf"] = "html", db: Session = Depend
         lines.extend(["", f"{row.get('hostname', aid)} | {row.get('os', '')} | {row.get('source', '')}",
                       f"{row.get('state', 'pending')} | {row.get('detail', '')}",
                       "Packages: " + ", ".join(row.get("packages", []))])
-        for k in ("kernel", "checked_at", "installed_at", "patch_job", "services", "health_ok"):
+        for k in ("kernel", "notices", "oval", "checked_at", "installed_at", "installed_packages", "patch_job", "services", "health_ok"):
             if k in row:
-                lines.append(k.replace("_", " ").capitalize() + ": " + str(row[k]))
+                value = ", ".join(row[k]) or "–" if isinstance(row[k], list) else str(row[k])
+                lines.append(k.replace("_", " ").capitalize() + ": " + value)
         lines.extend(f"{e['time']}  {e['state']}  {e['detail']}" for e in row.get("history", []))
     if fmt == "html":
         return HTMLResponse("<!doctype html><meta charset=utf-8><title>CVE watch report</title>"

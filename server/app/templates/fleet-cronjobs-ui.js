@@ -343,15 +343,20 @@
           const items = item.agent_ids.map(id => {
             const r = item.states[id] || {};
             const state = (r.state || 'checking').replaceAll('_',' ');
+            const active = item.enabled && (!r.state || ['checking','queued','installing','verifying'].includes(r.state) || (r.job && r.state !== 'reboot_required'));
+            const extra = [r.kernel, ...(r.packages||[]), ...(r.notices||[]), r.oval ? 'OVAL entry available' : ''].filter(Boolean);
             return `<tr><td><strong>${esc(r.hostname || id)}</strong><div class="status-muted">${esc(r.source || '')}</div></td>
-              <td><strong class="${r.state === 'failed' ? 'status-error' : ''}">${esc(state)}</strong>
+              <td><div class="${active ? 'scan-notice is-busy' : ''}"><div>
+              <strong class="${r.state === 'failed' ? 'status-error' : ''}">${esc(state)}</strong>
               <div>${esc(r.detail || 'Checking vendor and package data…')}</div>
-              <div class="status-muted">${esc([r.kernel, ...(r.packages||[])].filter(Boolean).join(' · '))}</div></td>
-              <td>${esc(date(r.checked_at))}</td><td>${item.enabled ? esc(date(r.next || item.next_at)) : 'Paused'}</td></tr>`;
+              <div class="status-muted">${esc(extra.join(' · '))}</div>
+              ${r.installed_at ? '<div>Installed '+esc(date(r.installed_at))+' · '+esc((r.installed_packages || []).join(', '))+'</div>' : ''}
+              </div></div></td>
+              <td>${esc(date(r.checked_at))}</td><td>${!item.enabled ? 'Paused' : active ? 'In progress' : r.job ? 'Maintenance' : esc(date(r.next || item.next_at))}</td></tr>`;
           }).join('');
           return `<article style="border-top:1px solid var(--border,#555);margin-top:1rem;padding-top:1rem">
             <div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap"><strong>${esc(item.cve)}</strong>
-            <span>${item.enabled ? esc(item.mode) : 'Paused'} · ${item.minutes} min</span>${buttons(item)}
+            <span>${item.enabled ? esc(item.mode) : 'Paused'} · ${item.minutes} min · Portal ${esc((item.channels||[]).join(' · '))}</span>${buttons(item)}
             <a href="${url}" target="_blank" rel="noopener">HTML report</a><a href="${url}?fmt=pdf">Download PDF</a></div>
             <div style="overflow:auto"><table class="process-table"><thead><tr><th>Host</th><th>Status and evidence</th><th>Last check</th><th>Next check</th></tr></thead><tbody>${items}</tbody></table></div></article>`;
         }).join('') || '<p class="status-muted">No CVEs watched yet.</p>';

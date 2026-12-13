@@ -51,6 +51,7 @@ func runPatchPlan(ctx context.Context, client *http.Client, serverURL, token, cv
 	}
 	checks := make(map[string]func() bool)
 	expected := 0
+	kernelTransaction := false
 	var install func() (string, error)
 	var verify func() ([]string, error)
 	switch result.Manager {
@@ -58,7 +59,7 @@ func runPatchPlan(ctx context.Context, client *http.Client, serverURL, token, cv
 		var plan internal.AptCVEPlan
 		if watch != nil {
 			var evidence internal.WatchEvidence
-			plan, evidence, err = internal.PlanWatchAPT(ctx, watch)
+			plan, evidence, err = internal.PlanWatchAPT(ctx, watch, cve)
 			if err == nil && evidence.State != "available" {
 				result.Outcome, result.Summary = "awaiting_fix", "Watch recheck: "+evidence.State
 				return result, "", nil
@@ -86,6 +87,7 @@ func runPatchPlan(ctx context.Context, client *http.Client, serverURL, token, cv
 				}
 			}
 			expected = len(plan.Updates)
+			kernelTransaction = slices.ContainsFunc(plan.Updates, internal.AptCVEUpdate.IncludesKernel)
 			install = func() (string, error) {
 				output, detail, err := installAptCVEUpdates(ctx, plan.Updates, true)
 				return output + detail, err
@@ -115,6 +117,7 @@ func runPatchPlan(ctx context.Context, client *http.Client, serverURL, token, cv
 				}
 			}
 			expected = len(plan.Packages)
+			kernelTransaction = watch != nil && internal.KernelAdvisory(plan.Packages)
 			install = func() (string, error) {
 				output, detail, code, message := internal.UpgradeRPMCVE(ctx, cve, plan.Packages, related...)
 				if code != 0 {
@@ -186,6 +189,11 @@ func runPatchPlan(ctx context.Context, client *http.Client, serverURL, token, cv
 	}
 	result.Outcome, result.Summary = "applied", "CVE fixes installed"
 	result.InstalledAt = &installedAt
+	if kernelTransaction && len(result.Packages) == expected {
+		// Some installations do not provide /run/reboot-required or needs-restarting.
+		required := true
+		result.RebootCheck.Required = &required
+	}
 	for _, id := range related {
 		if checks[id]() {
 			result.VerifiedCVEs = append(result.VerifiedCVEs, id)

@@ -1,6 +1,5 @@
 """One durable state machine per watch/host. The agent always re-plans before installing."""
 import asyncio
-import httpx
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -9,11 +8,12 @@ import logging
 import re
 from uuid import UUID
 
+import httpx
 from sqlalchemy import select
 
 from ..config import settings
 from ..db import SessionLocal
-from ..models import AppUser, CVEPatchPolicy, CVEWatch, Host, Job, JobRun
+from ..models import AppUser, CVEPackage, CVEPatchPolicy, CVEWatch, Host, Job, JobRun
 from .audit import log_event
 from .background import run_blocking
 from .cve_maintenance import PATCH_JOB_TYPES
@@ -21,7 +21,7 @@ from .cve_patch_history import snapshot_cve_targets
 from .cve_patch_policy import PICKUP_WINDOW, next_nightly_run, utc
 from .hosts import is_host_online
 from .jobs import CVE_AUTO_PATCH, create_job_with_runs
-from .maintenance import maintenance_window_end, is_action_guarded
+from .maintenance import maintenance_window_end, is_action_guarded, next_maintenance_window_start
 from .policy_rules import exception_for
 from .rbac import is_admin
 from .watch_alerts import deliver
@@ -92,7 +92,7 @@ def queue(db, watch, host, row, feed, now, owner, install=False, cutoff=None):
         set_state(row, "checking", "Checking installed packages", now)
 
 
-def process(db, watch, row, host, owner, policy, now):
+def process(db, watch, row, host, owner, policy, now, feeds):
     aid = host.agent_id
     row.update(hostname=host.hostname, os=f"{host.os_id} {host.os_version}")
     if not row.get("job"):
@@ -103,8 +103,19 @@ def process(db, watch, row, host, owner, policy, now):
         if not is_host_online(host, now):
             set_state(row, "offline", "Will retry when online", now)
             return
-        feed = evidence(watch.cve, host.os_id, host.os_version)
+        key = (host.os_id, host.os_version)
+        if key not in feeds:
+            feeds[key] = None
+            feeds[key] = evidence(watch.cve, *key)
+        feed = feeds[key]
+        if feed is None:
+            raise ValueError("Vendor data unavailable")
         row["source"] = {"ubuntu": "Ubuntu Security", "debian": "Debian Security Tracker"}.get(host.os_id, "DNF updateinfo")
+        if host.os_id == "ubuntu":
+            row["notices"] = feed.get("notices", [])
+            row["oval"] = bool(db.scalar(select(CVEPackage.cve_id).where(
+                CVEPackage.release == feed["release"], CVEPackage.cve_id == watch.cve,
+                CVEPackage.status == "released").limit(1)))
         queue(db, watch, host, row, feed, now, owner)
         return
     pair = db.execute(select(Job, JobRun).join(JobRun, JobRun.job_id == Job.id).where(
@@ -114,6 +125,14 @@ def process(db, watch, row, host, owner, policy, now):
         set_state(row, "failed", "Run no longer available, rechecking", now)
         return
     job, run = pair
+    if run.recovery_state and run.recovery_state != "committed" and run.status not in ("running", "queued"):
+        if run.recovery_state in ("restored", "review"):
+            row.pop("job")
+            row["review_required"] = True
+            set_state(row, "failed", "Recovery needs review before another automatic install", now)
+        else:
+            set_state(row, "verifying", "Waiting for recovery checks", now)
+        return
     if run.status in ("running", "queued"):
         if job.job_type == CVE_AUTO_PATCH and run.status == "running":
             set_state(row, "installing", "Applying verified update", now)
@@ -124,6 +143,7 @@ def process(db, watch, row, host, owner, policy, now):
     if job.job_type == CVE_AUTO_PATCH:
         if result.get("installed_at"):
             row["installed_at"] = result["installed_at"]
+            row["installed_packages"] = result.get("packages", [])
             row["services"] = result.get("restarted_services", [])
             row["health_ok"] = result.get("health_ok")
         reboot = (result.get("maintenance_reboot") or {}).get("status")
@@ -150,18 +170,26 @@ def process(db, watch, row, host, owner, policy, now):
         raise ValueError("invalid agent state")
     row.update(kernel=str(probe.get("kernel", ""))[:120],
                packages=[str(p)[:200] for p in (probe.get("packages") or [])[:100]])
+    if row.get("review_required"):
+        set_state(row, "failed", "Recovery needs review before another automatic install", now)
+        return
     if state == "resolved" and row.get("health_ok") is False:
         state, probe["detail"] = "failed", "Installed but service health check failed"
     set_state(row, state, str(probe["detail"]), now)
     if state != "available" or watch.config["mode"] == "notify":
+        return
+    if utc(job.created_at) < now - timedelta(minutes=15):
+        row["next"] = now.isoformat()
         return
     cutoff = None
     if watch.config["mode"] == "window" or (settings.maintenance_window_enabled and is_action_guarded(CVE_AUTO_PATCH)):
         cutoff = window_end(policy, now)
         if not cutoff or cutoff <= now + timedelta(minutes=1):
             set_state(row, "scheduled", "Waiting for maintenance window", now)
+            start = next_maintenance_window_start(now)
             if not settings.maintenance_window_enabled and policy:
                 start = next_nightly_run(now, policy.timezone, policy.night_time)
+            if start:
                 row["next"] = min(start, now + timedelta(minutes=watch.config["minutes"])).isoformat()
             return
     if not authorized(db, watch, aid, now) or not is_host_online(host, now):
@@ -182,6 +210,7 @@ def advance(db, watch, now):
         return
     policy = db.get(CVEPatchPolicy, 1)
     states = deepcopy(watch.states)
+    feeds = {}
     interval = timedelta(minutes=watch.config["minutes"])
     wake = now + interval
     hosts = {h.agent_id: h for h in db.scalars(select(Host).where(Host.agent_id.in_(watch.config["agent_ids"])))}
@@ -195,8 +224,8 @@ def advance(db, watch, now):
             set_state(row, "excluded", "Removed host or policy exception", now)
             continue
         try:
-            process(db, watch, row, hosts[aid], owner, policy, now)
-        except (ValueError, KeyError, TypeError, OSError, httpx.HTTPError):
+            process(db, watch, row, hosts[aid], owner, policy, now, feeds)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, httpx.HTTPError):
             logger.warning("Watch data unavailable for %s on %s", watch.cve, aid)
             set_state(row, "failed", "Vendor data or agent response unavailable", now)
         if row.get("job"):

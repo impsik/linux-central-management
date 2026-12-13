@@ -2,6 +2,7 @@ package internal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -41,6 +42,10 @@ func ProbeWatch(ctx context.Context, cve string, feed *WatchFeed) (WatchEvidence
 			ev.State, ev.Detail, ev.Packages = "available", "DNF reports an applicable update", plan.Packages
 		} else if plan.Status == "fix_installed" {
 			ev.State, ev.Detail = "resolved", "Installed RPM advisory confirmed"
+			ev.Packages = plan.Installed
+			if !KernelAdvisory(plan.Installed) {
+				return ev, nil
+			}
 			// An installed kernel advisory does not prove which kernel is running.
 			output, err := exec.CommandContext(ctx, "rpm", "-q", "--last", "kernel-core").Output()
 			if err != nil {
@@ -54,10 +59,29 @@ func ProbeWatch(ctx context.Context, cve string, feed *WatchFeed) (WatchEvidence
 		}
 		return ev, nil
 	case "dpkg":
-		_, ev, err := PlanWatchAPT(ctx, feed)
+		_, ev, err := PlanWatchAPT(ctx, feed, cve)
 		return ev, err
 	}
 	return ev, errors.New("unsupported package manager")
+}
+
+func KernelAdvisory(packages []string) bool {
+	for _, name := range packages {
+		if strings.HasPrefix(name, "kernel-core.") || strings.HasPrefix(name, "kernel.") || strings.HasPrefix(name, "kernel-uek.") || strings.HasPrefix(name, "kernel-uek-core.") {
+			return true
+		}
+	}
+	return false
+}
+
+func (u AptCVEUpdate) IncludesKernel() bool { return u.image != "" }
+
+func (feed *WatchFeed) debian() bool {
+	switch feed.Release {
+	case "bookworm", "trixie", "forky", "sid":
+		return true
+	}
+	return false
 }
 
 func runningKernel() string {
@@ -65,7 +89,7 @@ func runningKernel() string {
 	return strings.TrimSpace(string(data))
 }
 
-func PlanWatchAPT(ctx context.Context, feed *WatchFeed) (AptCVEPlan, WatchEvidence, error) {
+func PlanWatchAPT(ctx context.Context, feed *WatchFeed, cve string) (AptCVEPlan, WatchEvidence, error) {
 	var plan AptCVEPlan
 	var ev WatchEvidence
 	if feed == nil || feed.Release == "" || (feed.Release != cveReleaseKey() && feed.Release != RollingDebianCVERelease()) {
@@ -75,7 +99,14 @@ func PlanWatchAPT(ctx context.Context, feed *WatchFeed) (AptCVEPlan, WatchEviden
 	if err != nil {
 		return plan, ev, err
 	}
-	return watchAPT(ctx, feed, installed, runningKernel())
+	kernel := runningKernel()
+	if kernel == "" {
+		return plan, ev, errors.New("cannot identify running kernel")
+	}
+	if readOSReleaseMap()["ID"] == "ubuntu" && livepatchApplied(ctx, kernel, cve) {
+		return AptCVEPlan{Known: true}, WatchEvidence{State: "resolved", Detail: "Canonical Livepatch confirms this CVE on the running kernel", Kernel: kernel}, nil
+	}
+	return watchAPT(ctx, feed, installed, kernel)
 }
 
 func watchAPT(ctx context.Context, feed *WatchFeed, installed []installedDebPackage, kernel string) (AptCVEPlan, WatchEvidence, error) {
@@ -93,6 +124,9 @@ func watchAPT(ctx context.Context, feed *WatchFeed, installed []installedDebPack
 	for _, p := range installed {
 		base, _, _ := strings.Cut(p.name, ":")
 		source := p.source
+		if base == "linux-image-"+kernel && strings.HasPrefix(source, "linux-signed-") && feed.Sources["linux"] != "" && feed.debian() {
+			source, p.sourceVersion = "linux", p.version
+		}
 		if base == "linux-image-"+kernel && strings.HasPrefix(source, "linux-signed") {
 			source = "linux" + strings.TrimPrefix(source, "linux-signed")
 			if feed.Sources[source] == "" {
@@ -119,8 +153,11 @@ func watchAPT(ctx context.Context, feed *WatchFeed, installed []installedDebPack
 			pending = true
 			continue
 		}
-		if !isDebVersionAffected(ctx, p.sourceVersion, fixed) {
+		if atLeast(ctx, p.sourceVersion, fixed) {
 			continue
+		}
+		if !isDebVersionAffected(ctx, p.sourceVersion, fixed) {
+			return plan, ev, errors.New("failed to compare source versions")
 		}
 		if isKernel {
 			kernelFix, kernelSource = fixed, source
@@ -135,7 +172,13 @@ func watchAPT(ctx context.Context, feed *WatchFeed, installed []installedDebPack
 		ev.Detail = "Running " + kernel + " · vendor fix " + kernelFix
 		for _, p := range installed {
 			base, _, _ := strings.Cut(p.name, ":")
-			if strings.HasPrefix(base, "linux-image-") && p.sourceVersion != "" && (p.source == kernelSource || p.source == "linux-signed"+strings.TrimPrefix(kernelSource, "linux")) && atLeast(ctx, p.sourceVersion, kernelFix) {
+			if !strings.HasPrefix(base, "linux-image-") || base == "linux-image-"+kernel || !sameFlavour(kernel, base) {
+				continue
+			}
+			if strings.HasPrefix(p.source, "linux-signed-") && kernelSource == "linux" && feed.debian() {
+				p.source, p.sourceVersion = "linux", p.version
+			}
+			if p.sourceVersion != "" && (p.source == kernelSource || p.source == "linux-signed"+strings.TrimPrefix(kernelSource, "linux")) && atLeast(ctx, p.sourceVersion, kernelFix) {
 				ev.State = "reboot_required"
 				return plan, ev, nil
 			}
@@ -202,7 +245,7 @@ func kernelMetaUpdate(ctx context.Context, installed []installedDebPackage, hold
 		if !strings.HasPrefix(p.source, "linux-meta") && p.source != "linux-signed-amd64" && p.source != "linux" {
 			continue
 		}
-		if suffix := strings.TrimPrefix(name, "linux-image-"); suffix[0] >= '0' && suffix[0] <= '9' {
+		if suffix := strings.TrimPrefix(name, "linux-image-"); suffix == "" || suffix[0] >= '0' && suffix[0] <= '9' {
 			continue
 		}
 		target := AptCVEUpdate{Package: p.name, installed: p.version, fixed: "0"}
@@ -228,13 +271,16 @@ func kernelMetaUpdate(ctx context.Context, installed []installedDebPackage, hold
 				continue
 			}
 			// Do not cross kernel flavours, even when several tracks are installed.
-			parts := strings.SplitN(kernel, "-", 3)
-			if len(parts) != 3 || !strings.HasSuffix(image, "-"+parts[2]) {
+			if !sameFlavour(kernel, image) {
 				continue
 			}
 			show, err := aptCommand(ctx, "apt-cache", "show", image+"="+version)
 			if err != nil {
 				return nil, err
+			}
+			if source == "linux" && strings.HasPrefix(p.source, "linux-signed-") && aptCandidateSourceVersion(show, image, version, p.source) != "" && atLeast(ctx, version, fixed) {
+				target.Version, target.fixed, target.image, target.imageVersion = candidate, candidate, image, version
+				return &target, nil
 			}
 			for _, src := range []string{source, "linux-signed" + strings.TrimPrefix(source, "linux")} {
 				if atLeast(ctx, aptCandidateSourceVersion(show, image, version, src), fixed) {
@@ -245,4 +291,51 @@ func kernelMetaUpdate(ctx context.Context, installed []installedDebPackage, hold
 		}
 	}
 	return nil, nil
+}
+
+func sameFlavour(kernel, image string) bool {
+	parts := strings.SplitN(kernel, "-", 3)
+	return len(parts) == 3 && strings.HasSuffix(image, "-"+parts[2])
+}
+
+// Accept a per-CVE Patched flag only for the current Ubuntu kernel, never a
+// downloaded module or a CVE listed under a future boot kernel.
+func livepatchApplied(ctx context.Context, kernel, cve string) bool {
+	data, err := os.ReadFile("/proc/version_signature")
+	fields := strings.Fields(string(data))
+	if err != nil || len(fields) < 2 || fields[0] != "Ubuntu" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "/snap/bin/canonical-livepatch", "status", "--verbose", "--format", "json").Output()
+	return err == nil && livepatchConfirmed(output, kernel, fields[1], cve)
+}
+
+func livepatchConfirmed(data []byte, kernel, signature, cve string) bool {
+	var report struct {
+		Status []struct {
+			Kernel    string
+			Livepatch struct {
+				State string
+				Fixes []struct {
+					Name    string
+					Patched bool
+				}
+			}
+		}
+	}
+	if json.Unmarshal(data, &report) != nil || len(report.Status) == 0 {
+		return false
+	}
+	active := report.Status[0]
+	if active.Kernel == "" || (active.Kernel != kernel && active.Kernel != signature) || !strings.EqualFold(active.Livepatch.State, "applied") {
+		return false
+	}
+	for _, fix := range active.Livepatch.Fixes {
+		if fix.Patched && strings.EqualFold(fix.Name, cve) {
+			return true
+		}
+	}
+	return false
 }
