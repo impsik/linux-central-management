@@ -196,3 +196,12 @@ def test_watch_dispatches_single_verified_reboot_only_in_window(case):
     assert c.worker.claim_allowed(c.db, reboot, "a", start)
     assert not c.worker.claim_allowed(c.db, reboot, "a", start + timedelta(hours=2))
     assert not queue_cve_maintenance_reboots(c.db, start)
+
+
+def test_watchlist_panel_is_rendered_in_automation():
+    from app.routers import ui
+
+    html = ui._render_template_with_nonce("index.html", SimpleNamespace(state=SimpleNamespace(csp_nonce="test")))
+    assert "__CVE_WATCHLIST_PANEL__" not in html
+    assert html.count('id="watch-card"') == 1
+    assert html.index('id="cronjobs-tab"') < html.index('id="watch-form"') < html.index('id="cronjobs-table"')
