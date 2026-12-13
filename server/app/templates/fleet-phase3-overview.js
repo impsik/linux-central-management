@@ -1705,6 +1705,12 @@
     navFirewallManagement?.addEventListener('click', (e) => { e.preventDefault(); showFirewallManagementTab(); });
     navCronjobs?.addEventListener('click', (e) => { e.preventDefault(); showCronjobsTab(); });
     navSshKeys?.addEventListener('click', (e) => { e.preventDefault(); showSshKeysTab(); });
+    document.getElementById('nav-compliance')?.addEventListener('click', () => {
+      ctx.clearCurrentHostSelection();
+      document.querySelectorAll('.tab-content-custom, .tab-content').forEach(c => c.classList.remove('active'));
+      document.getElementById('compliance-tab')?.classList.add('active');
+      window.guardianCompliance.open();
+    });
     navReports?.addEventListener('click', (e) => { e.preventDefault(); showReportsTab(); });
     nextCronjobsOpenBtn?.addEventListener('click', (e) => { e.preventDefault(); showCronjobsTab(); });
 

@@ -956,6 +956,9 @@ def dashboard_notifications(db: Session = Depends(get_db), user=Depends(require_
                                "title": f"Protected maintenance · {run.recovery_state}", "detail": run.agent_id,
                                "ts": run.recovery_at.isoformat()})
 
+    from ..services.baseline import notifications
+    candidates.extend(notifications(db, now, allowed_agent_ids))
+
     # Offline hosts (top priority)
     hosts = db.execute(select(Host).order_by(Host.last_seen.asc().nullsfirst()).limit(200)).scalars().all()
     for h in hosts:

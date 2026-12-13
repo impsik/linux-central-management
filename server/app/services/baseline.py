@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 
 from ..models import BaselineException, BaselineSample, Host, Job, JobRun
 from .audit import log_event
@@ -36,6 +36,8 @@ def save_sample(db, host, run, now):
             v not in ("pass", "fail", "unknown") for v in data.values()):
         run.status, run.exit_code, run.error, run.stdout = "failed", 1, "Invalid security baseline report", None
         return
+    db.execute(delete(BaselineSample).where(BaselineSample.host_id == host.id,
+                       BaselineSample.observed_at < now - timedelta(days=30)))
     db.add(BaselineSample(host_id=host.id, run_id=run.id, observed_at=now, checks=data))
 
 
@@ -61,7 +63,7 @@ def pending_scans(db):
 
 def queue(db, now, agent=None, actor=None, request=None):
     query = select(Host).order_by(Host.agent_id)
-    if agent:
+    if agent is not None:
         query = query.where(Host.agent_id == agent)
     hosts = list(db.scalars(query.with_for_update()))
     pending = pending_scans(db)
@@ -76,10 +78,17 @@ def queue(db, now, agent=None, actor=None, request=None):
     return job.job_key, targets
 
 
+def last_failures(db, agents):
+    return dict(db.execute(select(JobRun.agent_id, func.max(JobRun.finished_at)).join(Job)
+        .where(Job.job_type == JOB, JobRun.status == "failed", JobRun.finished_at.is_not(None), JobRun.agent_id.in_(agents))
+        .group_by(JobRun.agent_id)).all())
+
+
 def overview(db, user, now):
     hosts = visible_hosts(db, user)
     ids = [h.id for h in hosts]
     pending = pending_scans(db)
+    failures = last_failures(db, [h.agent_id for h in hosts])
     records, daily, exceptions = {}, {}, {}
     for exc in db.scalars(select(BaselineException).where(
             BaselineException.host_id.in_(ids), BaselineException.until > now)):
@@ -102,15 +111,104 @@ def overview(db, user, now):
     for h in hosts:
         history = records.get(h.id, [])
         latest = history[0] if history else None
-        fresh = latest and utc(latest.observed_at) > now - timedelta(hours=36)
+        failure = failures.get(h.agent_id)
+        failed = bool(failure and (not latest or utc(failure) > utc(latest.observed_at)))
+        fresh = latest and not failed and utc(latest.observed_at) > now - timedelta(hours=36)
         checks = latest.checks if fresh else dict.fromkeys(CHECKS, "unknown")
         rows.append(dict(agent=h.agent_id, host=h.hostname, ip=h.ip_address, os=f"{h.os_id} {h.os_version}",
                          online=is_host_online(h, now), supported=eligible(h), pending=h.agent_id in pending,
-                         at=utc(latest.observed_at) if latest else None, stale=bool(latest and not fresh),
+                         at=utc(latest.observed_at) if latest else None, failed=failed, stale=bool(latest and not fresh and not failed),
                          checks=checks, exceptions=exceptions.get(h.id, {}),
                          passed=sum(v == "pass" for v in checks.values()),
                          changed={k: history[1].checks[k] for k, v in checks.items()
                                   if fresh and len(history) > 1 and history[1].checks[k] != v}))
     trend = [dict(day=d, hosts=len(values), passed=sum(values.values()), total=len(values)*len(CHECKS))
              for d, values in sorted(daily.items())]
-    return dict(rows=rows, trend=trend, controls=CHECKS, admin=is_admin(user), at=now)
+    return dict(rows=rows, schedule=schedule_info(db) if is_admin(user) else None, trend=trend, controls=CHECKS, admin=is_admin(user), at=now)
+
+
+def schedule_info(db):
+    from ..models import BaselineSchedule
+    schedule = db.get(BaselineSchedule, 1)
+    if not schedule:
+        return {"hours": 0}
+    return dict(hours=schedule.hours, targets=schedule.targets,
+                next=utc(schedule.next_at) if schedule.next_at else None,
+                last=utc(schedule.last_at) if schedule.last_at else None)
+
+
+def tick(db, now):
+    from ..models import BaselineSchedule
+    row = db.scalar(select(BaselineSchedule).where(
+        BaselineSchedule.id == 1, BaselineSchedule.hours > 0, BaselineSchedule.next_at <= now
+    ).with_for_update(skip_locked=True))
+    if not row:
+        return None, []
+    key, targets = queue(db, now)
+    row.last_at, row.targets = now, len(targets)
+    row.next_at = now + timedelta(hours=row.hours)
+    db.execute(delete(BaselineSample).where(BaselineSample.observed_at < now - timedelta(days=30)))
+    db.commit()
+    return key, targets
+
+
+async def monitor(stop):
+    import asyncio
+    import logging
+    from ..db import SessionLocal
+    from .background import run_blocking
+    from .jobs import push_job_to_agents
+
+    def execute():
+        with SessionLocal() as db:
+            return tick(db, datetime.now(timezone.utc))
+
+    while not stop.is_set():
+        # Start after a short grace period for DB and agent reconnects.
+        try:
+            await asyncio.wait_for(stop.wait(), 30)
+            return
+        except asyncio.TimeoutError:
+            pass
+        try:
+            key, targets = await run_blocking(execute)
+            if targets:
+                await push_job_to_agents(agent_ids=targets, job_payload_builder=lambda aid: {"job_id": key})
+        except Exception:
+            logging.getLogger(__name__).exception("Security baseline scheduler failed")
+
+
+def notifications(db, now, agents):
+    if not agents:
+        return []
+    recent = select(BaselineSample.host_id, func.max(BaselineSample.observed_at).label("at")).group_by(
+        BaselineSample.host_id).subquery()
+    rows = db.execute(select(Host, BaselineSample).join(recent, recent.c.host_id == Host.id)
+                      .join(BaselineSample, (BaselineSample.host_id == Host.id) &
+                            (BaselineSample.observed_at == recent.c.at)).where(Host.agent_id.in_(agents)))
+    exceptions = set(db.execute(select(BaselineException.host_id, BaselineException.control)
+                                .where(BaselineException.until > now)).all())
+    notices = []
+    failures = last_failures(db, agents)
+    for host, sample in rows:
+        failure = failures.get(host.agent_id)
+        if failure and utc(failure) > utc(sample.observed_at):
+            continue
+        failures.pop(host.agent_id, None)
+        stale = utc(sample.observed_at) <= now - timedelta(hours=36)
+        failed = [CHECKS[k] for k, v in sample.checks.items() if v == "fail" and (host.id, k) not in exceptions]
+        if not stale and not failed:
+            continue
+        key = f"baseline:{sample.id}:{'stale' if stale else len(failed)}"
+        notices.append(dict(id=key, dedupe_key=key, kind="baseline", severity="warn",
+                            ts=utc(sample.observed_at).isoformat(),
+                            title=f"{host.hostname} · " + ("Baseline overdue" if stale else f"{len(failed)} baseline failures"),
+                            detail="Run a new Compliance scan." if stale else " · ".join(failed)))
+    if failures:
+        for host in db.scalars(select(Host).where(Host.agent_id.in_(list(failures)))):
+            at = utc(failures[host.agent_id]).isoformat()
+            key = f"baseline:{host.id}:failed:{at}"
+            notices.append(dict(id=key, dedupe_key=key, kind="baseline", severity="warn", ts=at,
+                                title=f"{host.hostname} · Baseline scan failed",
+                                detail="Review the job log and run a new Compliance scan."))
+    return notices

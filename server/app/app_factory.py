@@ -419,6 +419,8 @@ async def lifespan(app: FastAPI):
     # Bound automatic metrics job history independently of interactive requests.
     from .services.job_retention import job_retention_loop
     retention_task = asyncio.create_task(job_retention_loop(stop_event))
+    from .services.baseline import monitor
+    baseline_task = asyncio.create_task(monitor(stop_event))
 
     telemetry_task = None
     if settings.fleet_telemetry_enabled:
@@ -429,7 +431,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         stop_event.set()
-        tasks = [task, retention_task]
+        tasks = [task, retention_task, baseline_task]
         if digest_task is not None:
             tasks.append(digest_task)
         if intel_task is not None:

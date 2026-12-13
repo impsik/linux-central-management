@@ -51,7 +51,9 @@ def edit_exception(body: ExceptionEdit, request: Request, db: Session = Depends(
         latest = db.scalar(select(BaselineSample).where(BaselineSample.host_id == host.id,
                            BaselineSample.observed_at > now - timedelta(hours=36))
                            .order_by(BaselineSample.observed_at.desc()).limit(1))
-        if not latest or latest.checks.get(body.control) != "fail":
+        failure = baseline.last_failures(db, [body.agent]).get(body.agent)
+        if (not latest or latest.checks.get(body.control) != "fail" or
+                (failure and baseline.utc(failure) > baseline.utc(latest.observed_at))):
             raise HTTPException(409, "A fresh failed check is required")
         if exc and baseline.utc(exc.until) > now:
             raise HTTPException(409, "Exception already active")
@@ -89,3 +91,25 @@ def export(request: Request, start: datetime, end: datetime, signed: bool = True
     db.commit()
     return Response(data, media_type="application/zip" if signed else "application/x-ndjson",
                     headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control":"no-store"})
+
+
+class Interval(BaseModel):
+    hours: int = Field(strict=True)
+
+
+@router.post("/schedule")
+def schedule(body: Interval, request: Request, db: Session = Depends(get_db), user=Depends(require_admin_user)):
+    from ..models import BaselineSchedule
+    from ..services.audit import log_event
+    if body.hours not in (0, 1, 6, 12, 24):
+        raise HTTPException(422, "Unsupported interval")
+    row = db.scalar(select(BaselineSchedule).where(BaselineSchedule.id == 1).with_for_update())
+    if not row:
+        row = BaselineSchedule(id=1)
+        db.add(row)
+    row.hours = body.hours
+    row.next_at = datetime.now(timezone.utc) if body.hours else None
+    log_event(db, action="baseline.schedule", actor=user, request=request, target_type="schedule",
+              target_name="Security baseline", meta={"hours": body.hours})
+    db.commit()
+    return baseline.schedule_info(db)

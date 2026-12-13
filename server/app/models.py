@@ -725,3 +725,12 @@ class BaselineException(Base):
     reason = Column(String(240), nullable=False)
     actor = Column(String, nullable=False)
     until = Column(DateTime(timezone=True), nullable=False)
+
+
+class BaselineSchedule(Base):
+    __tablename__ = "baseline_schedule"
+    id = Column(Integer, primary_key=True)
+    hours = Column(Integer, nullable=False, default=0)
+    next_at = Column(DateTime(timezone=True))
+    last_at = Column(DateTime(timezone=True))
+    targets = Column(Integer)

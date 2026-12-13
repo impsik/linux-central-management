@@ -57,6 +57,9 @@ def _read_template(name: str) -> str:
 
 def _render_template_with_nonce(name: str, request: Request) -> str:
     html = _read_template(name)
+    if name == "index.html":
+        html = html.replace("__SETTINGS_ICON__", _read_template("settings-icon.svg"))
+        html = html.replace("__COMPLIANCE_PANEL__", _read_template("compliance.html"))
     html = html.replace("__ASSET_VERSION__", ASSET_VERSION)
     html = html.replace("__APP_VERSION__", APP_VERSION)
     nonce = getattr(getattr(request, "state", None), "csp_nonce", None)

@@ -10,7 +10,7 @@ infrastructure. A Go `fleet-agent` service runs on each managed host.
 The web interface currently displays the name **Linux Guardian**; it is the UI
 of this project.
 
-**Version: 1.9.0.** Start with a pilot fleet and validate the operations you
+**Version: 2.0.0.** Start with a pilot fleet and validate the operations you
 need on your distributions before broader deployment. See the
 [changelog](CHANGELOG.md) and [distribution support](#linux-distribution-support).
 
@@ -18,6 +18,10 @@ need on your distributions before broader deployment. See the
 [Latest release](https://github.com/impsik/linux-central-management/releases/latest) ·
 [Installation guide](docs/installation.md) ·
 [Report an issue](https://github.com/impsik/linux-central-management/issues)
+
+**New in 2.0** · [Security compliance](docs/compliance.md) adds six read-only
+Linux checks, scheduled scans, change history, expiring exceptions and
+independently verifiable signed audit reports.
 
 ## Why use Linux Central Management?
 
