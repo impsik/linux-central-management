@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -10,7 +11,10 @@ import time
 
 def digest(path):
     with path.open("rb") as src:
-        return hashlib.file_digest(src, "sha256").hexdigest()
+        checksum = hashlib.sha256()
+        for block in iter(lambda: src.read(1024 * 1024), b""):
+            checksum.update(block)
+        return checksum.hexdigest()
 
 
 def verify(path, revision, image="postgres:16"):
@@ -24,8 +28,9 @@ def verify(path, revision, image="postgres:16"):
                               stderr=subprocess.PIPE, **kwargs).stdout.decode().strip()
 
     docker("run", "-d", "--network=none", "--name", name, "--memory=1g", "--pids-limit=180",
-           "--security-opt=no-new-privileges", "-e", "POSTGRES_PASSWORD=" + secrets.token_urlsafe(),
-           "-e", "POSTGRES_DB=checkdb", image)
+           "--security-opt=no-new-privileges", "-e", "POSTGRES_PASSWORD",
+           "-e", "POSTGRES_DB=checkdb", image,
+           env={**os.environ, "POSTGRES_PASSWORD": secrets.token_urlsafe()})
     try:
         for _ in range(90):
             try:

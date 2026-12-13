@@ -109,7 +109,7 @@ Complete the preparation for your admin node's operating system, then follow
 ### Ubuntu / Debian
 
 On APT-based admin nodes, `install.sh` installs the required packages, including
-Docker, an available Docker Compose package, Python, OpenSSL, Ansible, and Go.
+Docker, Compose, Python with cryptography and OpenSSL. Optional SSH workflows also need Ansible and may require Go.
 Package availability depends on the operating-system version and configured
 repositories. The installer also installs nginx when that option is selected.
 
@@ -118,73 +118,24 @@ The DNF preparation below is for Red Hat-family admin nodes.
 
 ### Red Hat / Rocky Linux / AlmaLinux
 
-On Red Hat, Rocky Linux, AlmaLinux, and other `dnf`-based systems, install the
-required packages manually before running `install.sh`. The installer installs
-OS packages automatically only on `apt`-based systems.
+The installer uses DNF on RHEL, Rocky Linux, AlmaLinux and Oracle Linux 9/10,
+CentOS Stream 9/10, Fedora and Amazon Linux 2023. A recognized family does
+not guarantee availability of every upstream package. RHEL needs entitled
+BaseOS and AppStream repositories or an equivalent managed mirror.
+Check `sudo dnf repolist --enabled` before installation.
 
-Remove Docker packages that conflict with Docker CE:
+If Docker and its Compose plugin are missing, setup uses Docker CE stable
+for the matching RHEL, CentOS or Fedora major release. It verifies the
+signing key fingerprint before importing it. Amazon Linux uses the native
+Docker package and a checksum-pinned Compose plugin. Conflicting packages
+are left for the administrator to resolve. No Docker group membership is needed.
 
-```bash
-sudo dnf remove -y \
-  docker \
-  docker-client \
-  docker-client-latest \
-  docker-common \
-  docker-latest \
-  docker-latest-logrotate \
-  docker-logrotate \
-  docker-engine \
-  podman \
-  runc
-```
-
-Install the repository helper and add Docker's official repository:
-
-```bash
-sudo dnf install -y dnf-plugins-core
-
-sudo dnf config-manager --add-repo \
-  https://download.docker.com/linux/rhel/docker-ce.repo
-```
-
-Install the application prerequisites:
-
-```bash
-sudo dnf install -y \
-  git \
-  curl \
-  ca-certificates \
-  python3 \
-  openssl \
-  docker-ce \
-  docker-ce-cli \
-  containerd.io \
-  docker-buildx-plugin \
-  docker-compose-plugin
-
-sudo systemctl enable --now docker
-sudo usermod -aG docker "$USER"
-```
-
-Install `ansible-core` and `golang` on the Master if you plan to attach hosts
-over SSH. SSH agent updates require `ansible-core` to read saved inventory.
-
-Log out and back in after adding the current user to the `docker` group, or
-start a new group-aware shell with `newgrp docker`. Confirm that Docker works
-before continuing:
-
-```bash
-docker version
-docker compose version
-```
-
-If you want the installer to configure nginx, install nginx on the admin node
-before running `install.sh`: the installer cannot install it automatically on
-systems without APT. Alternatively, choose `no` when asked to install and
-configure nginx, then configure your existing reverse proxy using the
-[reverse proxy instructions](#reverse-proxy-choices).
-
-Continue to the common setup below.
+Managed nginx on SELinux hosts enables `httpd_can_network_connect` for
+outbound proxy connections and labels the default HTTPS key and certificate.
+This boolean affects all confined HTTP servers on the node. Choose an external
+proxy to manage this policy yourself. On first install active firewalld (default zone) or UFW
+allows inbound TCP/443 unless `FLEET_OPEN_HTTPS=false` is set. Updates preserve existing rules by default. Setup leaves
+SSH rules untouched. For custom PKI paths check the SELinux context manually.
 
 ### Common Setup: SSH, Installer and First Login
 
@@ -196,15 +147,15 @@ admin node.
 Run the installer on the server that will host the web UI:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh | sh
+curl --proto '=https' -fL -o install.sh https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh
+# Review the downloaded installer before running it.
+sh install.sh
 ```
 
 The installer first checks the admin node before installing packages, updating
 the checkout, or writing configuration. It checks Linux/systemd, root or sudo
 access, required tools, conflicting ports, hostname resolution, the Git
-repository/ref, and Docker Hub connectivity. On APT-based systems, missing
-application prerequisites are installed after these checks pass; other systems
-must be prepared manually. Package-source access is checked during dependency
+repository/ref, and Docker Hub connectivity. The installer also checks for 1,500,000 KiB of RAM and 5,000,000 KiB free under `/var/lib`. Allow more space for large databases and Docker builds. Package-source access is checked during dependency
 installation.
 
 To run only the preflight checks from a checkout:
@@ -216,7 +167,7 @@ To run only the preflight checks from a checkout:
 For a downloaded installer, pass the option to `sh`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh | sh -s -- --check
+sh install.sh --check
 ```
 
 If you already copied or prepared the application checkout on the admin node,
@@ -238,11 +189,37 @@ installation. Configure DNS or a hosts entry on the browser machine as well.
 After preflight passes, the installer prepares TLS, applies database migrations
 and starts the application with Docker Compose.
 
+#### Automatic startup after a reboot
+
+Docker restores the PostgreSQL and portal containers when the admin node
+boots. Compose waits for a healthy database during installation. On reboot
+Docker can start both containers together, so the portal also waits for a
+writable PostgreSQL connection before running migrations and serving requests.
+If the database remains unavailable for two minutes, the startup check exits
+and Docker retries.
+
+For an existing installation, [upgrade the portal](#update-an-existing-installation)
+to apply the new container settings. A reboot alone keeps the old settings.
+Check both services with `cd deploy/docker && sudo docker compose ps`.
+Both should report `healthy`. The `unless-stopped` policy respects a manual
+stop. After `docker compose stop` or `docker compose down`, run
+`sudo docker compose up -d` from that directory to bring the stack back.
+
 #### Installer questions
+
+Running `./install.sh` in a terminal opens a menu with hardware information,
+setup, maintenance and resume options as applicable. Set `INSTALL_MENU=text`
+to force the numbered menu. For automation, pass explicit switches.
+
+For a new portal, `./install.sh --express` prompts only for the address,
+admin username and password. It uses nginx and leaves Console disabled.
+`./install.sh --upgrade` requires an existing deployment and uses the saved
+address, proxy and Console settings. The terminal progress bar counts completed
+stages. Long builds can take several minutes.
 
 The standard installation asks for these settings:
 
-1. **Application hostname** — without `https://` or a path; default `fleet.local`.
+1. **Application hostname** — without `https://` or a path; defaults to the detected IPv4 address. Confirm it is reachable by agents.
 2. **HTTPS setup** — let the installer configure nginx (the default for new
    installations), or choose `no` to use an existing reverse proxy.
 3. **Admin account** — username and password. A blank password generates a
@@ -269,8 +246,13 @@ For additional options:
 ./install.sh --advanced
 ```
 
+The bootstrap account is created only when absent. Change an existing account's
+password in the portal. The installer never prints a password you enter.
+
 Advanced mode includes server IP and CA-path questions and explicit secret-rotation
-choices. To opt in to SSH attachment during installation, set `ATTACH_HOSTS` and
+choices. Rotating the bundled PostgreSQL password also updates the generated
+connection URL. Custom database connections keep their own credentials.
+To opt in to SSH attachment during installation, set `ATTACH_HOSTS` and
 optionally `ANSIBLE_USER` in either mode. Rotating agent or terminal tokens
 requires redeploying affected agents. Rotating the MFA key can invalidate enrollments.
 
@@ -610,16 +592,92 @@ Run the installed copy of the installer on the admin node:
 
 ```bash
 cd ~/linux-central-management
-./install.sh
+./install.sh --upgrade
 ```
+
+### Check the release and recovery point
+
+From a checkout with the new installer, run these independent commands as needed.
+
+```bash
+./install.sh --check-updates
+./install.sh --doctor
+./install.sh --backup
+```
+
+The version check compares the checkout version with GitHub's latest stable
+release. Diagnostics check the running server's database schema, HTTPS response,
+certificate lifetime and signing keys, and summarize recent agent heartbeats.
+They do not change the configuration.
+
+For the bundled database, the installer creates a recovery point before
+changing portal settings on upgrade. The database must be running. It restores
+a custom-format dump to an isolated PostgreSQL container with no network,
+checks the migration revision and queries the host and job tables. Failed
+verification stops the upgrade. Fix the issue and use `--resume`.
+
+The root-only directory `/var/backups/linux-guardian` stores authenticated
+AES-256-GCM `.gdb` snapshots containing the database, deployment settings,
+Compose file, CA and signing material. Keep an independent off-host copy and
+escrow `/etc/linux-guardian/recovery/key` separately. Losing this key makes
+the archives unreadable. Run `./install.sh --backup` immediately to create
+the first snapshot and key. Earlier `verified-*` directories are unencrypted
+and require separate protection.
+
+Bundled deployments enable `linux-guardian-backup.timer` at 03:45 host
+time with up to 15 minutes of jitter. The last seven successful daily copies
+are retained. Manual and upgrade points and tagged rollback images require
+manual retention management. Set `FLEET_DAILY_BACKUP=false` during setup
+or upgrade to disable the timer.
+
+- `./install.sh --doctor` checks the WebSocket handshake and the timer,
+  and warns about low space and missing recent backups.
+- `./install.sh --support-bundle` writes only check names and outcomes to a
+  private archive in the current directory. Review before sharing.
+- `./install.sh --repair` starts Docker and the database, then rebuilds
+  the portal from the current checkout. Review local edits first.
+- `./install.sh --rollback` reverts the application image and settings
+  from the latest upgrade point while keeping the live database. Failed
+  upgrades attempt this automatically after a verified snapshot and before
+  HTTPS readiness. A changed migration revision blocks automatic rollback.
+  The source checkout stays at the target version.
+- `./install.sh --list-backups` lists snapshot filenames. Use
+  `./install.sh --restore FILENAME` on the same host and checkout path,
+  with the database running and the saved Docker image still available.
+  This is a local recovery tool. It needs the original key, Compose project
+  and PKI layout. It verifies a separate database before switching and leaves
+  the former database as `guardian_saved_…`. Review writes since the backup
+  before confirming. The portal is stopped during the switch.
+- `./install.sh --uninstall` backs up the running portal, removes Compose
+  containers and an unchanged managed proxy site, then disables the timer.
+  Volumes, keys, settings, packages, firewall changes and backups remain.
+  Restore and uninstall require confirmation or an explicit `--yes`.
+
+For a custom `DATABASE_URL`, set `FLEET_BACKUP_HOOK` to the absolute path of
+a program that backs up and verifies the external database, portal configuration
+and keys. It runs under the invoking account in `deploy/docker`. A nonzero exit
+stops installation. Only use a trusted program.
+
+### Select the application version
+
+Use `--version vX.Y.Z` for a specific tag or `--channel development` to follow
+`main`. The default for the official repository is `--channel stable`. It
+resolves GitHub's latest release over HTTPS and stops on an invalid response.
+Use `--channel preview` for a published prerelease. Tagged downloads
+require a matching commit SHA and GitHub's verified commit signature via
+the GitHub API. This trusts GitHub. To require an independently pinned
+OpenPGP signer instead, import the signing key and set
+`FLEET_SIGNER_FINGERPRINT` to the full signing fingerprint of a signed
+annotated tag. Unsigned or unverifiable tags stop installation. Development
+branches and `--local-checkout` rely on your own source review.
 
 The update process is the same whether `install.sh` is started inside the
 repository or downloaded again with `curl`. For an existing checkout it:
 
 1. checks that tracked files have no local modifications;
 2. runs `git fetch origin --prune`;
-3. checks out the configured ref (`main` by default);
-4. runs `git pull --ff-only origin main`;
+3. fetches the configured release tag or development branch;
+4. checks out a detached release tag or fast-forwards the branch;
 5. when new commits were downloaded, restarts once using the updated
    `install.sh`;
 6. preserves existing configuration and secrets; rotation is offered only in
@@ -646,10 +704,10 @@ the private key with mode `0600`. The directory is mounted read-only at
 old `/root/.ssh` path to the new mount path. The default installation uses
 HTTPS and mounts an empty SSH directory.
 
-For example, update both the Master and its registered agents from `cleanup`:
+To update the portal and queue signed upgrades for registered agents from the stable release, run
 
 ```bash
-UPDATE_AGENTS=true INSTALL_REF=cleanup ./install.sh
+UPDATE_AGENTS=true ./install.sh --channel stable
 ```
 
 ### Agent updates over HTTPS
@@ -731,7 +789,7 @@ An active process check does not prove application compatibility; failed agents
 are never reported as updated. Custom binary paths and inactive agent services
 are left unchanged and reported for review.
 
-To update only the Master, use `INSTALL_REF=cleanup ./install.sh`.
+To update only the portal, run `./install.sh --channel stable`.
 Set `AGENT_UPDATE_WORKERS=1` for sequential agent updates (maximum: 16).
 
 If tracked files contain local changes, the installer stops before updating.
@@ -741,12 +799,17 @@ hard reset or silently overwrites local work.
 To update from another directory, the download command is also supported:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh | sh
+curl --proto '=https' -fL -o install.sh https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh
+# Review the downloaded installer before running it.
+sh install.sh
 ```
 
 Existing secrets and the internal CA are preserved unless rotation is
-explicitly selected. Keeping the same CA allows application and agent terminal
-certificates to be renewed without changing trust stores.
+explicitly selected. Newly issued Console certificates use a separate CA.
+Upgrades from a shared issuer retain the old public CA in the Console trust
+bundle for existing agents. The portal CA private key is excluded from the
+enrollment mount. After all old Console certificates have been renewed, clear
+`FLEET_LEGACY_TERMINAL_CA` in the root `.env` and rerun the installer.
 
 ## Non-interactive Defaults
 
@@ -770,7 +833,7 @@ also be supplied through environment variables.
 - `AGENT_UPDATE_WORKERS` — concurrent SSH updates, default `4` (range 1–16);
 - `INSTALL_DIR` — repository/install directory, defaulting to
   `~/linux-central-management`;
-- `INSTALL_REF` — Git branch or ref to install, defaulting to `main`;
+- `INSTALL_REF` — explicit Git ref, overriding automatic stable selection;
 - `REPO_URL` — Git URL for a new clone, defaulting to
   `https://github.com/impsik/linux-central-management.git`. The installer uses
   the existing checkout's `origin` for updates. An SSH remote requires a Git key.
@@ -819,7 +882,7 @@ curl -fsSL https://raw.githubusercontent.com/impsik/linux-central-management/mai
 
 The bootstrap admin password is still generated securely when no existing
 password is configured. The installer displays a newly generated password in
-its final summary. Browser terminal access remains an explicit opt-in in the
+its final summary only on an interactive terminal. Browser terminal access remains an explicit opt-in in the
 standard installer and is not enabled by non-interactive defaults.
 
 Review `install.sh` before unattended production use. Secret rotation and host
@@ -866,3 +929,28 @@ backed up securely and must not be copied to managed hosts.
 
 Additional deployment guidance is available in
 [`docs/security-baseline.md`](security-baseline.md).
+
+## Testing the installer on disposable VMs
+
+Edit the modules under `installer/`. Run `python3 scripts/build-installer.py`
+and commit the generated `install.sh`. CI checks that the download matches.
+
+On a dedicated x86-64 KVM host with libvirt, virt-install, cloud-localds,
+OpenSSH, Git and qemu-img, supply local trusted qcow2 images. Use an isolated
+DHCP network with outbound HTTPS. The default libvirt network is `default`.
+Each image needs cloud-init with NoCloud, sudo and an SSH server.
+The harness starts one transient VM at a time and uses a separate writable
+overlay with an ephemeral, pinned SSH host key.
+
+~~~bash
+VM_DISK_DIR=/var/lib/libvirt/images VM_NETWORK=default \
+  scripts/test-installer-vms.sh /images/ubuntu.qcow2 /images/rocky.qcow2
+~~~
+
+By default the test installs the committed HEAD, reruns the upgrade path,
+and reboots the VM. It verifies both containers recover automatically, checks
+HTTPS login, the database probe and CA keys, exercises daily recovery and rolls
+back. Set `FROM_REF` to a previous commit with `--express` and `--doctor`
+support to test a cross-version upgrade. Use `VM_FIRMWARE=bios` for
+BIOS-only images. Run from a reviewed checkout. Do not supply production
+disks. The harness disables usage reporting on test portals.

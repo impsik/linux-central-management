@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_DB: fleet
       POSTGRES_USER: fleet
@@ -12,11 +13,12 @@ services:
     volumes:
       - fleet_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL","pg_isready -U fleet -d fleet"]
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U fleet -d fleet"]
       interval: 5s
       timeout: 3s
       retries: 20
   server:
+    restart: unless-stopped
     build:
       context: ../..
       dockerfile: server/Dockerfile
@@ -109,6 +111,22 @@ services:
       HIGH_RISK_APPROVAL_ENABLED: ${HIGH_RISK_APPROVAL_ENABLED:-true}
       HIGH_RISK_APPROVAL_ACTIONS: ${HIGH_RISK_APPROVAL_ACTIONS:-dist-upgrade,security-campaign}
 
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client, json, sys
+          conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=3)
+          conn.request("GET", "/health")
+          response = conn.getresponse()
+          data = json.load(response)
+          sys.exit(0 if response.status == 200 and data.get("service") == "fleet-server" and data.get("ok") is True else 1)
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy

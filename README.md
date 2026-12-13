@@ -10,7 +10,7 @@ infrastructure. A Go `fleet-agent` service runs on each managed host.
 The web interface currently displays the name **Linux Guardian**; it is the UI
 of this project.
 
-**Version: 2.0.0.** Start with a pilot fleet and validate the operations you
+**Development version 2.5.0.** Start with a pilot fleet and validate the operations you
 need on your distributions before broader deployment. See the
 [changelog](CHANGELOG.md) and [distribution support](#linux-distribution-support).
 
@@ -40,9 +40,8 @@ independently verifiable signed audit reports.
 
 Use a Linux admin node with systemd, root or sudo access, and a hostname that
 both your browser and managed hosts can resolve. The application uses Docker
-Compose and PostgreSQL. APT-based systems can install prerequisites through the
-installer; **Red Hat-family admin nodes require
-[manual preparation](docs/installation.md#red-hat--rocky-linux--almalinux)**.
+Compose and PostgreSQL. The installer prepares APT and
+[supported DNF hosts](docs/installation.md#red-hat--rocky-linux--almalinux).
 Review [requirements and sizing](docs/installation.md#requirements) first.
 
 ### 1. Install the admin node
@@ -58,17 +57,32 @@ the data sent and how to opt out after installation.
 ```bash
 git clone https://github.com/impsik/linux-central-management.git
 cd linux-central-management
-sh install.sh --check --local-checkout
-sh install.sh --local-checkout
+sh install.sh --check --express
+sh install.sh --express
 ```
+
+To run this development version before release, add `--local-checkout` to
+both commands. In a terminal, `./install.sh` also offers a menu. The installer
+enables [daily encrypted backups](docs/installation.md#check-the-release-and-recovery-point)
+for bundled PostgreSQL. Keep the recovery key in a separate secure location.
+
+Express setup offers the detected IPv4 address, sets up HTTPS with nginx,
+and leaves browser Console access off. Use `--advanced` to choose another
+reverse proxy or enable Console. For an existing installation, run
+`./install.sh --upgrade`.
+
+By default, the installer selects the latest stable GitHub release. Use
+`--local-checkout` with both commands to install the checkout exactly as
+reviewed. See [version selection and verified upgrade backups](docs/installation.md#check-the-release-and-recovery-point)
+for `--version`, `--check-updates`, `--backup` and `--doctor`.
 
 On systems without Git, download the script and review it before running it.
 The installer can install Git on supported APT-based admin nodes.
 
 ```bash
 curl --proto '=https' -fL -o install.sh https://raw.githubusercontent.com/impsik/linux-central-management/main/install.sh
-sh install.sh --check
-sh install.sh
+sh install.sh --check --express
+sh install.sh --express
 ```
 
 The installer checks prerequisites, asks for the hostname and setup choices,
@@ -187,7 +201,7 @@ and RPM hosts.
 | Capability | APT / dpkg | RPM with DNF or YUM |
 |---|---|---|
 | Managed distributions | Ubuntu and Debian. The agent also recognizes Linux Mint, Pop!_OS, Kali Linux and 64-bit Raspberry Pi OS. | Red Hat Enterprise Linux (RHEL), Rocky Linux, AlmaLinux and Oracle Linux. The agent also recognizes Fedora, CentOS Stream and Amazon Linux. |
-| Admin-node installation | The [Ubuntu and Debian installer path](docs/installation.md#ubuntu--debian) can install prerequisites from the configured APT repositories. | Prepare Docker Engine, Compose and the required tools before running `install.sh`. See [admin-node requirements](docs/installation.md#requirements) and [RPM setup](docs/installation.md#red-hat--rocky-linux--almalinux). |
+| Admin-node installation | The [Ubuntu and Debian installer path](docs/installation.md#ubuntu--debian) can install prerequisites from the configured APT repositories. | The installer supports DNF setup on selected releases. See [admin-node requirements](docs/installation.md#requirements) and [RPM setup](docs/installation.md#red-hat--rocky-linux--almalinux). |
 | CVE data | Ubuntu OVAL for 20.04, 22.04, 24.04 and 26.04, Debian OVAL for 12 and 13, and Debian Security Tracker data for testing (forky) and unstable (sid). | Advisories from enabled repositories via DNF, DNF5 or YUM. Enable repositories that publish advisory metadata for the distribution. |
 | Full package upgrade | `apt-get dist-upgrade` | `dnf upgrade`, `dnf5 upgrade` or `yum upgrade` |
 

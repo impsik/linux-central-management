@@ -36,4 +36,4 @@ COPY server/alembic ./alembic
 
 EXPOSE 8000
 USER fleet
-CMD ["sh","-c","alembic upgrade head && exec uvicorn app.main:app --host ${SERVER_BIND_HOST:-0.0.0.0} --port 8000 --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh","-c","python -m app.wait_for_db && alembic upgrade head && exec uvicorn app.main:app --host ${SERVER_BIND_HOST:-0.0.0.0} --port 8000 --proxy-headers --forwarded-allow-ips='*'"]
