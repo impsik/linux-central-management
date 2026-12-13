@@ -716,3 +716,12 @@ class BaselineSample(Base):
     observed_at = Column(DateTime(timezone=True), nullable=False)
     checks = Column(JSON, nullable=False)
     __table_args__ = (Index("ix_baseline_host_time", "host_id", "observed_at"),)
+
+
+class BaselineException(Base):
+    __tablename__ = "baseline_exceptions"
+    host_id = Column(Uuid(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), primary_key=True)
+    control = Column(String(40), primary_key=True)
+    reason = Column(String(240), nullable=False)
+    actor = Column(String, nullable=False)
+    until = Column(DateTime(timezone=True), nullable=False)

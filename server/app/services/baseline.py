@@ -5,7 +5,7 @@ import re
 
 from sqlalchemy import select
 
-from ..models import BaselineSample, Host, Job, JobRun
+from ..models import BaselineException, BaselineSample, Host, Job, JobRun
 from .audit import log_event
 from .hosts import is_host_online
 from .jobs import create_job_with_runs
@@ -80,19 +80,37 @@ def overview(db, user, now):
     hosts = visible_hosts(db, user)
     ids = [h.id for h in hosts]
     pending = pending_scans(db)
-    records = {}
+    records, daily, exceptions = {}, {}, {}
+    for exc in db.scalars(select(BaselineException).where(
+            BaselineException.host_id.in_(ids), BaselineException.until > now)):
+        details = dict(until=utc(exc.until))
+        if is_admin(user):
+            details.update(reason=exc.reason, actor=exc.actor)
+        exceptions.setdefault(exc.host_id, {})[exc.control] = details
     samples = db.scalars(select(BaselineSample).where(BaselineSample.host_id.in_(ids),
                          BaselineSample.observed_at >= now - timedelta(days=30))
                          .order_by(BaselineSample.observed_at.desc()))
     for sample in samples:
-        records.setdefault(sample.host_id, sample)
+        day = utc(sample.observed_at).date().isoformat()
+        values = daily.setdefault(day, {})
+        if sample.host_id not in values:
+            values[sample.host_id] = sum(v == "pass" for v in sample.checks.values())
+        pair = records.setdefault(sample.host_id, [])
+        if len(pair) < 2:
+            pair.append(sample)
     rows = []
     for h in hosts:
-        latest = records.get(h.id)
+        history = records.get(h.id, [])
+        latest = history[0] if history else None
         fresh = latest and utc(latest.observed_at) > now - timedelta(hours=36)
         checks = latest.checks if fresh else dict.fromkeys(CHECKS, "unknown")
         rows.append(dict(agent=h.agent_id, host=h.hostname, ip=h.ip_address, os=f"{h.os_id} {h.os_version}",
                          online=is_host_online(h, now), supported=eligible(h), pending=h.agent_id in pending,
                          at=utc(latest.observed_at) if latest else None, stale=bool(latest and not fresh),
-                         checks=checks))
-    return dict(rows=rows, controls=CHECKS, admin=is_admin(user), at=now)
+                         checks=checks, exceptions=exceptions.get(h.id, {}),
+                         passed=sum(v == "pass" for v in checks.values()),
+                         changed={k: history[1].checks[k] for k, v in checks.items()
+                                  if fresh and len(history) > 1 and history[1].checks[k] != v}))
+    trend = [dict(day=d, hosts=len(values), passed=sum(values.values()), total=len(values)*len(CHECKS))
+             for d, values in sorted(daily.items())]
+    return dict(rows=rows, trend=trend, controls=CHECKS, admin=is_admin(user), at=now)

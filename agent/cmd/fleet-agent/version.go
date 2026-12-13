@@ -2,4 +2,4 @@
 
 package main
 
-const AgentVersion = "1.7.0"
+const AgentVersion = "1.8.0"

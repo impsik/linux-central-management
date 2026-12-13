@@ -1,6 +1,8 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -24,3 +26,45 @@ async def scan(request: Request, agent: str | None = None, db: Session = Depends
     if targets:
         await push_job_to_agents(agent_ids=targets, job_payload_builder=lambda aid: {"job_id": key})
     return {"job_id": key, "queued": len(targets)}
+
+
+class ExceptionEdit(BaseModel):
+    agent: str = Field(min_length=1, max_length=160)
+    control: str
+    reason: str = Field(min_length=1, max_length=240)
+    days: int = Field(ge=0, le=90, strict=True)
+
+
+@router.post("/exceptions")
+def edit_exception(body: ExceptionEdit, request: Request, db: Session = Depends(get_db),
+                   user=Depends(require_admin_user)):
+    from ..models import BaselineException, BaselineSample, Host
+    from ..services.audit import log_event
+    now = datetime.now(timezone.utc)
+    if body.control not in baseline.CHECKS or not body.reason.strip():
+        raise HTTPException(422, "Select a check and supply a reason")
+    host = db.scalar(select(Host).where(Host.agent_id == body.agent).with_for_update())
+    if not host:
+        raise HTTPException(404, "Host not found")
+    exc = db.get(BaselineException, (host.id, body.control))
+    if body.days:
+        latest = db.scalar(select(BaselineSample).where(BaselineSample.host_id == host.id,
+                           BaselineSample.observed_at > now - timedelta(hours=36))
+                           .order_by(BaselineSample.observed_at.desc()).limit(1))
+        if not latest or latest.checks.get(body.control) != "fail":
+            raise HTTPException(409, "A fresh failed check is required")
+        if exc and baseline.utc(exc.until) > now:
+            raise HTTPException(409, "Exception already active")
+        until = now + timedelta(days=body.days)
+        db.merge(BaselineException(host_id=host.id, control=body.control, actor=user.username,
+                                   reason=body.reason.strip(), until=until))
+    else:
+        if not exc:
+            raise HTTPException(404, "Exception not found")
+        db.delete(exc)
+        until = None
+    log_event(db, action="baseline.exception.grant" if until else "baseline.exception.revoke",
+              actor=user, request=request, target_type="host", target_id=host.agent_id, target_name=host.hostname,
+              meta={"control": body.control, "reason": body.reason.strip(), "until": until.isoformat() if until else None})
+    db.commit()
+    return {"until": until}
