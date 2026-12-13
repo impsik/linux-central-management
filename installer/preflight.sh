@@ -40,7 +40,13 @@ preflight() {
   for tool in curl timeout getent ss; do
     have "$tool" || preflight_fail "Missing $tool. Install curl, coreutils, libc utilities and iproute2 (iproute on RPM systems), then rerun."
   done
-  if ! uses_apt; then
+  ram_kb="$(awk "/MemTotal/ {print \$2}" /proc/meminfo)"
+  free_kb="$(df -Pk /var/lib | awk \x27END {print $4}\x27)"
+  [ "$ram_kb" -ge 1500000 ] || preflight_fail "At least 1.5 GB RAM is needed for the build."
+  [ "$free_kb" -ge 5000000 ] || preflight_fail "Free at least 5 GB under /var/lib for Docker and backups."
+  if ! uses_apt \&\& rpm_target >/dev/null; then
+    rpm_checks
+  elif ! uses_apt; then
     set -- git python3 openssl docker
     [ -z "$deploy_hosts" ] || set -- "$@" ansible go
     [ "$update_agents" != "ssh" ] || set -- "$@" ansible-inventory

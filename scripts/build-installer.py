@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-modules = ("common", "wizard", "preflight", "packages", "checkout", "database",
+modules = ("common", "wizard", "rpm", "preflight", "packages", "checkout", "database",
            "certificates", "progress", "upgrade", "agents", "signing", "releases",
            "recovery", "main")
 parser = argparse.ArgumentParser(description=__doc__)

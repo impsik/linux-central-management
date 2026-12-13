@@ -1,5 +1,9 @@
 install_packages() {
   if ! uses_apt; then
+    if rpm_target >/dev/null; then
+      run_logged "Installing DNF dependencies and Docker" install_rpm
+      return
+    fi
     info "Using the OS packages checked during preflight"
     return
   fi

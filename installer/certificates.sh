@@ -146,8 +146,10 @@ EOF
       sudo_cmd ln -s /etc/nginx/sites-available/fleet /etc/nginx/sites-enabled/fleet
     fi
   else
+    sed -i "s/ default_server//g;s/ _;/;/" "$work_dir/nginx-fleet"
     sudo_cmd install -m 0644 "$work_dir/nginx-fleet" /etc/nginx/conf.d/fleet.conf
   fi
+  configure_proxy_access
   sudo_cmd nginx -t
   sudo_cmd systemctl enable --now nginx
   sudo_cmd systemctl reload nginx
