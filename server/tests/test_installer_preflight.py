@@ -865,6 +865,7 @@ def test_standalone_clone_pins_tag_and_preserves_source_modes(installer, tmp_pat
 umask 022
 INSTALL_DIR=$PWD/install
 REPO_URL=$PWD/remote
+curl() { printf '{"sha":"%s","commit":{"verification":{"verified":true}}}' "$(git -C "$REPO_URL" rev-parse refs/tags/v2.0.1)"; }
 FLEET_HOSTNAME=example.test
 FLEET_SERVER_IP=192.0.2.1
 INSTALL_NGINX=yes

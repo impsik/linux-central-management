@@ -63,3 +63,25 @@ configure_daily() (
   fi
   set_env_value "$root_env" FLEET_DAILY_BACKUP "$daily"
 )
+
+uninstall_portal() (
+  [ "$yes" = true ] || { is_tty && confirm "Stop the portal and remove its managed site, retaining all data?" no; } || err "Uninstall cancelled"
+  acquire_lock
+  cd "$APP_DIR/deploy/docker"
+  backup_portal
+  docker_compose down
+  if [ -f /etc/systemd/system/linux-guardian-backup.timer ]; then
+    sudo_cmd systemctl disable --now linux-guardian-backup.timer
+  fi
+  if [ "$(get_env_value "$root_env" INSTALL_NGINX)" = true ]; then
+    if uses_apt; then site=/etc/nginx/sites-enabled/fleet; else site=/etc/nginx/conf.d/fleet.conf; fi
+    if [ -f "$site" ] && [ "$(sha256sum "$site" | awk '{print $1}')" = "$(get_env_value "$root_env" NGINX_SHA256)" ]; then
+      sudo_cmd unlink "$site"
+      sudo_cmd nginx -t
+      sudo_cmd systemctl reload nginx
+    else
+      warn "Unrecognized or edited proxy site retained. Review it manually."
+    fi
+  fi
+  info "Portal removed. Retained the checkout, database volume, keys, backups and system packages."
+)
