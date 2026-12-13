@@ -1431,6 +1431,8 @@ async def control_user(
 
     result = {"job_id": created.job_key, "status": "success"}
     if action_norm == "unlock":
+        from ..services.json_utils import loads_or
+
         details = loads_or(getattr(run, "stdout", None) or "", {})
         if isinstance(details, dict) and details.get("password_login_disabled") is True:
             result["password_login_disabled"] = True
