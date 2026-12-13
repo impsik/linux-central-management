@@ -202,7 +202,8 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
         .where(
             JobRun.agent_id == agent_id,
             JobRun.status == "running",
-            JobRun.started_at < cutoff,
+            or_(JobRun.started_at < cutoff,
+                (Job.job_type == "application-health") & (JobRun.started_at < now - timedelta(seconds=100))),
         )
         .order_by(JobRun.started_at.asc())
     )
@@ -220,7 +221,7 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
             continue
         if started_at.tzinfo is None:
             started_at = started_at.replace(tzinfo=timezone.utc)
-        if started_at >= cutoff:
+        if started_at >= cutoff and job_type != "application-health":
             continue
 
         retry_count = int(getattr(run, "retry_count", 0) or 0)

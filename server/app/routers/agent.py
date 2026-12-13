@@ -378,6 +378,10 @@ async def agent_next_job(agent_id: str, request: Request):
     # the source of truth.
     wake = await dispatcher.pop_job(agent_id, timeout=settings.agent_poll_timeout_seconds)
     if wake is not None:
+        # A restarted agent may still have an abandoned long poll. Do not claim
+        # durable work on a connection that can no longer receive the response.
+        if hasattr(request, "is_disconnected") and await request.is_disconnected():
+            return {"job": None}
         job_key = str((wake or {}).get("job_id") or "").strip() or None
         claimed = await run_blocking(_claim_next_agent_job, agent_id, request, job_key=job_key)
         if claimed is not None:
