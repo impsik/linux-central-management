@@ -160,6 +160,7 @@ wizard_choice() (
   space="$(df -Pk "$HOME" | awk 'END {printf "%.1f", $4/1048576}')"
   hardware="$(getconf _NPROCESSORS_ONLN) CPU  ·  $ram GiB RAM  ·  $space GiB free"
   title="Linux Guardian  |  $os  |  $(primary_ip)"
+  if [ -r "$directory/VERSION" ]; then title="$title  |  v$(cat "$directory/VERSION")"; fi
   if [ -f "$directory/deploy/docker/.env" ]; then
     set -- upgrade "Upgrade existing installation" doctor "System diagnostics" \
       backup "Create a verified backup" restore "Restore a backup" rollback "Roll back the application" \
@@ -365,7 +366,7 @@ install_packages() {
     compose_pkg="docker-compose"
   fi
 
-  set -- git curl openssh-client ca-certificates openssl python3
+  set -- git curl openssh-client ca-certificates openssl python3 python3-cryptography
   if ! have docker; then set -- "$@" docker.io; fi
   if ! sudo_cmd docker compose version >/dev/null 2>&1 && ! have docker-compose; then
     [ -n "$compose_pkg" ] || err "No Compose package found. Install the Docker Compose plugin and retry."
@@ -395,11 +396,13 @@ ensure_repo() {
     return
   fi
 
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=transfer.fsckObjects GIT_CONFIG_VALUE_0=true
   info "Cloning $REPO_URL to $INSTALL_DIR"
   mkdir -p "$(dirname "$INSTALL_DIR")"
   run_logged "Downloading application code" git clone --branch "$INSTALL_REF" "$REPO_URL" "$INSTALL_DIR"
   APP_DIR="$INSTALL_DIR"
-  if valid_release "$INSTALL_REF"; then
+  if valid_tag "$INSTALL_REF"; then
+    verify_release
     # clone --branch can also match a branch with the same name.
     run_logged "Selecting release tag" git -C "$APP_DIR" checkout --detach "refs/tags/$INSTALL_REF"
   fi
@@ -415,10 +418,12 @@ update_existing_checkout() {
     err "Tracked local changes found in $APP_DIR. Commit or stash them before updating."
   fi
 
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=transfer.fsckObjects GIT_CONFIG_VALUE_0=true
   previous_head="$(git -C "$APP_DIR" rev-parse HEAD)"
   run_logged "Checking repository updates" git -C "$APP_DIR" fetch origin --prune
-  if valid_release "$INSTALL_REF"; then
+  if valid_tag "$INSTALL_REF"; then
     run_logged "Fetching release" git -C "$APP_DIR" fetch origin "refs/tags/$INSTALL_REF:refs/tags/$INSTALL_REF"
+    verify_release
     run_logged "Selecting release" git -C "$APP_DIR" checkout --detach "refs/tags/$INSTALL_REF"
   else
     run_logged "Selecting installation branch" git -C "$APP_DIR" checkout "$INSTALL_REF"
@@ -878,6 +883,12 @@ install_exit_hint() {
   install_exit_status=$?
   if [ "$install_exit_status" -ne 0 ] && [ -f "$resume_file" ]; then
     warn "Installation stopped during: $(get_env_value "$resume_file" STAGE)"
+    if [ "${rollback_armed:-false}" = true ]; then
+      warn "Reverting the application without replacing the live database"
+      recover_portal "$recovery_point" || warn "Recovery incomplete. Inspect the database revision and logs before --restore $recovery_point."
+      set_env_value "$resume_file" NEED_BACKUP true
+      set_env_value "$resume_file" STACK_FINGERPRINT ""
+    fi
     warn "After correcting the problem, continue with: $APP_DIR/install.sh --resume"
   fi
 }
@@ -1081,6 +1092,7 @@ valid_release() {
 
 select_release() {
   [ "$local_checkout" != true ] || return 0
+  if [ "$INSTALL_REF" = @preview ]; then INSTALL_REF="$(preview_release)"; fi
   if [ -z "$INSTALL_REF_WAS_SET" ]; then
     case "${explicit_target:-false}:$REPO_URL" in
       true:*|*:https://github.com/impsik/linux-central-management.git)
@@ -1096,6 +1108,41 @@ select_release() {
   case "$INSTALL_REF" in -*|*..*|*[!a-zA-Z0-9./_-]*|"") err "Invalid installation ref" ;; esac
   info "Installation target: $INSTALL_REF"
 }
+
+preview_release() (
+  data="$(curl --proto '=https' -fsS --max-time 25 https://api.github.com/repos/impsik/linux-central-management/releases)" ||
+    err "Cannot read preview releases"
+  tag="$(printf '%s' "$data" | python3 -c '
+import json,sys
+print(next((r["tag_name"] for r in json.load(sys.stdin) if r["prerelease"] and not r["draft"]), ""))
+')"
+  valid_tag "$tag" || err "No supported preview release available"
+  printf '%s' "$tag"
+)
+
+valid_tag() {
+  case "$1" in *[!va-zA-Z0-9.-]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9][A-Za-z0-9.-]*)?$'
+}
+
+verify_release() (
+  valid_tag "$INSTALL_REF" || return 0
+  revision="$(git -C "$APP_DIR" rev-parse --verify "refs/tags/$INSTALL_REF^{commit}")"
+  if [ -n "${FLEET_SIGNER_FINGERPRINT:-}" ]; then
+    signature="$(git -C "$APP_DIR" verify-tag --raw "refs/tags/$INSTALL_REF" 2>&1)" || err "Invalid release tag signature"
+    printf '%s\n' "$signature" | awk -v key="$FLEET_SIGNER_FINGERPRINT" '
+      $1=="[GNUPG:]" && $2=="VALIDSIG" && $3==key {found=1} END {exit !found}' || err "Untrusted release signer"
+  else
+    data="$(curl --proto '=https' -fsS --max-time 25 "https://api.github.com/repos/impsik/linux-central-management/commits/$INSTALL_REF")" ||
+      err "Cannot verify release via GitHub"
+    printf '%s' "$data" | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+sys.exit(0 if r["sha"] == sys.argv[1] and r["commit"]["verification"]["verified"] is True else 1)
+' "$revision" || err "Release hash or GitHub commit signature verification failed"
+  fi
+  info "Verified release $INSTALL_REF ($revision)"
+)
 
 # --- installer/recovery.sh ---
 backup_portal() (
@@ -1120,11 +1167,59 @@ backup_portal() (
   saved_terminal="$(get_env_value "$root_env" FLEET_TERMINAL_CA_CERT)"
   saved_terminal="${saved_terminal:-$saved_ca}"
   info "Creating a private backup and rehearsing a restore in an isolated database"
-  sudo_cmd python3 -IB "$APP_DIR/installer/backup.py" "$database" "$server" \
-    "$saved_ca" "$saved_terminal" "$previous_revision"
+  kind="${1:-manual}"
+  if [ ! -f "$APP_DIR/installer/vault.py" ]; then
+    sudo_cmd python3 -IB "$APP_DIR/installer/backup.py" "$database" "$server" "$saved_ca" "$saved_terminal" "$previous_revision"
+    return
+  fi
+  point="$(sudo_cmd python3 -IB "$APP_DIR/installer/backup.py" "$database" "$server" \
+    "$saved_ca" "$saved_terminal" "$previous_revision" "$kind")"
+  if [ "$kind" = upgrade ]; then
+    case "$point" in upgrade-*.gdb) set_env_value "$resume_file" RECOVERY_POINT "$point" ;;
+      *) err "Backup did not return a recovery point" ;; esac
+  fi
+)
+
+list_backups() {
+  sudo_cmd find /var/backups/linux-guardian -maxdepth 1 -type f -name '*.gdb' -printf '%f\n'
+}
+
+recover_portal() (
+  cd "$APP_DIR/deploy/docker" || exit 1
+  database="$(docker_compose ps -q db)" || exit 1
+  [ -n "$database" ] || err "Start the database before restoring."
+  point="$1"
+  shift
+  sudo_cmd python3 -IB "$APP_DIR/installer/recover.py" "$point" "$database" "$@"
+)
+
+configure_daily() (
+  [ -f "$APP_DIR/installer/daily.py" ] || return 0
+  daily="${FLEET_DAILY_BACKUP:-$(get_env_value "$root_env" FLEET_DAILY_BACKUP)}"
+  if [ "${bundled_db:-true}" != true ]; then daily=false; fi
+  daily="${daily:-true}"
+  if [ "$daily" = true ]; then
+    cd "$APP_DIR/deploy/docker"
+    sudo_cmd python3 -IB "$APP_DIR/installer/daily.py" "$APP_DIR" "$(docker_compose ps -q db)" \
+      "$fleet_ca_cert" "$terminal_ca_cert" "$(git rev-parse HEAD)"
+    sudo_cmd systemctl daemon-reload
+    sudo_cmd systemctl enable --now linux-guardian-backup.timer
+    info "Daily encrypted backups enabled. Escrow /etc/linux-guardian/recovery/key separately after the first backup."
+  elif [ -f /etc/systemd/system/linux-guardian-backup.timer ]; then
+    sudo_cmd systemctl disable --now linux-guardian-backup.timer
+  fi
+  set_env_value "$root_env" FLEET_DAILY_BACKUP "$daily"
 )
 
 # --- installer/main.sh ---
+acquire_lock() {
+  if have flock && [ "${FLEET_INSTALL_REEXEC:-0}" != 1 ]; then
+    [ ! -L "$APP_DIR.install-lock" ] || err "Refusing a symbolic link for the installer lock"
+    exec 8>>"$APP_DIR.install-lock"
+    flock -n 8 || err "Another installer is already running for $APP_DIR"
+  fi
+}
+
 main() {
   say "Linux Guardian installer"
   say "----------------------------------"
@@ -1147,6 +1242,9 @@ main() {
   local_checkout=""
   express="${INSTALL_EXPRESS:-false}"
   upgrade_only="${INSTALL_UPGRADE_ONLY:-false}"
+  operation=""
+  snapshot=""
+  yes=false
   doctor=false
   backup_only=false
   check_updates=false
@@ -1155,6 +1253,13 @@ main() {
     option="$1"
     shift
     case "$option" in
+      --rollback|--list-backups|--restore|--repair|--uninstall|--support-bundle)
+        [ -z "$operation" ] || err "Choose one maintenance operation"
+        operation=$option
+        if [ "$operation" = --restore ] && [ "$#" -gt 0 ]; then
+          case "$1" in --*) ;; *) snapshot="$1"; shift ;; esac
+        fi ;;
+      --yes) yes=true ;;
       --express) express=true ;;
       --upgrade) upgrade_only=true ;;
       --doctor) doctor=true ;;
@@ -1167,8 +1272,9 @@ main() {
         INSTALL_REF_WAS_SET=true
         case "$option:$1" in
           --channel:stable) INSTALL_REF_WAS_SET="" ;;
+          --channel:preview) INSTALL_REF=@preview ;;
           --channel:development) INSTALL_REF=main ;;
-          --version:*) valid_release "$1" || err "Use --version vX.Y.Z"; INSTALL_REF="$1" ;;
+          --version:*) valid_tag "$1" || err "Use --version vX.Y.Z"; INSTALL_REF="$1" ;;
           *) err "Use --channel stable or --channel development" ;;
         esac
         shift ;;
@@ -1181,10 +1287,13 @@ main() {
         say "  --wizard    Interactive menu (automatic in a terminal with no options)"
         say "  --express   New portal with managed HTTPS and Console off"
         say "  --upgrade   Upgrade an existing portal, keeping its Console setting"
-        say "  --channel stable|development  Use the latest release (default) or main"
+        say "  --channel stable|preview|development  Use the latest release (default) or main"
         say "  --version vX.Y.Z  Pin an exact release tag"
         say "  --check-updates   Compare the local and published versions"
         say "  --doctor    Check an installed portal, TLS, migrations, keys and agents"
+        say "  --rollback  Revert the last upgrade without replacing the live database"
+        say "  --list-backups  List verified encrypted snapshots"
+        say "  --restore FILE  Restore an encrypted snapshot (confirm or pass --yes)"
         say "  --backup    Create and verify a local recovery point without upgrading"
         say "  --check     Run preflight only; do not install or write configuration"
         say "  --advanced  Include CA/IP and token rotation options"
@@ -1201,6 +1310,7 @@ main() {
   if [ "$resume" = "true" ]; then
     [ "$advanced" != "true" ] || err "Use --resume or --advanced separately; resume preserves existing credentials."
   fi
+  case "${FLEET_DAILY_BACKUP:-true}" in true|false) ;; *) err "FLEET_DAILY_BACKUP must be true or false" ;; esac
   export INSTALL_EXPRESS="$express" INSTALL_UPGRADE_ONLY="$upgrade_only"
   export INSTALL_ADVANCED="$advanced" INSTALL_CHECK_ONLY="$check_only" INSTALL_RESUME="$resume"
   case "$INSTALL_DIR" in
@@ -1217,6 +1327,13 @@ main() {
   docker_env="$APP_DIR/deploy/docker/.env"
   root_env="$APP_DIR/.env"
   resume_file="$APP_DIR.install-progress"
+  if [ "$yes" = true ]; then
+    case "$operation" in --restore|--uninstall) ;; *) err "Use --yes only for restore or uninstall" ;; esac
+  fi
+  if [ -n "$operation" ]; then
+    [ "$doctor$backup_only$check_only$check_updates$resume$express$upgrade_only$advanced$explicit_target$local_checkout" = falsefalsefalsefalsefalsefalsefalsefalsefalse ] || err "Run maintenance options separately"
+    [ -f "$docker_env" ] && [ -f "$root_env" ] || err "Expected an existing installation"
+  fi
   if [ "$doctor" = true ]; then
     [ "$backup_only" = false ] && [ "$check_updates" = false ] && [ "$check_only" = false ] || err "Use --doctor separately"
     [ -r "$APP_DIR/installer/doctor.sh" ] || err "Run --doctor in an installed Linux Guardian checkout."
@@ -1232,8 +1349,31 @@ main() {
     return 0
   fi
   previous_revision="${FLEET_PREVIOUS_REVISION:-$(git -C "$APP_DIR" rev-parse --verify HEAD 2>/dev/null || echo unknown)}"
+  case "$operation" in
+    --list-backups) list_backups; return ;;
+    --restore|--rollback)
+      acquire_lock
+      if [ "$operation" = --restore ]; then
+        if [ -z "$snapshot" ]; then
+          list_backups
+          snapshot="$(prompt "Backup filename" "")"
+        fi
+        [ -n "$snapshot" ] || err "Specify the backup filename"
+        [ "$yes" = true ] || { is_tty && confirm "Replace the active database and configuration with $snapshot?" no; } || err "Restore cancelled"
+        recover_portal "$snapshot" --restore-db
+      else
+        snapshot="$(get_env_value "$resume_file" RECOVERY_POINT)"
+        [ -n "$snapshot" ] || err "No application rollback point recorded"
+        recover_portal "$snapshot"
+      fi
+      set_env_value "$resume_file" STACK_FINGERPRINT ""
+      set_env_value "$resume_file" NEED_BACKUP true
+      return ;;
+    ?*) err "Unsupported maintenance operation" ;;
+  esac
   if [ "$backup_only" = true ]; then
     [ "$check_only" = false ] && [ "$resume" = false ] || err "Use --backup separately"
+    acquire_lock
     backup_portal
     return
   fi
@@ -1357,11 +1497,7 @@ main() {
   mkdir -p "$(dirname "$resume_file")"
   previous_umask="$(umask)"
   umask 077
-  if have flock && [ "${FLEET_INSTALL_REEXEC:-0}" != 1 ]; then
-    [ ! -L "$APP_DIR.install-lock" ] || err "Refusing a symbolic link for the installer lock"
-    exec 8>>"$APP_DIR.install-lock"
-    flock -n 8 || err "Another installer is already running for $APP_DIR"
-  fi
+  acquire_lock
   [ ! -L "$resume_file" ] || err "Refusing a symbolic link for installer state"
   touch "$resume_file"
   chmod 600 "$resume_file"
@@ -1390,7 +1526,8 @@ main() {
     set_env_value "$resume_file" NEED_BACKUP true
     if [ -f "$APP_DIR/installer/backup.py" ]; then
       record_install_stage "backup"
-      backup_portal
+      set_env_value "$resume_file" RECOVERY_POINT ""
+      backup_portal upgrade
       set_env_value "$resume_file" NEED_BACKUP false
     fi
   fi
@@ -1409,8 +1546,16 @@ main() {
   cd "$APP_DIR"
   if [ "$(get_env_value "$resume_file" NEED_BACKUP)" = true ]; then
     record_install_stage "backup"
-    backup_portal
+    backup_portal upgrade
     set_env_value "$resume_file" NEED_BACKUP false
+  fi
+  recovery_point="$(get_env_value "$resume_file" RECOVERY_POINT)"
+  if [ "$docker_env_existing" = true ] && [ -n "$recovery_point" ]; then
+    rollback_armed=true
+    info "Upgrade to $(cat VERSION). Recovery point: $recovery_point"
+    if git cat-file -e "$previous_revision^{commit}" 2>/dev/null; then
+      info "Changed migration files: $(git diff --name-only "$previous_revision" HEAD -- server/alembic/versions | wc -l)"
+    fi
   fi
   progress 3 "Application source ready"
   record_install_stage "configuration"
@@ -1586,7 +1731,11 @@ main() {
     warn "Agent deployment is deferred until $server_url is reachable with a trusted certificate."
   fi
 
-  if [ "$server_ready" = true ]; then progress 7 "HTTPS health verified"; fi
+  if [ "$server_ready" = true ]; then
+    rollback_armed=false
+    progress 7 "HTTPS health verified"
+    configure_daily
+  fi
   node_attach_deferred="false"
   if [ -n "$deploy_hosts" ]; then
     if [ "$server_ready" != "true" ]; then

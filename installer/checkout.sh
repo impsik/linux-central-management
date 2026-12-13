@@ -6,11 +6,13 @@ ensure_repo() {
     return
   fi
 
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=transfer.fsckObjects GIT_CONFIG_VALUE_0=true
   info "Cloning $REPO_URL to $INSTALL_DIR"
   mkdir -p "$(dirname "$INSTALL_DIR")"
   run_logged "Downloading application code" git clone --branch "$INSTALL_REF" "$REPO_URL" "$INSTALL_DIR"
   APP_DIR="$INSTALL_DIR"
-  if valid_release "$INSTALL_REF"; then
+  if valid_tag "$INSTALL_REF"; then
+    verify_release
     # clone --branch can also match a branch with the same name.
     run_logged "Selecting release tag" git -C "$APP_DIR" checkout --detach "refs/tags/$INSTALL_REF"
   fi
@@ -26,10 +28,12 @@ update_existing_checkout() {
     err "Tracked local changes found in $APP_DIR. Commit or stash them before updating."
   fi
 
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=transfer.fsckObjects GIT_CONFIG_VALUE_0=true
   previous_head="$(git -C "$APP_DIR" rev-parse HEAD)"
   run_logged "Checking repository updates" git -C "$APP_DIR" fetch origin --prune
-  if valid_release "$INSTALL_REF"; then
+  if valid_tag "$INSTALL_REF"; then
     run_logged "Fetching release" git -C "$APP_DIR" fetch origin "refs/tags/$INSTALL_REF:refs/tags/$INSTALL_REF"
+    verify_release
     run_logged "Selecting release" git -C "$APP_DIR" checkout --detach "refs/tags/$INSTALL_REF"
   else
     run_logged "Selecting installation branch" git -C "$APP_DIR" checkout "$INSTALL_REF"

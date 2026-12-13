@@ -9,6 +9,7 @@ wizard_choice() (
   space="$(df -Pk "$HOME" | awk 'END {printf "%.1f", $4/1048576}')"
   hardware="$(getconf _NPROCESSORS_ONLN) CPU  ·  $ram GiB RAM  ·  $space GiB free"
   title="Linux Guardian  |  $os  |  $(primary_ip)"
+  if [ -r "$directory/VERSION" ]; then title="$title  |  v$(cat "$directory/VERSION")"; fi
   if [ -f "$directory/deploy/docker/.env" ]; then
     set -- upgrade "Upgrade existing installation" doctor "System diagnostics" \
       backup "Create a verified backup" restore "Restore a backup" rollback "Roll back the application" \

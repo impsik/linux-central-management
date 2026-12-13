@@ -34,6 +34,12 @@ install_exit_hint() {
   install_exit_status=$?
   if [ "$install_exit_status" -ne 0 ] && [ -f "$resume_file" ]; then
     warn "Installation stopped during: $(get_env_value "$resume_file" STAGE)"
+    if [ "${rollback_armed:-false}" = true ]; then
+      warn "Reverting the application without replacing the live database"
+      recover_portal "$recovery_point" || warn "Recovery incomplete. Inspect the database revision and logs before --restore $recovery_point."
+      set_env_value "$resume_file" NEED_BACKUP true
+      set_env_value "$resume_file" STACK_FINGERPRINT ""
+    fi
     warn "After correcting the problem, continue with: $APP_DIR/install.sh --resume"
   fi
 }

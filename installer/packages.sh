@@ -16,7 +16,7 @@ install_packages() {
     compose_pkg="docker-compose"
   fi
 
-  set -- git curl openssh-client ca-certificates openssl python3
+  set -- git curl openssh-client ca-certificates openssl python3 python3-cryptography
   if ! have docker; then set -- "$@" docker.io; fi
   if ! sudo_cmd docker compose version >/dev/null 2>&1 && ! have docker-compose; then
     [ -n "$compose_pkg" ] || err "No Compose package found. Install the Docker Compose plugin and retry."
