@@ -129,3 +129,27 @@ def test_snapshot_driver_validation(monkeypatch):
             command({**config, "resource": "../node"}, "restore", name)
     with pytest.raises(ValueError):
         snapshot({"backend": "proxmox", "resource": "102"}, "restore", name)
+
+
+def test_kvm_checks_guest_clock_after_snapshot_and_revert(monkeypatch):
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import guardian_snapshot as driver
+
+    calls = []
+    config = {"backend": "libvirt", "resource": "pilot", "workload": "stateless"}
+    name = "lg-" + "a" * 32
+
+    def fake_run(args, **kwargs):
+        calls.append(args[3:])
+
+    def fake_read(args, **kwargs):
+        calls.append(args[3:])
+        return f"Time: {int(driver.time.time())}"
+
+    monkeypatch.setattr(driver.subprocess, "run", fake_run)
+    monkeypatch.setattr(driver.subprocess, "check_output", fake_read)
+    for action in ("create", "restore"):
+        driver.snapshot(config, action, name)
+        assert calls[-3:] == [driver.command(config, action, name)[3:],
+                              ["domtime", "pilot", "--now"], ["domtime", "pilot"]]

@@ -52,7 +52,8 @@ def snapshot(config, action, name):
     else:
         subprocess.run(command(config, action, name), check=True, timeout=600)
 
-    if config["backend"] == "libvirt" and action == "restore":
+    # Pausing a guest for a full memory snapshot can also leave its clock behind.
+    if config["backend"] == "libvirt" and action in ("create", "restore"):
         for _ in range(12):
             try:
                 subprocess.run([*domain, "--now"], check=True, timeout=10)
