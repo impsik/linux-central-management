@@ -20,6 +20,8 @@ jobs:
           python-version: '3.12'
       - name: Check shared release version
         run: python scripts/sync-version.py --check
+      - name: Check standalone installer
+        run: python scripts/build-installer.py --check && sh -n install.sh
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.27.5'

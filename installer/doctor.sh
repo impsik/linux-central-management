@@ -40,7 +40,7 @@ portal_doctor() (
   if [ -f "$APP_DIR/server/app/routers/terminal_ws.py" ]; then
     diagnostic_check "WebSocket upgrade" websocket_check
   fi
-  if [ "$(df -Pk /var/lib | awk \x27END {print $4}\x27)" -lt 5000000 ]; then say "[WARN] Low disk space"; fi
+  if [ "$(df -Pk /var/lib | awk 'END {print $4}')" -lt 5000000 ]; then say "[WARN] Low disk space"; fi
   if [ "$(get_env_value "$root_env" FLEET_DAILY_BACKUP)" = true ]; then
     diagnostic_check "Backup timer" systemctl is-active --quiet linux-guardian-backup.timer
     if ! sudo_cmd find /var/backups/linux-guardian -maxdepth 1 -name "*.gdb" -type f -mmin -2160 -print -quit 2>/dev/null | grep -q .; then
