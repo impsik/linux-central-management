@@ -629,6 +629,9 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 	ev.JobNonce = job.JobNonce
 
 	switch job.Type {
+	case "security-baseline":
+		mustPostJSON(client, serverURL+"/agent/job-event", baselineReport(ctx, ev), token)
+		return
 	case "application-health":
 		mustPostJSON(client, serverURL+"/agent/job-event", applicationReport(ctx, ev), token)
 		return

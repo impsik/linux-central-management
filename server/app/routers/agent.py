@@ -449,6 +449,10 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
     if host:
         host.last_seen = now
 
+    if host and payload.status == "success" and job.job_type == "security-baseline":
+        from ..services.baseline import save_sample
+        save_sample(db, host, run, now)
+
     # Persist successful user discovery even when no browser is waiting for it.
     # A malformed result must preserve the previous snapshot and job completion.
     if host and payload.status == "success" and job.job_type == "query-users" and payload.stdout:

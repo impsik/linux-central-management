@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .db import Base, SessionLocal, engine
 from .deps import sha256_hex
+from .routers import baseline
 from .routers import agent, agent_releases, ansible, approvals, audit, auth, backup_verification, cronjobs, cve_patch_policy, dashboard, hosts, jobs, maintenance_windows, migrations, mfa, onboarding, enrollment, patching, reports, reports_html, search, sshkeys, terminal_ws, ui
 
 logger = logging.getLogger(__name__)
@@ -664,6 +665,7 @@ def create_app() -> FastAPI:
 
     # Routers
     app.include_router(ui.router)
+    app.include_router(baseline.router)
     app.include_router(onboarding.router)
     app.include_router(enrollment.router)
     app.include_router(agent_releases.router)

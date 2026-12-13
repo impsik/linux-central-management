@@ -706,3 +706,13 @@ class PolicySummary(Base):
     day = Column(String(10), primary_key=True)
     data = Column(JSON, nullable=False)
     delivery = Column(JSON, nullable=False, default=dict)
+
+
+class BaselineSample(Base):
+    __tablename__ = "baseline_samples"
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    host_id = Column(Uuid(as_uuid=True), ForeignKey("hosts.id", ondelete="CASCADE"), nullable=False)
+    run_id = Column(Uuid(as_uuid=True), nullable=False, unique=True)
+    observed_at = Column(DateTime(timezone=True), nullable=False)
+    checks = Column(JSON, nullable=False)
+    __table_args__ = (Index("ix_baseline_host_time", "host_id", "observed_at"),)
