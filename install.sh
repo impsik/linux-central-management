@@ -288,7 +288,7 @@ configure_proxy_access() {
     fi
   fi
   # An upgrade must not widen a site-specific source restriction.
-  if [ "$docker_env_existing" = true ] && [ -z "${FLEET_OPEN_HTTPS:-}" ]; then return 0; fi
+  if [ "${docker_env_existing:-true}" = true ] && [ -z "${FLEET_OPEN_HTTPS:-}" ]; then return 0; fi
   if [ "${FLEET_OPEN_HTTPS:-true}" != true ]; then return 0; fi
   if systemctl is-active --quiet firewalld; then
     sudo_cmd firewall-cmd --add-service=https
