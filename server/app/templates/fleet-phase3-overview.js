@@ -249,6 +249,40 @@
     list.replaceChildren(...rows);
   }
 
+  function renderRecovery(state) {
+    const header = document.getElementById('guardian-last-updated')?.closest('h2 + div')?.parentElement?.parentElement;
+    if (!header) return;
+    let card = document.getElementById('recovery-card');
+    if (!state) { card?.remove(); return; }
+    if (!card) {
+      card = document.createElement('section');
+      card.id = 'recovery-card';
+      card.className = 'admin-card';
+      card.setAttribute('aria-label', 'Portal recovery');
+      header.after(card);
+    }
+    const time = stamp => stamp ? new Date(stamp * 1000).toLocaleString() : 'Never';
+    const age = Math.floor((Date.now() / 1000 - state.saved) / 3600);
+    const fields = [
+      ['Portal backup', state.status + (state.status === 'failed' ? ' · ' + state.stage : '')],
+      ['Last saved', time(state.saved) + (age >= 0 ? ' · ' + age + 'h ago' : '')],
+      ['Restore tested', time(state.verified)],
+      ['Destination at last check', (state.destination || '').toUpperCase() + ' · ' +
+        (state.available == null ? 'Unknown' : state.available ? 'Available' : 'Unavailable')],
+    ];
+    card.replaceChildren(...fields.map(([name, value], i) => {
+      const field = document.createElement('div');
+      const label = document.createElement('div');
+      label.className = 'status-muted';
+      label.textContent = name;
+      const text = document.createElement('strong');
+      if (!i) text.className = state.status === 'verified' ? 'status-ok' : 'status-warn';
+      text.textContent = value;
+      field.append(label, text);
+      return field;
+    }));
+  }
+
   async function loadMaintenanceBacklog(ctx, backgroundRefresh = false) {
     if (maintenanceLoadPromise) return maintenanceLoadPromise;
     const list = document.getElementById('maintenance-backlog-items');
@@ -259,6 +293,7 @@
         const response = await fetch('/dashboard/maintenance-backlog', { credentials: 'include', cache: 'no-store' });
         if (!response.ok) throw await buildHttpError(response, 'Maintenance backlog unavailable');
         const data = await response.json();
+        renderRecovery(data.recovery);
         const signature = JSON.stringify(data);
         if (signature === renderedMaintenance) return;
         renderMaintenanceBacklog(ctx, data, list, status);

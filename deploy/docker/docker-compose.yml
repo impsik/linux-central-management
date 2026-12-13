@@ -117,6 +117,7 @@ services:
       - "127.0.0.1:18000:8000"
     volumes:
       - ${FLEET_ENROLLMENT_PKI_DIR:-/etc/fleet-pki/enrollment}:/run/fleet-enrollment:ro
+      - ${GUARDIAN_RECOVERY_DIR:-/var/lib/guardian-recovery}:/run/guardian-recovery:ro
       - ../../ansible:/ansible:ro
       - ../../ansible_logs:/ansible_logs
       # Optional dedicated directory for in-container Ansible. Never mount root's SSH directory by default.

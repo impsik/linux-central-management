@@ -178,3 +178,24 @@ def run_and_persist_backup_verification(
     db.add(row)
     db.flush()
     return row
+
+
+def recovery_status(now: datetime) -> dict:
+    try:
+        state = json.loads(Path("/run/guardian-recovery/status.json").read_text())
+        result = {k: state.get(k) for k in ("status", "stage", "destination", "available", "saved", "verified")}
+        if now.timestamp() - int(state.get("started", 0)) > 36 * 3600:
+            result.update(status="stale", available=None)
+        if state.get("status") == "running" and now.timestamp() - int(state["started"]) > 7200:
+            result.update(status="interrupted", available=None)
+        if result["status"] == "verified" and not (
+            state.get("verified_snapshot") and state["verified_snapshot"] == state.get("snapshot")
+            and state.get("restore", {}).get("revision") and state.get("verified")
+            and 0 <= now.timestamp() - state["verified"] < 36 * 3600
+        ):
+            result["status"] = "unverified"
+        return result
+    except FileNotFoundError:
+        return {"status": "not configured"}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"status": "unknown"}

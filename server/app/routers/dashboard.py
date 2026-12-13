@@ -10,6 +10,7 @@ from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from ..config import settings
+from ..services.backup_verification import recovery_status
 from ..services.hosts import repository_health
 from ..db import get_db
 from ..deps import require_admin_user, require_ui_user
@@ -119,6 +120,7 @@ def dashboard_maintenance_backlog(db: Session = Depends(get_db), user=Depends(re
         item["host"]["agent_id"], item.get("job_id", ""),
     ))
     return {
+        **({"recovery": recovery_status(now)} if is_admin(user) else {}),
         "items": items[:MAINTENANCE_BACKLOG_LIMIT],
         "total": len(items),
         "maintenance_window": {

@@ -2700,3 +2700,14 @@ html:has(#hosts-table-tab.active) {
 #patch-digest [data-trends]>div { display:grid; grid-template-columns: minmax(75px,9rem) 1fr 4rem; align-items:center; gap:8px; font-size:.85rem; }
 #patch-digest [data-trends]>div>div { display:flex; height:40px; align-items:end; gap:2px; margin:4px 0; border-bottom:1px solid var(--border); }
 #patch-digest [data-trends] span { background:var(--primary); flex:1; max-width:32px; border-radius:3px 3px 0 0; }
+
+#recovery-card {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .75rem;
+  padding: .8rem 1rem;
+  margin-top: .75rem;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+#recovery-card strong { display: block; margin-top: .25rem; font-weight: 500; }
