@@ -181,6 +181,8 @@ class JobRun(Base):
     id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_id = Column(Uuid(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
     agent_id = Column(String, nullable=False, index=True)
+    recovery_state = Column(String(32))
+    recovery_at = Column(DateTime(timezone=True))
     job_nonce = Column(String, nullable=True, index=True)
     status = Column(String, nullable=False, index=True)
     retry_count = Column(Integer, nullable=False, default=0)

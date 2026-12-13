@@ -250,7 +250,7 @@
   }
 
   function renderRecovery(state) {
-    const header = document.getElementById('guardian-last-updated')?.closest('h2 + div')?.parentElement?.parentElement;
+    const header = document.getElementById('guardian-last-updated')?.parentElement?.parentElement?.parentElement;
     if (!header) return;
     let card = document.getElementById('recovery-card');
     if (!state) { card?.remove(); return; }

@@ -29,3 +29,24 @@ func TestLocalHealthChecks(t *testing.T) {
 		t.Fatal("bad package comparison")
 	}
 }
+
+func TestApplicationChecks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ready")) }))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	cfg := patchHealth{Checks: []applicationCheck{
+		{Name: "Web", Kind: "http", Port: port, Path: "/", Contains: "ready"},
+		{Name: "Port", Kind: "tcp", Port: port},
+		{Name: "Names", Kind: "dns", Target: "localhost"},
+		{Name: "Storage", Kind: "disk", Path: "/", Minimum: 1},
+	}}
+	result, err := cfg.evaluate(context.Background())
+	if err != nil || len(result) != 4 {
+		t.Fatal(result, err)
+	}
+	for _, c := range []applicationCheck{{Kind: "http", Port: port, Path: "/", Contains: "missing"}, {Kind: "script", Target: "../bin/true"}, {Kind: "systemd", Target: "--help"}, {Kind: "tls", Port: port}, {Kind: "future"}} {
+		if c.probe(context.Background()) {
+			t.Fatal(c)
+		}
+	}
+}

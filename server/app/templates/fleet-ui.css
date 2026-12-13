@@ -2711,3 +2711,6 @@ html:has(#hosts-table-tab.active) {
   overflow-wrap: anywhere;
 }
 #recovery-card strong { display: block; margin-top: .25rem; font-weight: 500; }
+#health-tab { overflow-wrap: anywhere; padding: 1rem; }
+.health-checks { display:grid; gap:.75rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); }
+.health-checks > div { padding: .8rem; }

@@ -2180,3 +2180,42 @@ async def get_top_processes(agent_id: str, wait: bool = True, db: Session = Depe
     if isinstance(payload, dict) and "top_processes" in payload:
         return payload
     return {"top_processes": []}
+
+
+@router.get("/{agent_id}/application-health")
+def application_health(agent_id: str, db: Session = Depends(get_db), user=Depends(require_ui_user)):
+    import json
+    from ..services.recovery import protected
+    host = db.scalar(select(Host).where(Host.agent_id == agent_id))
+    if not host or not is_host_visible_to_user(db, user, host):
+        raise HTTPException(404, "Host not found")
+    query = select(JobRun).join(Job).where(JobRun.agent_id == agent_id).order_by(Job.created_at.desc())
+    last = db.scalar(query.where(Job.job_type == "application-health").limit(1))
+    checks = []
+    if last and last.stdout:
+        try:
+            data = json.loads(last.stdout)
+            if isinstance(data, list):
+                checks = [item for item in data[:13] if isinstance(item, dict)]
+        except ValueError:
+            pass
+    history = db.scalars(query.where(JobRun.recovery_state.is_not(None)).limit(10))
+    return {"protected": agent_id in protected(), "checks": checks, "status": last.status if last else "not checked",
+            "checked_at": last.finished_at if last else None,
+            "recovery": [{"phase": r.recovery_state, "time": r.recovery_at, "status": r.status} for r in history]}
+
+
+@router.post("/{agent_id}/application-health")
+async def check_application_health(agent_id: str, db: Session = Depends(get_db), user=Depends(require_admin_user)):
+    host = db.scalar(select(Host).where(Host.agent_id == agent_id).with_for_update())
+    if not host or not is_host_visible_to_user(db, user, host):
+        raise HTTPException(404, "Host not found")
+    if not is_host_online(host, datetime.now(timezone.utc)):
+        raise HTTPException(409, "Host offline")
+    pending = db.scalar(select(JobRun).join(Job).where(JobRun.agent_id == agent_id,
+                        Job.job_type == "application-health", JobRun.status.in_(("queued", "running"))))
+    if not pending:
+        created = create_job_with_runs(db=db, job_type="application-health", agent_ids=[agent_id],
+                                       created_by=user.username, payload={})
+        await push_job_to_agents(agent_ids=[agent_id], job_payload_builder=lambda aid: {"job_id": created.job_key})
+    return {"queued": True}

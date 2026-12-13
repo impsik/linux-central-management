@@ -118,6 +118,7 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
         db.flush()
         candidates = db.execute(select(Job, JobRun).join(JobRun, JobRun.job_id == Job.id).where(
             Job.job_type.in_((CVE_AUTO_PATCH, "dist-upgrade")),
+            or_(JobRun.recovery_state.is_(None), JobRun.recovery_state == "committed"),
             JobRun.result["maintenance_reboot"]["status"].as_string() == "pending",
         ).order_by(JobRun.agent_id, JobRun.finished_at.desc())).all()
         if not candidates:

@@ -631,6 +631,9 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 	ev.JobNonce = job.JobNonce
 
 	switch job.Type {
+	case "application-health":
+		mustPostJSON(client, serverURL+"/agent/job-event", applicationReport(ctx, ev), token)
+		return
 	case "agent-update":
 		pending, err := stockAgentUpdate().stage(ctx, serverURL, agentID, token, job)
 		if !pending || err != nil {
@@ -647,6 +650,11 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 	case "pkg-upgrade", "pkg-install", "pkg-reinstall", "pkg-remove", "dist-upgrade", "cve-upgrade":
 		if job.RunBeforeUnix > 0 && time.Now().Unix() >= job.RunBeforeUnix {
 			ev.Status, ev.Error = "failed", "The scheduled maintenance window expired before installation"
+			mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
+			return
+		}
+		if err := packageHealth(ctx); err != nil {
+			ev.Status, ev.Error = "failed", "pre-flight: "+err.Error()
 			mustPostJSON(client, serverURL+"/agent/job-event", ev, token)
 			return
 		}
@@ -672,6 +680,9 @@ func handleJob(ctx context.Context, client *http.Client, serverURL, agentID stri
 			}
 			markCVERebootRequirement(result)
 			ev.PatchMaintenance = result
+		}
+		if err := packageHealth(ctx); err != nil && code == 0 && errMsg == "" {
+			code, errMsg = 1, "post-flight: "+err.Error()
 		}
 		ev.Status = "success"
 		if code != 0 || errMsg != "" {

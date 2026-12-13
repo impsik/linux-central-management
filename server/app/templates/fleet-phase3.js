@@ -780,7 +780,7 @@
       users: 'host-action-users',
       services: 'host-action-services',
       firewall: 'host-action-firewall',
-      packages: 'host-action-packages'
+      health: 'host-action-health', packages: 'host-action-packages'
     };
     const id = map[action];
     const target = id ? document.getElementById(id) : null;

@@ -328,7 +328,7 @@
       // Switch to the appropriate tab:
       // - If user is in Terminal/Users/Services/Firewall/Packages, keep that tab when switching hosts.
       // - Otherwise default to the host overview (server-info-tab).
-      const hostActionTabs = new Set(['terminal-tab', 'users-tab', 'services-tab', 'firewall-tab', 'packages-tab']);
+      const hostActionTabs = new Set(['terminal-tab', 'users-tab', 'services-tab', 'firewall-tab', 'packages-tab', 'health-tab']);
       const keepTabId = hostActionTabs.has(prevActiveTabId) ? prevActiveTabId : 'server-info-tab';
 
       document.querySelectorAll('.tab-content-custom, .tab-content').forEach(c => c.classList.remove('active'));
@@ -340,6 +340,7 @@
       else if (keepTabId === 'users-tab') setHostActionActive('users');
       else if (keepTabId === 'services-tab') setHostActionActive('services');
       else if (keepTabId === 'firewall-tab') setHostActionActive('firewall');
+      else if (keepTabId === 'health-tab') setHostActionActive('health');
       else if (keepTabId === 'packages-tab') setHostActionActive('packages');
       else setHostActionActive(null);
 
@@ -356,6 +357,8 @@
         loadServices(currentAgentId);
       } else if (keepTabId === 'firewall-tab') {
         loadFirewall(currentAgentId);
+      } else if (keepTabId === 'health-tab') {
+        showHealth();
       } else if (keepTabId === 'packages-tab') {
         loadPackages(currentAgentId, { refreshIfMissing: true });
       } else {
@@ -1014,7 +1017,7 @@
         users: 'host-action-users',
         services: 'host-action-services',
         firewall: 'host-action-firewall',
-        packages: 'host-action-packages'
+        health: 'host-action-health', packages: 'host-action-packages'
       };
       const id = map[action];
       const target = id ? document.getElementById(id) : null;
@@ -2216,7 +2219,17 @@
       dedupeMinutes?.addEventListener('change', () => { loadAdminNotificationDedupe(false); });
     }
 
+    function showHealth() {
+      if (!currentAgentId) return;
+      stopMetricsPolling(metricsLifecycleState);
+      document.querySelectorAll('.tab-content-custom, .tab-content').forEach(c => c.classList.remove('active'));
+      document.getElementById('health-tab').classList.add('active');
+      setHostActionActive('health');
+      window.guardianHealth.load(currentAgentId, currentPermissions?.role === 'admin');
+    }
+
     function initHostActionControls() {
+      window.guardianHealth?.mount(showHealth);
       const mod = window.phase3HostActions;
       if (mod && typeof mod.initHostActionControls === 'function') {
         return mod.initHostActionControls({ showServerInfo, showTerminal, showUsers, showServices, showFirewall, showPackages });

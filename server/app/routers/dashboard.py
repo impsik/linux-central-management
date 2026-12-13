@@ -9,6 +9,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
+from fastapi import Request
+from uuid import UUID
 from ..config import settings
 from ..services.backup_verification import recovery_status
 from ..services.hosts import repository_health
@@ -941,6 +943,21 @@ def dashboard_notifications(db: Session = Depends(get_db), user=Depends(require_
         h.agent_id for h in db.execute(select(Host)).scalars().all() if is_host_visible_to_user(db, user, h)
     }
 
+    if is_admin(user):
+        recovery = recovery_status(now)
+        if recovery["status"] in ("failed", "stale", "interrupted", "unknown", "unverified"):
+            candidates.append({"id": "portal-recovery", "dedupe_key": "portal-recovery", "severity": "high",
+                               "kind": "backup", "title": "Check portal backup", "detail": recovery["status"],
+                               "ts": now.isoformat()})
+        for run in db.scalars(select(JobRun).where(
+            JobRun.agent_id.in_(allowed_agent_ids), JobRun.recovery_at >= now - timedelta(days=1),
+            JobRun.recovery_state.in_(("review", "restored", "blocked"))
+        ).order_by(JobRun.recovery_at.desc()).limit(20)):
+            key = f"recovery:{run.id}:{run.recovery_state}"
+            candidates.append({"id": key, "dedupe_key": key, "severity": "high", "kind": "recovery",
+                               "title": f"Protected maintenance · {run.recovery_state}", "detail": run.agent_id,
+                               "ts": run.recovery_at.isoformat()})
+
     # Offline hosts (top priority)
     hosts = db.execute(select(Host).order_by(Host.last_seen.asc().nullsfirst()).limit(200)).scalars().all()
     for h in hosts:
@@ -1248,3 +1265,11 @@ def dashboard_teams_morning_brief(db: Session = Depends(get_db), user=Depends(re
         ],
     )
     return {"ok": True}
+
+
+@router.post("/recovery-worker")
+def recovery_worker(request: Request, agent_id: str, run_id: UUID | None = None, state: str | None = None,
+                    db: Session = Depends(get_db)):
+    from ..services.recovery import authorize, worker_step
+    authorize(agent_id, request.headers.get("X-Recovery-Key"))
+    return worker_step(db, agent_id, run_id, state)

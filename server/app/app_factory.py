@@ -536,7 +536,7 @@ def create_app() -> FastAPI:
     async def auth_middleware(request: Request, call_next):
         # Agent and provisioning handlers enforce their own header authentication.
         path = request.url.path or ""
-        if request.method == "POST" and path == enrollment.PROVISIONING_PATH:
+        if request.method == "POST" and path in (enrollment.PROVISIONING_PATH, "/dashboard/recovery-worker"):
             return await call_next(request)
         if path.startswith("/agent/") or path.startswith("/patching/cve/") or path == "/health" or path.startswith("/auth/") or path == "/login":
             return await call_next(request)

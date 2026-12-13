@@ -12,6 +12,7 @@ from ..config import settings
 from ..dispatcher import dispatcher
 from ..models import Job, JobRun
 from .db_utils import transaction
+from .recovery import allowed, protected, MUTATIONS
 
 
 CVE_AUTO_PATCH = "cve-auto-patch"
@@ -70,8 +71,9 @@ def create_job_with_runs(
         db.add(job)
         db.flush()  # get job.id
 
+        guarded = protected() if job_type in MUTATIONS else {}
         for aid in agent_ids:
-            db.add(JobRun(job_id=job.id, agent_id=aid, job_nonce=secrets.token_urlsafe(32), status="queued"))
+            db.add(JobRun(job_id=job.id, agent_id=aid, recovery_state="pending" if aid in guarded else None, job_nonce=secrets.token_urlsafe(32), status="queued"))
 
         return job
 
@@ -222,7 +224,12 @@ def recover_stale_job_runs_for_agent(db: Session, agent_id: str, *, now: datetim
             continue
 
         retry_count = int(getattr(run, "retry_count", 0) or 0)
-        if job_type == "firewall-control":
+        if run.recovery_state:
+            if started_at >= now - timedelta(minutes=45):
+                continue
+            run.status, run.finished_at, run.error = "failed", now, "Protected update timed out"
+            failed += 1
+        elif job_type == "firewall-control":
             run.status = "failed"
             run.finished_at = now
             run.error = "Firewall result unavailable. Scan again before making a new change."
@@ -347,6 +354,8 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
             return None
 
         run, job = row
+        if not allowed(run, job, now):
+            return None
         if job.job_type == CVE_MAINTENANCE_REBOOT and settings.maintenance_window_enabled:
             from .maintenance import maintenance_window_end
 

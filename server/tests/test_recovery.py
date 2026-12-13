@@ -22,3 +22,33 @@ def test_repository_failure_survives_cached_inventory():
         assert repository_health(host, now)["state"] == state
     host.repository_check["state"] = "current"
     assert repository_health(host, now + timedelta(hours=25))["state"] == "stale"
+
+
+def test_worker_fail_closed_and_rollback(monkeypatch, tmp_path):
+    import hashlib
+    import json
+    import pytest
+    from fastapi import HTTPException
+    from app.services import recovery
+
+    config = tmp_path / "hosts.json"
+    config.write_text(json.dumps({"vm": hashlib.sha256(b"test-token").hexdigest()}))
+    monkeypatch.setattr(recovery, "CONFIG", config)
+    recovery.authorize("vm", "test-token")
+    with pytest.raises(HTTPException):
+        recovery.authorize("other", "test-token")
+    now = datetime.now(timezone.utc)
+    run = SimpleNamespace(agent_id="vm", status="queued", recovery_state="preparing", result={})
+    job = SimpleNamespace(job_type="pkg-upgrade")
+    assert not recovery.allowed(run, job, now)
+    recovery.transition(run, "ready", now)
+    assert recovery.allowed(run, job, now)
+    assert not recovery.allowed(run, job, now + timedelta(minutes=6))
+    run.started_at, run.status = now, "running"
+    with pytest.raises(HTTPException):
+        recovery.transition(run, "restoring", now)
+    run.status = "success"
+    recovery.transition(run, "restoring", now)
+    recovery.transition(run, "restored", now)
+    assert run.status == "failed"
+    assert not recovery.allowed(run, job, now)
