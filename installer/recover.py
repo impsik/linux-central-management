@@ -101,7 +101,11 @@ def restore(name, database, restore_db, temp):
     compose = ["docker", "compose", "-p", project, "--project-directory", str(DOCKER),
                "--env-file", str(DOCKER / ".env"), "-f", str(work / "docker-compose.yml")]
     override = temp / "pinned.json"
-    override.write_text(json.dumps({"services": {"server": {"image": server_image, "pull_policy": "never"}}}))
+    saved_services = output(*compose, "config", "--services").splitlines()
+    apps = [s for s in ("server", "feed-worker") if s in saved_services]
+    override.write_text(json.dumps({"services": {
+        s: {"image": server_image, "pull_policy": "never"} for s in apps
+    }}))
     compose.extend(["-f", str(override)])
     run(*compose, "config", "-q")
     previous = "guardian_saved_" + secrets.token_hex(6)
@@ -113,6 +117,12 @@ def restore(name, database, restore_db, temp):
         with dump.open("rb") as src:
             run("docker", "exec", "-i", database, "pg_restore", "--exit-on-error", "--single-transaction",
                 "-U", "fleet", "-d", staged, stdin=src)
+    # An older snapshot may predate the separate worker. Stop the live
+    # worker before switching databases, even when it is absent in the backup.
+    live_worker = output("docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}",
+                         "--filter", "label=com.docker.compose.service=feed-worker").splitlines()
+    if live_worker:
+        run("docker", "stop", *live_worker)
     run(*compose, "stop", "server")
     if restore_db:
         # Keep the entire previous database. Both renames succeed or neither does.
@@ -130,6 +140,8 @@ def restore(name, database, restore_db, temp):
                                            "--cacert", m["ca"], url + "/health"])
             health = json.loads(raw)
             if health.get("service") == "fleet-server" and health.get("ok") is True:
+                if "feed-worker" in apps:
+                    run(*compose, "up", "-d", "--no-build", "--no-deps", "--force-recreate", "feed-worker")
                 print("Verified application recovery", name, "version", m.get("version") or "unknown")
                 return
         except (ValueError, subprocess.CalledProcessError):

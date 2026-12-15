@@ -23,9 +23,13 @@ from ..services.maintenance import is_within_maintenance_window, next_maintenanc
 from ..services.teams import post_teams_message
 from ..services.policy_digest import overview as patch_overview
 from ..services.rbac import is_admin
+from ..models import PortalWorker
+from ..services.audit import log_event
+from ..services.portal_worker import Schedule, Usage, inventory, next_run, state_for_update
 from ..services.user_scopes import is_host_visible_to_user
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+portal_usage = Usage()
 
 MAINTENANCE_JOB_TYPES = (
     "agent-update", CVE_AUTO_PATCH, "cve-upgrade", "disk-cleanup", "dist-upgrade",
@@ -1274,3 +1278,58 @@ def recovery_worker(request: Request, agent_id: str, run_id: UUID | None = None,
     from ..services.recovery import authorize, worker_step
     authorize(agent_id, request.headers.get("X-Recovery-Key"))
     return worker_step(db, agent_id, run_id, state)
+
+
+@router.get("/performance")
+def performance(response: Response, db: Session = Depends(get_db), user=Depends(require_admin_user)):
+    response.headers["Cache-Control"] = "no-store"
+    now = datetime.now(timezone.utc)
+    row = db.get(PortalWorker, 1)
+    schedule = Schedule(**(row.schedule if row else {}))
+    releases, unknown = inventory(db, schedule.scope)
+    heartbeat = _utc(row.heartbeat) if row else None
+    online = bool(heartbeat and now - heartbeat < timedelta(seconds=45))
+    jobs = db.execute(
+        select(Job.job_type, JobRun.status, func.count()).join(JobRun, Job.id == JobRun.job_id)
+        .where(JobRun.status.in_(("running", "queued")))
+        .group_by(Job.job_type, JobRun.status).order_by(Job.job_type, JobRun.status)
+    )
+    return {
+        "portal": portal_usage.sample(), "enabled": settings.cve_sync_enabled,
+        "external": settings.cve_sync_external, "online": online, "heartbeat": heartbeat,
+        "activity": row.activity if online else {}, "last": row.last_result if row else {},
+        "next": _utc(row.next_at) if row and settings.cve_sync_enabled else None,
+        "requested": row.requested if row else False, "schedule": schedule,
+        "interval": max(300, settings.cve_sync_interval_seconds),
+        "releases": releases, "unknown": unknown,
+        "jobs": [{"type": kind, "status": status, "count": n} for kind, status, n in jobs],
+    }
+
+
+@router.put("/performance/schedule")
+def save_schedule(data: Schedule, request: Request, db: Session = Depends(get_db),
+                  user=Depends(require_admin_user)):
+    row = state_for_update(db)
+    if row.activity.get("running") and _utc(row.heartbeat) and (
+            datetime.now(timezone.utc) - _utc(row.heartbeat) < timedelta(seconds=45)):
+        raise HTTPException(409, "Wait for the current sync to finish.")
+    row.schedule = data.model_dump()
+    row.next_at = next_run(data, datetime.now(timezone.utc), settings.cve_sync_interval_seconds)
+    log_event(db, action="cve.sync.schedule", actor=user, request=request, meta=row.schedule)
+    db.commit()
+    return {"next": row.next_at}
+
+
+@router.post("/performance/sync")
+def request_sync(request: Request, db: Session = Depends(get_db), user=Depends(require_admin_user)):
+    if not settings.cve_sync_enabled:
+        raise HTTPException(409, "CVE sync is disabled.")
+    row = state_for_update(db)
+    if not row.heartbeat or datetime.now(timezone.utc) - _utc(row.heartbeat) >= timedelta(seconds=45):
+        raise HTTPException(409, "CVE worker is offline.")
+    if row.requested or row.activity.get("running"):
+        raise HTTPException(409, "Sync already requested or running.")
+    row.requested = True
+    log_event(db, action="cve.sync.request", actor=user, request=request)
+    db.commit()
+    return {"requested": True}

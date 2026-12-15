@@ -2757,3 +2757,28 @@ html:has(#hosts-table-tab.active) {
   box-shadow:inset 0 0 0 1px var(--primary);
   color:var(--text);
 }
+
+/* The performance panel polls only when visible on the dashboard. */
+#perf-panel[hidden], #perf-open[hidden], #perf-panel [hidden] { display: none; }
+#perf-panel { margin: 0.9rem 0; overflow-wrap: anywhere; }
+#perf-panel .perf-heading, .perf-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+#perf-panel .perf-heading { justify-content: space-between; }
+.perf-grid, .perf-split, .perf-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem;
+}
+.perf-metric {
+  display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: .45rem;
+  padding: .8rem 1rem; border: 1px solid var(--border); background: var(--panel-2);
+  border-radius: 6px; font-size: .9rem; font-variant-numeric: tabular-nums;
+}
+.perf-metric strong { font-size: 1.4rem; text-align: end; }
+.perf-metric progress { grid-column: 1/-1; width: 100%; height: 8px; accent-color: var(--primary); }
+.perf-note { color: var(--muted-2); font-size: .85rem; margin: .6rem 0; }
+.perf-split { margin-block: 1rem; font-size: .9rem; line-height: 1.6; }
+#perf-state, #perf-jobs { margin: .45rem 0; }
+#perf-form { border-top: 1px solid var(--border); padding-top: 1rem; }
+.perf-fields { grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); }
+.perf-fields label { min-width: 0; font-size: .9rem; }
+.perf-fields .host-search { display: block; width: 100%; box-sizing: border-box; margin-top: .35rem; }

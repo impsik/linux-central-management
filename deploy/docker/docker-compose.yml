@@ -87,7 +87,8 @@ services:
       METRICS_JOB_CLEANUP_INTERVAL_SECONDS: ${METRICS_JOB_CLEANUP_INTERVAL_SECONDS:-300}
       METRICS_JOB_CLEANUP_BATCH_SIZE: ${METRICS_JOB_CLEANUP_BATCH_SIZE:-5000}
 
-      # Background CVE sync. Small installs can disable or defer startup sync.
+      # The portal exposes the schedule. Only the worker imports CVE feeds.
+      CVE_SYNC_EXTERNAL: "true"
       CVE_SYNC_ENABLED: ${CVE_SYNC_ENABLED:-true}
       CVE_SYNC_INITIAL_DELAY_SECONDS: ${CVE_SYNC_INITIAL_DELAY_SECONDS:-300}
       CVE_SYNC_INTERVAL_SECONDS: ${CVE_SYNC_INTERVAL_SECONDS:-43200}
@@ -140,6 +141,25 @@ services:
       - ../../ansible_logs:/ansible_logs
       # Optional dedicated directory for in-container Ansible. Never mount root's SSH directory by default.
       - ${SSH_DIR:-../../ansible/.ssh}:/home/fleet/.ssh:ro
+
+  feed-worker:
+    # Reuse the image built by "docker compose build server" without pulling a
+    # second image or mounting SSH credentials, enrollment keys or Docker socket.
+    image: ${COMPOSE_PROJECT_NAME:-docker}-server
+    pull_policy: never
+    restart: unless-stopped
+    command: ["python", "-m", "app.feed_worker"]
+    cpus: ${CVE_WORKER_CPUS:-0.50}
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://fleet:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env}@db:5432/fleet}
+      CVE_SYNC_ENABLED: ${CVE_SYNC_ENABLED:-true}
+      CVE_SYNC_INITIAL_DELAY_SECONDS: ${CVE_SYNC_INITIAL_DELAY_SECONDS:-300}
+      CVE_SYNC_INTERVAL_SECONDS: ${CVE_SYNC_INTERVAL_SECONDS:-43200}
 
 volumes:
   fleet_postgres_data:

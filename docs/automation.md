@@ -35,6 +35,43 @@ Install it as a root-owned file only on hosts that expose the chosen health endp
 
 ## Data sources and privacy
 
+### Distribution metadata
+
+Open **Operations Dashboard → Portal performance** as an administrator. The
+panel refreshes every five seconds while visible. CPU is expressed per core and
+memory is resident process memory. An offline worker has no current readings.
+The panel also lists active jobs and shows the last sync result and next start.
+
+The bundled deployment assigns metadata imports to `feed-worker`. It shares the
+portal image and uses PostgreSQL, without access to the Docker socket, SSH keys
+or enrollment keys. Its default limit is half a core. Set `CVE_WORKER_CPUS` in
+`deploy/docker/.env` and run `docker compose up -d` in that directory to change
+the limit. The limit covers the worker, not PostgreSQL or the HTTP server.
+Standalone installations retain the in-process scheduler.
+
+- **Managed releases only** includes offline hosts. A single feed covers hosts
+  with the same supported release. Unknown APT releases are flagged. RPM hosts
+  continue to use DNF. Choose **All supported releases** for cross-release queries.
+  Inactive feeds stay in the database with their previously imported data.
+- The initial default is a five-minute delay (`CVE_SYNC_INITIAL_DELAY_SECONDS`)
+  then 12 hours between runs (`CVE_SYNC_INTERVAL_SECONDS`). Alternatively choose
+  **Daily at a set time**, an IANA zone such as `Europe/Tallinn`, and **Save schedule**.
+  Spring clock gaps shift the start forward. A repeated hour runs only once.
+  An overdue sync runs once when the worker returns.
+- Use **Sync now** after enrolling a new distribution to avoid waiting for the
+  next scheduled run. This action refreshes metadata only. Watchlist checks,
+  patch policies, maintenance windows and reboot rules remain independent.
+- The first import after migration `20261215_00` builds a persistent fingerprint
+  for each release. Unchanged downloads skip parsing when the stored package
+  count matches. A failed import keeps the last committed data. Allow temporary
+  disk space for both compressed files and extracted references.
+
+Run `docker compose logs feed-worker` for details. Keep `CVE_SYNC_ENABLED=true`
+to continue synchronization. The dashboard schedule is stored in PostgreSQL
+(migration `20261215_01`) across worker restarts.
+
+### Optional risk signals
+
 Set `POLICY_PUBLIC_FEEDS=true` on the portal server to opt into background enrichment. Recreate the server container after changing environment settings. External providers can see the portal's outbound IP and requested CVE identifiers. The queries contain no hostnames, agent IDs, package inventories or credentials. Disable for disconnected deployments.
 
 - [Red Hat Security Data](https://access.redhat.com/security/data) for verified RPM CVSS v3 scores, [NVD](https://nvd.nist.gov/developers/vulnerabilities) for supplementary primary scores. A numeric distribution score wins.
