@@ -2782,3 +2782,7 @@ html:has(#hosts-table-tab.active) {
 .perf-fields { grid-template-columns: repeat(auto-fit,minmax(min(100%, 12rem),1fr)); }
 .perf-fields label { min-width: 0; font-size: .9rem; }
 .perf-fields .host-search { display: block; width: 100%; box-sizing: border-box; margin-top: .35rem; }
+@media (max-width: 500px) {
+  .perf-metric { grid-template-columns: minmax(0, 1fr); }
+  .perf-metric strong { text-align: start; }
+}
