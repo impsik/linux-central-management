@@ -25,7 +25,8 @@ running_deployment() {
 
 container_id="$(running_deployment)" || exit 0
 [[ "$container_id" =~ ^[0-9a-f]{64}$ ]] || exit 0
-if [[ -r "$report_base/latest/container-id" ]] && [[ "$(<"$report_base/latest/container-id")" == "$container_id" ]]; then
+# Manual --rerun uses the same lock, completeness checks and report as a deployment.
+if [[ "${1:-}" != --rerun && -r "$report_base/latest/container-id" ]] && [[ "$(<"$report_base/latest/container-id")" == "$container_id" ]]; then
   exit 0
 fi
 
