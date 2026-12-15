@@ -59,7 +59,7 @@ def test_performance_admin_and_manual_requests(store, monkeypatch):
     from app.config import settings
     from app.db import get_db
     from app.deps import require_admin_user
-    from app.models import AppUser
+    from app.models import AppUser, Job, JobRun
     from app.routers.dashboard import router
 
     worker, session = store
@@ -88,3 +88,16 @@ def test_performance_admin_and_manual_requests(store, monkeypatch):
         assert state["online"] and state["requested"] and state["schedule"]["at"] == "02:30"
         assert worker._tick({}, None, 300, 43200, False) == []
         assert client.get(path).json()["last"]["empty"]
+
+        with session.begin() as db:
+            job = Job(job_key="inventory", job_type="inventory-now", payload={}, selector={})
+            db.add(job)
+            db.flush()
+            db.add(worker.Host(agent_id="current", hostname="current"))
+            db.add_all([
+                JobRun(job_id=job.id, agent_id="removed", status="running"),
+                JobRun(job_id=job.id, agent_id="current", status="queued"),
+            ])
+        assert client.get(path).json()["jobs"] == [
+            {"type": "inventory-now", "status": "queued", "count": 1}
+        ]

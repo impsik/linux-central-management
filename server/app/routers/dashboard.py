@@ -1291,7 +1291,9 @@ def performance(response: Response, db: Session = Depends(get_db), user=Depends(
     online = bool(heartbeat and now - heartbeat < timedelta(seconds=45))
     jobs = db.execute(
         select(Job.job_type, JobRun.status, func.count()).join(JobRun, Job.id == JobRun.job_id)
-        .where(JobRun.status.in_(("running", "queued")))
+        # Deleted hosts retain their job history, but can no longer run work.
+        .join(Host, Host.agent_id == JobRun.agent_id)
+        .where(JobRun.status.in_(("running", "queued")), JobRun.finished_at.is_(None))
         .group_by(Job.job_type, JobRun.status).order_by(Job.job_type, JobRun.status)
     )
     return {
