@@ -827,3 +827,65 @@ def test_cleanup_requires_evidence_for_every_group_member(db, scheduled_policy):
     db.commit()
     scan_policy(db, now, 300, force=True)
     assert job.status == "canceled"
+
+
+def test_minimum_score_precedes_profile_priority_and_exceptions(db, monkeypatch):
+    from app.config import settings
+    from app.models import CronJob, CVEPatchPolicy, PolicyAdvisory
+    from app.services.cve_patch_policy import Candidate, _plan
+    from app.services.policy_rules import Options
+    from pydantic import ValidationError
+
+    now = datetime.now(timezone.utc)
+    policy = db.get(CVEPatchPolicy, 1)
+    monkeypatch.setattr(settings, "policy_public_feeds", True)
+    monkeypatch.setattr(settings, "maintenance_window_enabled", False)
+    for invalid in (-0.1, 10.1, 4.01, True, "4"):
+        with pytest.raises(ValidationError):
+            Options(minimum_score=invalid)
+    policy.options = Options(minimum_score=4.1).model_dump(mode="json", exclude_defaults=True)
+    def plan(score, vendor=None):
+        item = Candidate("a", "CVE-2026-106582", "RPM repository", score, vendor, {"openssh"}, True)
+        return _plan(db, policy, [item], {"a"}, now)[0]
+
+    assert [plan(n)["action"] for n in (0, 3.7, 4, 4.1, 8.9, 9.0, 10)] == [
+        "below_minimum", "below_minimum", "below_minimum", "nightly", "nightly", "immediate", "immediate"]
+    assert plan(None, "critical")["decision"] == "review"
+    assert plan(3.7)["run_at"] is None
+    assert not db.scalars(select(CronJob)).all()
+    db.add(PolicyAdvisory(cve="CVE-2026-106582", checked_at=now,
+                          data={"redhat": 3.7, "kev": True, "epss": .99}))
+    db.flush()
+    policy.options.update(prioritize_kev=True, epss_threshold=15, profiles=[dict(
+        agents=[], name="All", weekday=0, bands=[dict(minimum=0, action="immediate", hours=1)])])
+    row = plan(None, "moderate")
+    assert row["decision"] == "below_minimum" and row["severity"] == 3.7
+    policy.excluded_cves = ["CVE-2026-106582"]
+    assert plan(None, "moderate")["decision"] == "excluded"
+
+
+def test_minimum_score_apply_replans_due_group_when_one_score_drops(db, monkeypatch):
+    from app.config import settings
+    from app.models import AppUser, CronJob, CVEPatchPolicy, Host
+    from app.services.cve_patch_policy import Candidate, _plan, job_cves
+
+    monkeypatch.setattr(settings, "maintenance_window_enabled", False)
+    now = datetime.now(timezone.utc)
+    admin = AppUser(username="operator", role="admin", password_hash="fixture")
+    db.add_all([admin, Host(agent_id="a", hostname="host", agent_version="2.8.0", last_seen=now)])
+    db.flush()
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.mode, policy.owner_id, policy.apply_agent_ids = "apply", admin.id, ["a"]
+    policy.options = {"minimum_score": 4}
+    items = [Candidate("a", f"CVE-2026-1234{i}", "test", 9.0, packages={"rpm"}, has_fix=True)
+             for i in range(2)]
+    _plan(db, policy, items, {"a"}, now)
+    db.commit()
+    first = db.scalars(select(CronJob)).one()
+    assert len(job_cves(first.payload)) == 2
+    items[0].score = 3.7
+    _plan(db, policy, items, {"a"}, now + timedelta(seconds=1))
+    db.commit()
+    assert first.status == "canceled"
+    active = db.scalars(select(CronJob).where(CronJob.status == "scheduled")).one()
+    assert job_cves(active.payload) == [items[1].cve]

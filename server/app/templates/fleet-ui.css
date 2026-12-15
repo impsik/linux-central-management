@@ -2718,3 +2718,42 @@ html:has(#hosts-table-tab.active) {
 #health-tab .admin-card + .admin-card { margin-top: .75rem; }
 #health-tab .health-checks .admin-card { margin: 0; }
 #health-tab #run-application-health { width: fit-content; max-width: 100%; }
+
+.policy-rule-bar {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+  margin:12px 0 6px;
+}
+#policy-floor-help { flex:1 1 270px; font-size:.88rem; }
+.policy-band strong { align-self:center; font-size:.9rem; }
+.policy-totals {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));
+  gap:8px;
+  margin:12px 0;
+}
+.policy-totals .btn:not([hidden]) {
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  justify-content:center;
+  text-align:left;
+  height:auto;
+  gap:4px;
+  padding:10px 14px;
+  background:var(--panel);
+  border-inline-start:4px solid var(--accent,var(--muted-2));
+  white-space:normal;
+}
+.policy-totals strong { font-size:1.4rem; font-variant-numeric:tabular-nums; }
+.policy-totals [data-plan="immediate"] { --accent:var(--danger); }
+.policy-totals [data-plan="nightly"] { --accent:var(--warning); }
+.policy-totals [data-plan="weekly"] { --accent:var(--primary); }
+.policy-totals [data-plan="report"] { --accent:var(--success); }
+.policy-totals .btn:is(:hover,[aria-pressed="true"]) {
+  background:color-mix(in srgb,var(--primary) 12%,var(--panel));
+  box-shadow:inset 0 0 0 1px var(--primary);
+  color:var(--text);
+}

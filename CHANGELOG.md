@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.8.1] - Unreleased
+
+- Add a minimum CVSS score for policy installs and a one-click risk profile.
+- Distinguish dry-run previews from live schedules and filter findings by decision counts.
+
 ## [2.5.0] - Unreleased
 
 - 2.5.0 adds a reproducible single-file installer build and disposable VM tests.
