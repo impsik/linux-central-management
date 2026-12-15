@@ -136,7 +136,7 @@
     by('open').setAttribute('aria-expanded','true');
     refresh();
   };
-  by('form').oninput = () => {
+  by('form').oninput = by('form').onchange = () => {
     fields();
     dirty = true;
     by('feedback').textContent = 'Unsaved changes';
