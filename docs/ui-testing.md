@@ -27,9 +27,15 @@ Set `GUARDIAN_UI_PORTAL_SSH` to the test portal's SSH destination to cover maint
 
 Results include a text report, JUnit XML and screenshots for UI failures outside credential and terminal tests. The runner prints the report location and exits nonzero if a test fails. Additional pytest arguments work as usual, including `-k user_management` for a focused run.
 
+## Portal performance and CVE synchronization
+
+Run `bash scripts/test-portal-ui.sh -k portal_performance` for the three performance checks. The live test uses an administrator session to check the two CPU and memory readings, the worker quota, the jobs panel and automatic refresh on the deployed Compose portal. Leave the external feed worker enabled.
+
+For scheduling, Brave connects to a temporary copy of the running image on the test portal through the existing SSH fixture. The copy uses a private database and a sample feed in place of vendor downloads. The application scheduler runs in real time. The checks cover saving a daily time in a different time zone, reloading the page, the actual scheduled start and the next day’s run, rejection of an invalid zone, and **Sync now** in interval mode. Allow up to two minutes for the scheduled start. The live portal’s sync schedule is never edited.
+
 ## Run the full suite after a test portal update
 
-Install the user service and timer on the Brave workstation. They check the configured test portal about once a minute and run the full suite when its running Compose server container changes and the HTTPS health check succeeds. The first activation tests the current healthy container. An unchanged container keeps its existing report.
+Install the user service and timer on the Brave workstation. They check the configured test portal about once a minute and run the full suite when its running Compose server container changes and the HTTPS health check succeeds. The first activation tests the current healthy container. An unchanged container keeps its existing report. To repeat the suite for that container with the same reporting and locking, run `bash scripts/test-portal-after-update.sh --rerun` in the configured runner environment.
 
 Create `~/.config/linux-guardian/selenium.env` as a systemd environment file. Set the test variables from the examples above, including both `GUARDIAN_UI_PORTAL_SSH` and `GUARDIAN_UI_FIXTURE_SSH`, and set `GUARDIAN_UI_REPO_DIR` to the workstation checkout. Set `GUARDIAN_UI_PORTAL_COMPOSE_DIR` to the Compose directory on the test portal and `GUARDIAN_UI_BROWSER` to the Brave binary when using a custom installation. The workstation needs noninteractive SSH and sudo for the test fixtures. The password goes in an encrypted systemd user credential.
 
