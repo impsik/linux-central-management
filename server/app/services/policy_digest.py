@@ -59,7 +59,7 @@ def summary(db, policy, now):
     critical = sum((r["severity"] >= 9 if r.get("severity") is not None
                     else r.get("vendor_severity") == "critical") for r in findings)
     actionable = {r["agent_id"] for r in findings if r["decision"] not in
-                  {"excluded", "report", "outside_apply_scope", "awaiting_fix"}}
+                  {"excluded", "report", "below_minimum", "outside_apply_scope", "awaiting_fix"}}
     scanned = sum(h["state"] == "ready" for h in report.get("hosts", []))
     return dict(at=now.isoformat(), scanned=report.get("generated_at"), timezone=policy.timezone,
                 mode=policy.mode, ready=scanned, total=len(report.get("hosts", [])), complete=complete,
@@ -70,7 +70,7 @@ def summary(db, policy, now):
                 success_rate=round(100*(count-len(errors))/count, 1) if count else None,
                 mean_seconds=round(sum(durations)/len(durations)) if durations else None,
                 overdue=sum(bool(r.get("deadline") and datetime.fromisoformat(r["deadline"]) < now)
-                            for r in findings if r["decision"] not in {"excluded","report","outside_apply_scope"}))
+                            for r in findings if r["decision"] not in {"excluded","report","below_minimum","outside_apply_scope"}))
 
 
 def overview(db, now):

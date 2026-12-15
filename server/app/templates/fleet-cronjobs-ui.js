@@ -46,6 +46,7 @@
   };
 
   const cvePolicyLabels = {
+    below_minimum: 'Below minimum threshold',
     immediate: 'Immediate', scheduled: 'Scheduled', excluded: 'Excluded',
     dispatch_pending: 'Awaiting dispatch', missed_window: 'Dispatch window missed',
     dispatched: 'Dispatched', retry_held: 'Retry deferred',
@@ -57,6 +58,30 @@
     awaiting_package_metadata: 'Waiting for package metadata', awaiting_advisory_feed: 'Waiting for advisory data',
     awaiting_inventory: 'Waiting for package inventory',
   };
+
+  const planLabels = {
+    immediate: 'Immediate', nightly: 'Nightly', weekly: 'Weekly', report: 'Report only',
+    below_minimum: 'Below minimum threshold', review: 'Manual review', window: 'Maintenance window',
+  };
+
+  function planGroup(row) {
+    if (row.decision === 'scheduled') {
+      if (row.action === 'immediate') return 'window';
+      return row.action === 'weekly' ? 'weekly' : 'nightly';
+    }
+    return row.decision;
+  }
+
+  function decisionLabel(row, mode) {
+    if (mode === 'dry-run') {
+      const label = {
+        immediate: 'Would install immediately', nightly: 'Would install nightly',
+        weekly: 'Would install weekly', window: 'Would install during maintenance',
+      }[planGroup(row)];
+      if (label) return label;
+    }
+    return cvePolicyLabels[row.decision] || row.decision;
+  }
 
   function initCveCronPreview(ctx) {
     const panel = document.getElementById('cve-cron-preview');
@@ -87,7 +112,7 @@
 
       if (!matches.length) {
         const message = !snapshot.generated_at ? 'Waiting for a dry-run scan. Select Scan now to refresh the plan.'
-          : term ? 'No planned patches match the filter.' : 'No confirmed fixes in the latest dry-run scan.';
+          : term ? 'No planned patches match the filter.' : 'No installations proposed in the latest dry run.';
         summary.textContent = '';
         ctx.setTableState(table, 3, 'empty', message);
         return;
@@ -102,7 +127,7 @@
         <td><code>${esc(row.cve)}</code></td>
         <td>${esc(row.hostname)}${row.ip_address ? `<div class="status-muted">${esc(row.ip_address)}</div>` : ''}</td>
         <td><time datetime="${esc(row.run_at)}">${esc(formatInTimezone(row.run_at, timezone))}</time>
-          <div class="status-muted">${row.decision === 'immediate' ? 'Immediately on confirmation' : 'Scheduled window'}</div></td>
+          <div class="status-muted">${esc(decisionLabel(row, snapshot.mode))}</div></td>
       </tr>`).join('');
     }
 
@@ -131,6 +156,8 @@
     if (!root) return () => {};
     root.insertAdjacentHTML('afterend', `<section class="cve-cron-preview" id="cve-policy-decisions" aria-labelledby="cve-policy-decisions-title" hidden>
         <h3 id="cve-policy-decisions-title">Scan findings</h3>
+        <p class="status-muted" id="cve-policy-decision-hint"></p>
+        <div class="policy-totals" id="cve-policy-decision-totals" role="group" aria-label="Filter findings by decision"></div>
         <div class="automation-list-controls">
           <label>Show
             <select class="host-search" id="cve-policy-decision-filter">
@@ -168,6 +195,22 @@
     const history = new Set(['dispatched', 'retry_held']);
     const attention = new Set(['review', 'awaiting_fix', 'awaiting_fresh_metadata', 'owner_unavailable', 'missed_window', 'deferred']);
     const groups = { upcoming, history, attention };
+    const totals = field('totals');
+    for (const [key,label] of Object.entries(planLabels)) {
+      filter.add(new Option(label, key));
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.dataset.plan = key;
+      tile.className = 'btn';
+      tile.innerHTML = '<strong></strong><span></span>';
+      tile.querySelector('span').textContent = label;
+      tile.onclick = () => {
+        filter.value = filter.value === key ? 'all' : key;
+        page = 0;
+        draw();
+      };
+      totals.append(tile);
+    }
     const esc = ctx.escapeHtml;
     const pageSize = 10;
     let page = 0;
@@ -179,12 +222,26 @@
     function draw() {
       const term = search.value.trim().toLowerCase();
       const group = groups[filter.value];
-      const rows = (report.findings || []).filter(row => {
-        if (group && !group.has(row.decision)) return false;
+      const matches = (report.findings || []).filter(row => {
         const host = hosts.get(row.agent_id);
         return !term || [row.cve, ...(row.packages || []), row.kev ? 'KEV' : '', host?.hostname, host?.ip_address, row.agent_id]
           .some(value => String(value || '').toLowerCase().includes(term));
       });
+      const counts = new Map();
+      for (const row of matches) {
+        const key = planGroup(row);
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      for (const tile of totals.children) {
+        const key = tile.dataset.plan;
+        const count = counts.get(key) || 0;
+        const selected = filter.value === key;
+        tile.hidden = !selected && !count && ['window','review','below_minimum'].includes(key);
+        tile.setAttribute('aria-pressed', String(selected));
+        tile.querySelector('strong').textContent = count;
+      }
+      const rows = matches.filter(row => group ? group.has(row.decision)
+        : filter.value === 'all' || planGroup(row) === filter.value);
       if (filter.value === 'upcoming') {
         rows.sort((a, b) => (Date.parse(a.run_at) || 0) - (Date.parse(b.run_at) || 0));
       }
@@ -205,7 +262,7 @@
       }
       field('rows').innerHTML = batch.map(row => {
         const host = hosts.get(row.agent_id);
-        const decision = cvePolicyLabels[row.decision] || row.decision;
+        const decision = decisionLabel(row, report.mode);
         const time = upcoming.has(row.decision) && row.run_at
           ? `<time datetime="${esc(row.run_at)}">${esc(formatInTimezone(row.run_at, timezone))}</time>` : '—';
         const url = row.source === 'RPM repository' ? 'https://access.redhat.com/security/cve/' : 'https://www.cve.org/CVERecord?id=';
@@ -243,10 +300,18 @@
     return (nextReport, nextHosts, nextTimezone) => {
       panel.hidden = !nextReport.generated_at || !nextReport.findings?.length;
       if (panel.hidden) return;
-      const nextSignature = JSON.stringify([nextReport.findings, nextReport.total, nextHosts, nextTimezone]);
+      const nextSignature = JSON.stringify([nextReport.mode, nextReport.findings, nextReport.total, nextHosts, nextTimezone]);
       if (nextSignature === signature) return;
       signature = nextSignature;
+      if (report.mode !== nextReport.mode) {
+        filter.value = nextReport.mode === 'dry-run' ? 'all' : 'upcoming';
+        page = 0;
+      }
       report = nextReport;
+      const preview = report.mode === 'dry-run';
+      field('hint').textContent = (preview ? 'Dry run · No install jobs created by this policy. ' : '') +
+        'Select a count to filter loaded CVE and host pairs. Select it again to show all.';
+      filter.querySelector('[value=upcoming]').textContent = preview ? 'Proposed installs' : 'Upcoming and due';
       hosts = new Map(nextHosts.map(host => [host.agent_id, host]));
       timezone = nextTimezone;
       draw();
@@ -430,7 +495,7 @@
     let explicitPause = false;
     const updateHelp = () => {
       help.textContent = {
-        'dry-run': 'Plans patches for all supported hosts except exclusions. Only package metadata is refreshed.',
+        'dry-run': 'Preview only. This policy checks all supported hosts except exclusions. Separate watches and manual schedules can still install fixes.',
         apply: 'Tick Allow patching for each host to update automatically. Restarts affected services and verifies required host reboots during maintenance.',
         disabled: 'Pauses policy scans and cancels pending automatic patch jobs.',
       }[mode.value];
@@ -529,7 +594,9 @@
       const hostnames = new Map(hosts.map(host => [host.agent_id, host.hostname]));
       const esc = ctx.escapeHtml;
       const label = value => cvePolicyLabels[value] || value;
-      const counts = Object.entries(report.counts || {}).map(([key, count]) => `${count} ${label(key).toLowerCase()}`);
+      const counts = report.mode === 'dry-run'
+        ? [`Dry run · ${report.total ?? report.findings?.length ?? 0} findings`]
+        : Object.entries(report.counts || {}).map(([key, count]) => `${count} ${label(key).toLowerCase()}`);
       const issues = (report.hosts || []).filter(host => host.state !== 'ready');
       const waiting = issues.some(host => host.state.startsWith('awaiting_') || host.state === 'discovery_failed');
       const reboots = report.reboot_required || [];
@@ -543,7 +610,7 @@
       const review = Number.isInteger(absent) && absent > 0
         ? `<p class="status-warn">${absent} scheduled but no longer listed in the latest scan.
             <button type="button" class="btn" id="cron-review-absent">Review jobs</button></p>` : '';
-      const jobs = Number.isInteger(report.pending_cronjobs)
+      const jobs = (report.mode !== 'dry-run' || report.pending_cronjobs > 0) && Number.isInteger(report.pending_cronjobs)
         ? `<p id="cve-policy-pending"><b>${report.pending_cronjobs}</b> scheduled policy job${report.pending_cronjobs === 1 ? '' : 's'} across all scans</p>` : '';
       root.innerHTML = `${jobs}${summary}${review}
         ${reboots.length ? `<p><b>${reboots.length} hosts require a reboot</b> · ${esc(reboots.map(host => host.hostname).join(', '))}</p>` : ''}
@@ -1411,6 +1478,7 @@
   window.fleetCronjobsUi = {
     loadCronjobs,
     policyActivity,
+    decisionLabel, planGroup,
     renderCronHostsList,
     initCronjobsControls,
   };

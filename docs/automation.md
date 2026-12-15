@@ -2,10 +2,18 @@
 
 Start in **Automation → CVE patch policy → Dry run**. Inspect the host list, distribution evidence, exclusions and **Why?** before granting installation access. A preview still queries package metadata. Saving a different policy replaces pending automatic jobs. Manually created schedules and work already running are independent.
 
+## CVSS controls and dry runs
+
+- **Minimum CVSS threshold** is inclusive, accepts tenths from 0 to 10 and defaults to 0 for existing and new policies. At 4.0, a scored finding of 3.7 stays visible as **Below minimum threshold** without an installation time. The floor takes priority over all risk profiles, KEV and EPSS. With a positive floor, a vendor rating without a numeric score goes to manual review or the profile's report-only setting.
+- **Immediate CVSS threshold** controls timing for eligible scored findings outside risk profiles. A score equal to this threshold qualifies for immediate installation. If the minimum is higher, it still takes precedence.
+- Choose **Use risk levels** to prepare a default profile for hosts without a specific profile. The editable defaults are Critical (9.0–10.0) immediately, High (7.0–8.9) nightly, Medium (4.0–6.9) weekly on Sunday, Low (under 4.0) report only and unrated findings for review. Choose **Edit risk levels** to adjust the existing default. Remove the default profile to use the immediate threshold again. Save to apply the changes.
+- In **Dry run**, “Would install” describes a simulated decision. The policy creates no installation jobs. The counts above the table reflect loaded host/CVE pairs matching the search. Select a count to see those rows, then select it again to clear the filter. Review the time column for maintenance restrictions.
+- The minimum and dry run only affect this policy. Independent [CVE watches](cve-watchlist.md) and manual schedules can still install software. An update targeting one CVE may also resolve another CVE in the same package.
+
 ## Decisions and windows
 
 - A distribution must offer a fixed candidate for an installed package. The advisory feeds supplement that evidence. An absent score is unknown.
-- The default threshold of 9 applies to immediate installation. Lower rated findings use the next nightly start. For vendor-only ratings, Critical is immediate and other ratings are nightly. Unrated findings require review.
+- The default threshold of 9 applies to immediate installation. Lower rated findings use the next nightly start. With minimum 0 and vendor-only ratings, Critical is immediate and other ratings are nightly. Unrated findings require review.
 - **Risk profiles** override the threshold for numeric scores. Select specific hosts or one fallback profile. A host can belong to one explicit profile. Select the lower bound, action and target hours of each band. Targets are advisory, measured from first observation in the current report series. Resetting the policy or losing a finding resets this clock.
 - Weekly actions use the selected weekday and the policy's nightly time and time zone. System maintenance restrictions still apply. Review and report-only actions create no automatic install job. Use Host Inventory for manual review and installation.
 - Permanent exclusions accept one CVE per line. **Temporary exceptions** apply to a single host. Record a reason and a future date using browser time. The server records the administrator. The next scan after expiration re-evaluates the finding. Exceptions suppress targeted work. An upgrade of a shared dependency can still fix a related CVE.

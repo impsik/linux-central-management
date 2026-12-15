@@ -57,6 +57,7 @@ class Rollout(StrictModel):
 
 
 class Options(StrictModel):
+    minimum_score: float = Field(default=0, ge=0, le=10, multiple_of=0.1, strict=True)
     prioritize_kev: bool = False
     epss_threshold: int | None = Field(default=None, ge=1, le=100)
     rollout: Rollout | None = None
@@ -86,6 +87,13 @@ def evaluate(options, entry, score, threshold, now):
     exception = exception_for(options, entry.agent_id, entry.cve, now)
     if exception:
         return "excluded", None, None, f"Excluded by {exception['actor']} until {exception['until']} · {exception['reason']}"
+    # Apply the floor before a profile or optional threat signal can promote a fix.
+    minimum = options.get("minimum_score", 0)
+    if score is not None and score < minimum:
+        return "below_minimum", None, None, f"Below minimum CVSS {minimum:g}"
+    if score is None and minimum > 0:
+        return (profile.get("unknown", "review") if profile else "review",
+                None, None, f"No numeric score to compare with minimum CVSS {minimum:g}")
     if profile:
         if score is not None:
             band = next(b for b in profile["bands"] if score >= b["minimum"])

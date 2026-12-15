@@ -127,7 +127,7 @@ def test_cve_policy_dry_run_previews_real_host(open_role_portal):
         page.enter("cve-cron-preview-search", hostname)
         page.text("cve-cron-preview-rows", hostname)
         page.text("cve-cron-preview-summary", baseline["config"]["timezone"])
-        for plan, timing in ((immediately, "Immediately on confirmation"), (nightly, "Scheduled window")):
+        for plan, timing in ((immediately, "Would install immediately"), (nightly, "Would install nightly")):
             page.enter("cve-cron-preview-search", plan["cve"])
             cve_literal = json.dumps(plan["cve"])
             xpath = f'//*[@id="cve-cron-preview-rows"]//tr[td/code[normalize-space()={cve_literal}]]'

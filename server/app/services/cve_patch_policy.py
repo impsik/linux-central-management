@@ -464,7 +464,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             decision = "excluded"
         elif not entry.has_fix:
             decision = "awaiting_fix"
-        elif action in {"review", "report"}:
+        elif action in {"review", "report", "below_minimum"}:
             decision = action
         elif entry.agent_id not in eligible:
             decision = "awaiting_fresh_metadata"
@@ -482,17 +482,22 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
     # Replace complete, not-yet-due plans atomically. Never use an offline or
     # truncated host report to infer that a scheduled fix is no longer needed.
     for previous in set(history.values()):
-        if previous.status != "scheduled" or utc(previous.run_at) <= now:
+        if previous.status != "scheduled":
             continue
         ids = job_cves(previous.payload)
         targets = previous.selector["agent_ids"]
         members = [desired.get((c, a)) for c in ids for a in targets]
-        if not members or not all(members):
+        # A confirmed veto invalidates the entire grouped job even when it
+        # is due or a different member is missing. Rebuild eligible members.
+        veto = any(r and r["action"] in {"below_minimum", "review", "report", "excluded"}
+                   for r in members)
+        if not veto and (not members or not all(members) or utc(previous.run_at) <= now):
             continue
-        changed = any(r["decision"] in {"excluded", "review", "report"} or
-                      (r["run_at"] and r["action"] != previous.payload.get("rule_action", "nightly") and datetime.fromisoformat(r["run_at"]) != utc(previous.run_at))
-                      for r in members)
-        upgrade = ("related_cves" not in previous.payload and all(a in capable for a in targets)
+        changed = veto or any(r["decision"] == "excluded" or
+                              (r["run_at"] and r["action"] != previous.payload.get("rule_action", "nightly")
+                               and datetime.fromisoformat(r["run_at"]) != utc(previous.run_at))
+                              for r in members)
+        upgrade = (not veto and "related_cves" not in previous.payload and all(a in capable for a in targets)
                    and all(r["run_at"] for r in members))
         if not (changed or upgrade):
             continue

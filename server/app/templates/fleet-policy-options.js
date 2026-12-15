@@ -44,7 +44,7 @@
     if (!root.childElementCount) root.innerHTML = `<details class="policy-options">
                     <summary>Risk profiles &amp; maintenance windows</summary>
                     <p class="status-muted">Profiles override the immediate threshold for scored CVEs on matching hosts. The first matching band wins. Enter descending thresholds ending at zero. Weekly and nightly runs use the configured local time. Target hours are advisory.</p>
-                    <p class="status-muted">Without a numeric score only a Critical vendor rating triggers immediate installation. Profiles never approve hosts.</p>
+                    <p class="status-muted">The minimum applies to every profile. With minimum 0, Critical vendor-only ratings use immediate priority and other rated findings use the nightly time. Profiles never approve hosts.</p>
                     <div data-profiles></div>
                     <button class="btn" type="button" data-add-profile>Add profile</button>
                   </details>
@@ -115,11 +115,39 @@
       }
       root.closest('form').before(nav);
     }
+    const minimum = document.getElementById('cve-policy-minimum');
+    const immediate = document.getElementById('cve-policy-threshold');
+    minimum.value = options.minimum_score ?? 0;
+    if (!document.getElementById('policy-floor-help')) {
+      document.getElementById('cve-policy-mode-help').insertAdjacentHTML('beforebegin', `
+        <div class="policy-rule-bar">
+          <button type="button" class="btn" id="policy-preset">Use risk levels</button>
+          <div class="status-muted" id="policy-floor-help"></div>
+        </div>`);
+    }
+    const preset = document.getElementById('policy-preset');
     const profiles = root.querySelector('[data-profiles]');
     const exceptions = root.querySelector('[data-exceptions]');
     const names = Object.fromEntries(hosts.map(h => [h.agent_id, h.hostname + (h.ip_address ? ' · ' + h.ip_address : '')]));
     profiles.replaceChildren();
     exceptions.replaceChildren();
+    const fallback = () => list(profiles,'.policy-profile').find(p => val(p,'scope') === 'all');
+    function explain() {
+      const active = fallback();
+      const floor = minimum.valueAsNumber;
+      const limit = immediate.valueAsNumber;
+      immediate.disabled = Boolean(active);
+      preset.textContent = active ? 'Edit risk levels' : 'Use risk levels';
+      const text = [
+        floor > 0 ? `Scores below ${floor} cannot trigger an install. Missing scores require review or reporting.`
+          : 'Minimum 0 keeps vendor-only ratings eligible.',
+        active ? 'Risk profiles replace the immediate threshold for scored CVEs.'
+          : 'Outside profiles, eligible scores at or above the immediate threshold install immediately. Lower scores use the nightly time.',
+      ];
+      if (!active && floor > limit) text.push('The minimum takes precedence. No scored findings qualify for the default nightly plan.');
+      document.getElementById('policy-floor-help').textContent = text.join(' ');
+    }
+    minimum.oninput = immediate.oninput = explain;
     function profile(p) {
       const group = document.createElement('section');
       group.className = 'policy-profile';
@@ -141,15 +169,34 @@
         choices.hidden = scope.value === 'all';
         scope.setCustomValidity(!choices.hidden && !choices.querySelector('input:checked') ? 'Select at least one host.' : '');
       };
-      scope.onchange = choices.onchange = update;
+      scope.onchange = () => { update(); explain(); };
+      choices.onchange = update;
       update();
+      const ranges = () => {
+        const bands = list(group,'.policy-band');
+        const levels = ['Critical', 'High', 'Medium', 'Low'];
+        const standard = bands.length === defaults.length &&
+          bands.every((b,i) => Number(val(b,'minimum')) === defaults[i].minimum);
+        bands.forEach((b,i) => {
+          const start = Number(val(b,'minimum'));
+          const end = i ? Number(val(bands[i-1],'minimum')) - 0.1 : 10;
+          const input = field(b,'minimum');
+          input.setCustomValidity(start > end + 0.00001 || (i === bands.length-1 && start !== 0)
+            ? 'Use descending minimum scores ending at zero.' : '');
+          b.querySelector('strong').textContent = (standard ? levels[i] : 'CVSS') +
+            ' · ' + start.toFixed(1) + '–' + end.toFixed(1);
+        });
+      };
       for (const band of p.bands) {
         const cells = row(group, 'policy-band');
-        control(cells, 'minimum', 'CVSS from', 'number', band.minimum, {min:0,max:10,step:0.1});
+        cells.append(document.createElement('strong'));
+        control(cells, 'minimum', 'CVSS from', 'number', band.minimum, {min:0,max:10,step:0.1}).oninput = ranges;
         control(cells, 'action', 'Action', actions, band.action);
         control(cells, 'hours', 'Target hours', 'number', band.hours, {min:1,max:8760});
       }
-      button(group, 'Remove profile', () => group.remove());
+      ranges();
+      button(group, 'Remove profile', () => { group.remove(); explain(); });
+      return group;
     }
     function exception(e) {
       const cells = row(exceptions, 'policy-exception');
@@ -169,9 +216,17 @@
     for (const p of options.profiles || []) profile(p);
     for (const e of options.exceptions || []) exception(e);
     root.querySelector('[data-add-profile]').onclick = () => profile({agents:[''],name:'',weekday:6,bands:defaults});
+    preset.onclick = () => {
+      const group = fallback() || profile({agents:[], name:'Risk levels', weekday:6, bands:defaults, unknown:'review'});
+      profiles.closest('details').open = true;
+      explain();
+      group.scrollIntoView({block:'center'});
+      field(group,'name').focus({preventScroll:true});
+    };
+    explain();
     root.querySelector('[data-add-exception]').onclick = () => exception({});
     return () => ({
-      ...options, prioritize_kev:kev.checked, epss_threshold:epss.value ? Number(epss.value) : null,
+      ...options, minimum_score:minimum.valueAsNumber, prioritize_kev:kev.checked, epss_threshold:epss.value ? Number(epss.value) : null,
       rollout:enable.checked ? Object.fromEntries(list(controls,'input').map(i => [i.dataset.field,Number(i.value)])) : null,
       profiles:list(profiles,'.policy-profile').map(p => ({
         name:val(p,'name'), weekday:Number(val(p,'weekday')), unknown:val(p,'unknown'),
