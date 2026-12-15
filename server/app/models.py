@@ -581,6 +581,27 @@ class OIDCAuthEvent(Base):
         Index("ix_oidc_auth_events_status_created", "status", "created_at"),
     )
 
+class PortalWorker(Base):
+    __tablename__ = "portal_worker"
+
+    id = Column(Integer, primary_key=True)
+    schedule = Column(JSON, nullable=False, default=dict)
+    next_at = Column(DateTime(timezone=True))
+    requested = Column(Boolean, nullable=False, default=False)
+    heartbeat = Column(DateTime(timezone=True))
+    activity = Column(JSON, nullable=False, default=dict)
+    last_result = Column(JSON, nullable=False, default=dict)
+
+
+class CVEFeedState(Base):
+    """Fingerprint of the last successfully imported feed for each release."""
+    __tablename__ = "cve_feed_state"
+
+    release = Column(String, primary_key=True)
+    digest = Column(String(64), nullable=False)
+    package_count = Column(Integer, nullable=False)
+
+
 class CVEDefinition(Base):
     __tablename__ = "cve_definitions"
 

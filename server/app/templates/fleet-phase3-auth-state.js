@@ -97,6 +97,11 @@ function setAdminStatus(message, state) {
           }
         }
       } catch {}
+      const performanceButton = document.getElementById('perf-open');
+      if (performanceButton) {
+        performanceButton.hidden = !isAdmin;
+        if (!isAdmin) window.guardianPerformance?.close();
+      }
       if (adminMenuItem) {
         adminMenuItem.style.display = isAdmin ? 'flex' : 'none';
       }

@@ -37,6 +37,19 @@ def test_cve_parser_keeps_loop_responsive_and_temp_file_alive(monkeypatch, cance
             return Response()
 
     class DB:
+        async def get(self, *args):
+            return None
+
+        async def rollback(self):
+            pass
+
+        def get_bind(self):
+            from sqlalchemy.dialects import sqlite
+            return sqlite
+
+        async def execute(self, statement):
+            assert statement.table.name == "cve_feed_state"
+
         async def commit(self):
             seen["committed"] = True
 

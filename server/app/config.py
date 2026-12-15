@@ -124,6 +124,7 @@ class Settings(BaseSettings):
     # Background CVE sync. Small installs can disable or defer initial sync to
     # avoid doing memory-heavy OVAL processing during server startup.
     cve_sync_enabled: bool = True
+    cve_sync_external: bool = False
     cve_sync_initial_delay_seconds: int = 0
     cve_sync_interval_seconds: int = 43200
     cve_patch_policy_scan_seconds: int = 300

@@ -379,7 +379,9 @@ async def lifespan(app: FastAPI):
         task3 = None
 
     # Background CVE sync loop
-    if settings.cve_sync_enabled:
+    if settings.cve_sync_external:
+        task4 = None  # The separate worker owns the schedule.
+    elif settings.cve_sync_enabled:
         try:
             from .services.cve_sync import cve_sync_loop
             task4 = asyncio.create_task(cve_sync_loop(stop_event))

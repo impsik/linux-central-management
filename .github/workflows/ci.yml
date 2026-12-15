@@ -112,7 +112,7 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg://fleet:ci-only-postgres-password@127.0.0.1:5432/fleet_ci
         run: alembic upgrade head
-      - name: Verify concurrent PostgreSQL job claims
+      - name: Verify PostgreSQL job claims and CVE imports
         env:
           FLEET_TEST_POSTGRES_URL: postgresql+psycopg://fleet:ci-only-postgres-password@127.0.0.1:5432/fleet_ci
-        run: pytest server/tests/test_job_claim_concurrency.py -q
+        run: pytest server/tests/test_job_claim_concurrency.py server/tests/test_cve_feed_postgres.py -q

@@ -1,0 +1,48 @@
+<section id="perf-panel" class="admin-card" aria-label="Portal performance" hidden>
+  <div class="admin-card-title perf-heading">
+    <strong>Portal performance</strong>
+    <span id="perf-time" class="status-muted"></span>
+  </div>
+  <div class="admin-card-body">
+    <div id="perf-stats" class="perf-grid"></div>
+    <div class="perf-note">CPU usage is per core. Memory is the resident size of each process. Readings refresh every 5 seconds.</div>
+    <div class="perf-split">
+      <section>
+        <strong>Distribution CVE sync</strong>
+        <p id="perf-state" role="status" class="is-busy">Reading worker status…</p>
+        <div id="perf-feeds"></div>
+        <div id="perf-next"></div>
+        <div id="perf-last" class="perf-note"></div>
+      </section>
+      <section>
+        <strong>Active jobs</strong>
+        <div id="perf-jobs"></div>
+      </section>
+    </div>
+    <form id="perf-form">
+      <div class="perf-fields">
+        <label>Distribution feeds
+          <select class="host-search" id="perf-scope">
+            <option value="inventory">Managed releases only</option>
+            <option value="all">All supported releases</option>
+          </select>
+        </label>
+        <label>Schedule
+          <select class="host-search" id="perf-mode">
+            <option value="interval" id="perf-interval">Server interval</option>
+            <option value="daily">Daily at a set time</option>
+          </select>
+        </label>
+        <label hidden>Start time<input class="host-search" type="time" required id="perf-at"></label>
+        <label hidden>Time zone<input class="host-search" maxlength="80" required id="perf-zone" placeholder="Europe/Tallinn"></label>
+      </div>
+      <p class="perf-note">This downloads Ubuntu and Debian metadata. RPM hosts use their own repositories. Syncing does not install patches or change the CVE Watchlist.</p>
+      <div class="perf-actions">
+        <button id="perf-save" type="submit" class="btn btn-primary" disabled>Save schedule</button>
+        <button id="perf-sync" type="button" class="btn" disabled>Sync now</button>
+        <span id="perf-feedback" role="status"></span>
+      </div>
+    </form>
+  </div>
+</section>
+<script src="/assets/fleet-performance.js?v=__ASSET_VERSION__"></script>

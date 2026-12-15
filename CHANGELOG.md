@@ -2,7 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
-## [2.8.1] - Unreleased
+## [2.9.0] - Unreleased
+
+- Synchronize Ubuntu and Debian feeds for enrolled releases, including offline hosts.
+- Run imports in a dedicated Compose worker with a configurable CPU quota.
+- Schedule syncs by time zone, run them on demand, and monitor portal CPU, memory and jobs in Operations Dashboard.
+- Parse OVAL once and avoid rewriting unchanged CVE records and package links.
+
+## [2.8.1] - 2026-12-15
 
 - Add a minimum CVSS score for policy installs and a one-click risk profile.
 - Distinguish dry-run previews from live schedules and filter findings by decision counts.
