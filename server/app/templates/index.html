@@ -28,6 +28,7 @@
   <script src="/assets/fleet-phase3-host-actions.js?v=__ASSET_VERSION__"></script>
   <link rel="stylesheet" href="/assets/index-MnFIflNy.css?v=__ASSET_VERSION__" />
   <link rel="stylesheet" href="/assets/fleet-ui.css?v=__ASSET_VERSION__" />
+  <link rel="stylesheet" href="/assets/fleet-reboots.css?v=__ASSET_VERSION__" />
   <link rel="stylesheet" href="/assets/fleet-theme-tokens.css?v=__ASSET_VERSION__" />
 </head>
 
@@ -123,14 +124,7 @@
               </details>
             </div>
 
-            <div class="job-progress" id="host-cve-patch-progress" hidden>
-              <div class="job-progress-header">
-                <strong class="job-progress-title"></strong>
-                <a class="job-progress-logs" download hidden>Download logs.zip</a>
-              </div>
-              <div class="job-progress-track"><progress></progress></div>
-              <div class="job-progress-status" role="status"></div>
-            </div>
+            __HOST_PATCH_PROGRESS__
 
             <div class="host-metrics-heading">
               <h3>Metrics</h3>
@@ -330,6 +324,7 @@
             </div>
 
             __PERFORMANCE_PANEL__
+            <section id="rb-dashboard" class="rb rb-line" hidden></section>
             <div class="overview-cards-grid" style="margin-top:0.55rem;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.8rem;">
               <div class="admin-card" style="margin:0;height:100%;">
                 <div class="admin-card-title">Host Inventory</div>
@@ -1246,6 +1241,7 @@
           </div>
         </section>
 
+        __REBOOT_WINDOWS__
         __CVE_WATCHLIST_PANEL__
 
         <div class="section-title">Cronjobs</div>
@@ -2279,6 +2275,7 @@
   <script src="/assets/fleet-reports-ui.js?v=__ASSET_VERSION__"></script>
   <script src="/assets/fleet-admin-ui.js?v=__ASSET_VERSION__"></script>
   <script src="/assets/fleet-failed-runs-ui.js?v=__ASSET_VERSION__"></script>
+  <script src="/assets/fleet-reboots.js?v=__ASSET_VERSION__"></script>
   <script src="/assets/fleet-app.js?v=__ASSET_VERSION__"></script>
 
 </body>

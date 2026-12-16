@@ -105,6 +105,8 @@
       button(nav,'Overview',() => jump('cve-policy-report'));
       button(nav,'Patch policy',() => jump('cve-policy-mode'));
       button(nav,'Maintenance windows',() => {root.querySelector('details').open=true; jump('cve-policy-time');});
+      button(nav,'Reboot windows',() => window.guardianReboots?.open(true));
+      button(nav,'Scheduled reboots',() => window.guardianReboots?.open(false));
       button(nav,'Exceptions',() => {
         const section = root.querySelector('[data-exceptions]').closest('details');
         section.open=true;

@@ -414,6 +414,7 @@
               <td><div class="${active ? 'scan-notice is-busy' : ''}"><div>
               <strong class="${r.state === 'failed' ? 'status-error' : ''}">${esc(state)}</strong>
               <div>${esc(r.detail || 'Checking vendor and package data…')}</div>
+              ${r.state === 'reboot_required' ? '<a href="#rb-panel" data-rb-id="'+esc(id)+'">View reboot schedule</a>' : ''}
               <div class="status-muted">${esc(extra.join(' · '))}</div>
               ${r.installed_at ? '<div>Installed '+esc(date(r.installed_at))+' · '+esc((r.installed_packages || []).join(', '))+'</div>' : ''}
               </div></div></td>
@@ -1128,6 +1129,7 @@
       const d = await r.json();
       const cveOption = document.getElementById('cron-cve-option');
       if (cveOption) cveOption.disabled = cveOption.hidden = !d?.can_schedule_cve_patch;
+      window.guardianReboots?.refresh();
       const policyCard = document.getElementById('cve-policy-card');
       const preview = document.getElementById('cve-cron-preview');
       if (preview && !d?.can_schedule_cve_patch) preview.hidden = true;

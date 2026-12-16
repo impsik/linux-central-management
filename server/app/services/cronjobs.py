@@ -292,6 +292,7 @@ def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
         select(Host).where(Host.agent_id.in_(scoped)).order_by(Host.agent_id)
         .with_for_update()
     )
+    hosts = list(hosts)
     host_ids = [host.agent_id for host in hosts if policy_revision is None or is_host_online(host, now)]
     matching = select(Job.id).where(Job.payload["cve"].as_string() == cve)
     fail_queued_cve_patches(
@@ -307,7 +308,10 @@ def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
     targets = [agent_id for agent_id in host_ids if agent_id not in busy]
     if targets:
         expires = utc(cron.run_at) + PICKUP_WINDOW
-        policy_payload = {}
+        from .reboot_plan import critical_evidence
+        critical = (set(cron.payload.get("critical_hosts", [])) & set(targets) if policy_revision is not None
+                    else {h.agent_id for h in hosts if h.agent_id in targets and critical_evidence(db, h, cve, now)})
+        policy_payload = {"critical_hosts": sorted(critical)} if critical else {}
         if policy_revision is not None:
             policy_payload["policy_revision"] = policy_revision
             if "wave" in cron.payload:

@@ -557,6 +557,11 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
                       meta={"run_at": due.isoformat(), "targets": cron.selector["agent_ids"]})
         else:
             cron.selector = {"agent_ids": sorted(set(cron.selector["agent_ids"]) | {r["agent_id"] for r in planned})}
+        critical = {r["agent_id"] for r in planned if (
+            9 <= r["severity"] <= 10 if r["severity"] is not None else r.get("vendor_severity") == "critical"
+        )}
+        if critical:
+            cron.payload = {**cron.payload, "critical_hosts": sorted(set(cron.payload.get("critical_hosts", [])) | critical)}
         for row in planned:
             row["cron_id"] = str(cron.id)
             row["grouped_cves"] = list(ids)

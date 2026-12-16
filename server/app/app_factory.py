@@ -686,6 +686,8 @@ def create_app() -> FastAPI:
     app.include_router(dashboard.router)
     app.include_router(cronjobs.router)
     from .routers import cve_watch
+    from .routers import reboots
+    app.include_router(reboots.router)
     app.include_router(cve_watch.router)
     app.include_router(cve_patch_policy.router)
     app.include_router(sshkeys.router)

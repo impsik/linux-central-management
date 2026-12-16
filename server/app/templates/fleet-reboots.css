@@ -1,0 +1,27 @@
+.rb {overflow-wrap:anywhere; min-width:0}
+.rb [hidden], .rb[hidden] {display:none!important}
+.rb-line,.rb label:has(input[type=checkbox]) {display:flex;flex-wrap:wrap;gap:.55rem;align-items:center}
+.rb-line {justify-content:space-between}
+.rb-line select {max-width:100%;width:auto}
+.rb input[type=checkbox]{margin:0;flex-shrink:0}
+.rb label:has(input[type=checkbox]) {justify-content:flex-start;flex-wrap:nowrap}
+.rb-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.8rem}
+.rb #rb-hosts {max-height:14rem;overflow:auto;padding:.6rem;border:1px solid var(--border);border-radius:5px}
+.rb label {display:grid;gap:.35rem;min-width:0}
+.rb .host-search {min-width:0;max-width:100%;box-sizing:border-box}
+.rb :is(form,fieldset,.admin-card-body){display:grid;gap:.85rem;min-width:0}
+.rb fieldset {border:0;padding:0;margin:0}
+.rb small,.rb p {color:var(--muted-2);line-height:1.55;margin:0}
+.rb summary {cursor:pointer;font-weight:600;padding:.5rem 0}
+.rb #rb-days,.rb #rb-custom .rb-line,.rb form .rb-line {justify-content:flex-start;gap:.85rem}
+.rb .rb-danger {display:grid;gap:.45rem;background:color-mix(in srgb,var(--warn,orange) 8%,transparent);border-left:3px solid var(--warn,orange);padding:.9rem}
+.rb .rb-entry {border-top:1px solid var(--border);padding:.7rem 0}
+.rb .rb-entry .rb-line {justify-content:flex-start}
+.rb .rb-entry>div {display:grid;gap:.3rem;min-width:0}
+#rb-host,#rb-dashboard {margin:.8rem 0;padding:.75rem 1rem;border:1px solid var(--border);border-radius:6px}
+#rb-host .rb-entry {border:0}
+#rb-dialog {width:min(30rem,96vw);max-width:96vw;box-sizing:border-box;padding:1.25rem;border-radius:8px;
+  color:var(--text);background:var(--panel,#25282b);border:1px solid var(--border)}
+#rb-dialog::backdrop {background:rgb(0 0 0 / 55%)}
+#rb-dialog .rb-line {justify-content:flex-end}
+.rb [role=status]:empty {display:none}

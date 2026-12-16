@@ -61,6 +61,9 @@ def claim_allowed(db, job, aid, now):
     watch = db.get(CVEWatch, UUID(job.payload["watch_id"]))
     if not authorized(db, watch, aid, now):
         return False
+    if job.payload.get("source_patch_jobs") and "reboot_revision" in job.payload:
+        from .cve_maintenance import reboot_claim_allowed
+        return reboot_claim_allowed(db, job, aid, now)
     if job.job_type != CVE_AUTO_PATCH or watch.config["mode"] == "window" or (
             settings.maintenance_window_enabled and is_action_guarded(CVE_AUTO_PATCH)):
         return bool(window_end(db.get(CVEPatchPolicy, 1), now))
@@ -78,6 +81,9 @@ def queue(db, watch, host, row, feed, now, owner, install=False, cutoff=None):
     aid = host.agent_id
     data = {"watch_id": str(watch.id), "watch": feed, "cve": watch.cve}
     if install:
+        from .reboot_plan import critical_evidence
+        if critical_evidence(db, host, watch.cve, now):
+            data["critical_hosts"] = [aid]
         data.update(run_before_unix=int((cutoff or now + timedelta(minutes=15)).timestamp()),
                     reboot_if_needed=True, host_snapshots=snapshot_cve_targets(db, [aid]))
     job = create_job_with_runs(db=db, job_type=CVE_AUTO_PATCH if install else CHECK, payload=data,

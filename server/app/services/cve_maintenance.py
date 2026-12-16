@@ -8,7 +8,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..models import AppUser, CronJob, Host, Job, JobRun
+from ..models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun
 from ..schemas import CVEAutoPatchResult
 from .audit import log_event
 from .cve_patch_policy import PICKUP_WINDOW, lock_policy, next_nightly_run, utc
@@ -17,8 +17,8 @@ from .hosts import is_host_online
 from .jobs import CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT, CreatedJob, create_job_with_runs
 from .maintenance import maintenance_window_end
 from .rbac import is_admin
+from .reboot_plan import MIN_REBOOT_TIME, appointment
 
-MIN_REBOOT_TIME = timedelta(seconds=90)
 PATCH_QUEUE_QUIET = timedelta(seconds=30)
 REBOOT_CONFIRM_TIMEOUT = timedelta(minutes=15)
 PATCH_JOB_TYPES = (
@@ -48,13 +48,14 @@ def finish_cve_reboot(db: Session, job: Job, run: JobRun, data: dict | None) -> 
     detail = data or {}
     status = "verified" if run.status == "success" else "failed"
     run.result = {"maintenance_outcome": status, **detail}
+    verified_at = utc(run.finished_at or datetime.now(timezone.utc)).isoformat()
     source_ids = (job.payload or {}).get("source_patch_jobs", [])
     for source in db.scalars(
         select(JobRun).join(Job, JobRun.job_id == Job.id)
         .where(Job.job_key.in_(source_ids), JobRun.agent_id == run.agent_id)
     ):
         fields = {"boot_id": detail.get("boot_id")} if status == "verified" else {"error": run.error}
-        set_maintenance_reboot(source, status, **fields)
+        set_maintenance_reboot(source, status, checked_at=verified_at, services=job.payload.get("verify_services", []), **fields)
 
 
 def _reboot_cutoff(job: Job, policy, now: datetime) -> datetime | None:
@@ -94,6 +95,43 @@ def _authorized_cron(db: Session, job: Job, agent_id: str, policy) -> CronJob | 
     return cron
 
 
+def permitted_source(db, job, aid, policy, now):
+    if (job.payload or {}).get("watch_id"):
+        from ..models import CVEWatch
+        from .cve_watch import authorized
+        return authorized(db, db.get(CVEWatch, UUID(job.payload["watch_id"])), aid, now)
+    return _authorized_cron(db, job, aid, policy) is not None
+
+
+def reboot_claim_allowed(db, job, aid, now):
+    policy = db.get(CVEPatchPolicy, 1)
+    config = (policy.reboot_plan if policy else None) or {}
+    if config.get("revision", 0) != job.payload["reboot_revision"]:
+        return False
+    ids = job.payload["source_patch_jobs"]
+    sources = db.execute(select(Job, JobRun).join(JobRun, JobRun.job_id == Job.id).where(
+        Job.job_key.in_(ids), JobRun.agent_id == aid)).all()
+    if not sources or len(sources) != len(ids):
+        return False
+    for source, run in sources:
+        detail = (run.result or {}).get("maintenance_reboot", {})
+        if (detail.get("status") != "queued" or detail.get("job_id") != job.job_key
+                or not permitted_source(db, source, aid, policy, now)):
+            return False
+        slot = appointment(policy, source, run, now)
+        if not slot.get("start") or slot["start"] > now:
+            return False
+    return job.payload["run_before_unix"] >= (now + MIN_REBOOT_TIME).timestamp()
+
+
+def source_query(*states):
+    return select(Job, JobRun).join(JobRun, JobRun.job_id == Job.id).where(
+        Job.job_type.in_((CVE_AUTO_PATCH, "dist-upgrade")),
+        or_(JobRun.recovery_state.is_(None), JobRun.recovery_state == "committed"),
+        JobRun.result["maintenance_reboot"]["status"].as_string().in_(states),
+    ).order_by(JobRun.agent_id, JobRun.finished_at.desc())
+
+
 def _expire_cve_reboots(db: Session, now: datetime) -> None:
     rows = db.execute(select(Job, JobRun).join(JobRun, JobRun.job_id == Job.id).where(
         Job.job_type == CVE_MAINTENANCE_REBOOT,
@@ -119,34 +157,25 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
         policy = lock_policy(db)
         _expire_cve_reboots(db, now)
         db.flush()
-        candidates = db.execute(select(Job, JobRun).join(JobRun, JobRun.job_id == Job.id).where(
-            Job.job_type.in_((CVE_AUTO_PATCH, "dist-upgrade")),
-            or_(JobRun.recovery_state.is_(None), JobRun.recovery_state == "committed"),
-            JobRun.result["maintenance_reboot"]["status"].as_string() == "pending",
-        ).order_by(JobRun.agent_id, JobRun.finished_at.desc())).all()
+        config = (policy.reboot_plan if policy else None) or {}
+        candidates = db.execute(source_query("pending")).all()
         if not candidates:
             return ready
 
         pending: dict[str, list[tuple[Job, JobRun, datetime]]] = defaultdict(list)
         for job, run in candidates:
-            watch_id = (job.payload or {}).get("watch_id")
-            if watch_id:
-                from ..models import CVEWatch
-                from .cve_watch import authorized
-                permitted = authorized(db, db.get(CVEWatch, UUID(watch_id)), run.agent_id, now)
-            else:
-                permitted = _authorized_cron(db, job, run.agent_id, policy) is not None
-            if not permitted:
+            if not permitted_source(db, job, run.agent_id, policy, now):
                 set_maintenance_reboot(run, "canceled", error="The patch schedule no longer authorizes this reboot")
                 continue
-            if not watch_id and (job.payload or {}).get("policy_revision") is None and (
+            manual = not job.payload.get("watch_id") and job.payload.get("policy_revision") is None
+            if manual and (
                 datetime.fromtimestamp(job.payload["run_before_unix"], timezone.utc) < now + MIN_REBOOT_TIME
             ):
                 set_maintenance_reboot(run, "expired", error="The approved maintenance window has ended")
                 continue
-            cutoff = _reboot_cutoff(job, policy, now)
-            if cutoff and cutoff >= now + MIN_REBOOT_TIME:
-                pending[run.agent_id].append((job, run, cutoff))
+            slot = appointment(policy, job, run, now)
+            if slot.get("start") and slot["start"] <= now:
+                pending[run.agent_id].append((job, run, slot["end"]))
 
         if not pending:
             return ready
@@ -154,7 +183,15 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
             CronJob.status == "scheduled", CronJob.run_at <= now,
             CronJob.action.in_((CVE_AUTO_PATCH, "dist-upgrade", "security-campaign")),
         )) for aid in (selector or {}).get("agent_ids", [])}
+        slots = len(pending)
+        if config.get("mode") == "custom":
+            busy = db.scalars(select(JobRun.agent_id).join(Job, Job.id == JobRun.job_id).where(
+                Job.job_type.in_(("reboot", CVE_MAINTENANCE_REBOOT)),
+                JobRun.status.in_(("queued", "running")))).all()
+            slots = config["parallel"] - len(set(busy))
         for host in db.scalars(select(Host).where(Host.agent_id.in_(pending)).order_by(Host.agent_id).with_for_update()):
+            if len(ready) >= slots:
+                break
             aid = host.agent_id
             if aid in due_targets or not is_host_online(host, now):
                 continue
@@ -174,10 +211,12 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
                     set_maintenance_reboot(run, "superseded")
             services = sorted({unit for _, run, _ in batch
                                for key in ("manual_services", "restarted_services")
-                               for unit in run.result.get(key, [])})
+                               for unit in run.result.get(key, [])}
+                              | set(config.get("services", []) if config.get("mode") == "custom" else []))
             payload = {
                 "run_before_unix": int(min(cutoff for _, _, cutoff in batch).timestamp()),
                 "previous_boot_id": boot_id,
+                "reboot_revision": config.get("revision", 0),
                 "verify_services": services,
                 "source_patch_jobs": [job.job_key for job, _, _ in batch],
             }
@@ -190,7 +229,8 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
                 created_by=newest.created_by, commit=False,
             )
             for _, source, _ in batch:
-                set_maintenance_reboot(source, "queued", job_id=reboot.job_key)
+                set_maintenance_reboot(source, "queued", job_id=reboot.job_key,
+                                       queued_at=now.isoformat(), services=services)
             log_event(db, action="cve_policy.reboot_queued", actor=None, target_type="job",
                       target_id=reboot.job_key, meta={"agent_id": aid, "source_patch_jobs": payload["source_patch_jobs"]})
             ready.append((aid, reboot))
