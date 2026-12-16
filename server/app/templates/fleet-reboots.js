@@ -211,16 +211,23 @@
       refresh();
     }
   }
-  by('form').oninput = () => {dirty=true; fields(); feedback('Unsaved changes');};
+  function edit() {
+    dirty = true;
+    fields();
+    feedback('Unsaved changes');
+    by('feedback').className = 'status-warn';
+  }
+  by('form').addEventListener('change', edit);
+  by('form').addEventListener('input', edit);
   by('add').onclick = () => {
     for (const box of by('hosts').querySelectorAll('input')) {
       if (!by('team').value || data.hosts.find(h=>h.id===box.value).team===by('team').value) box.checked=true;
     }
-    by('form').oninput();
+    edit();
   };
   by('clear').onclick = () => {
     for (const box of by('hosts').querySelectorAll('input')) box.checked=false;
-    by('form').oninput();
+    edit();
   };
   by('discard').onclick = () => {populate(); feedback('');};
   by('form').onsubmit = event => {

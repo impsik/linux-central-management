@@ -20,7 +20,7 @@
 .rb .rb-entry>div {display:grid;gap:.3rem;min-width:0}
 #rb-host,#rb-dashboard {margin:.8rem 0;padding:.75rem 1rem;border:1px solid var(--border);border-radius:6px}
 #rb-host .rb-entry {border:0}
-#rb-dialog {width:min(30rem,96vw);max-width:96vw;box-sizing:border-box;padding:1.25rem;border-radius:8px;
+#rb-dialog {margin:auto;max-height:90vh;overflow:auto;width:min(30rem,96vw);max-width:96vw;box-sizing:border-box;padding:1.25rem;border-radius:8px;
   color:var(--text);background:var(--panel,#25282b);border:1px solid var(--border)}
 #rb-dialog::backdrop {background:rgb(0 0 0 / 55%)}
 #rb-dialog .rb-line {justify-content:flex-end}
