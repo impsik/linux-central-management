@@ -160,6 +160,22 @@ a new boot and checks the affected services before reporting completion.
 Automatic reboot verification requires an updated agent. Use **Dry run** or
 **Disabled** to cancel pending work created by the automatic policy.
 
+**Automation → Scheduled reboots** shows pending restarts, missed windows and
+verification results. Expand **Reboot maintenance windows** to choose weekdays,
+local hours, a time zone, approved hosts, concurrency and additional systemd
+services. Team selection captures the current members. Only selected hosts
+restart in custom mode. Existing installations follow their patch windows
+until an administrator changes this setting. Global limits and the original
+expiry of a standalone job still apply. Security campaigns keep their own window.
+
+Immediate reboots after critical fixes are off by default. Enabling them requires
+a separate confirmation naming the affected hosts. New successful CVE installs
+with CVSS 9.0–10.0, or a Critical vendor rating without a score, may then interrupt
+sessions outside the custom window when a restart is necessary. The dispatcher
+waits for package jobs to finish. If it cannot start within 15 minutes, it uses
+the next eligible window. A watch set to immediate installation does not itself
+grant immediate reboot permission. A watch runs independently of fleet Dry run.
+
 Clearing the last approval in Apply mode and saving pauses the policy.
 To resume, tick **Allow patching** and choose **Save and resume patching**.
 If a paused policy already has approved hosts, review the selection and use
