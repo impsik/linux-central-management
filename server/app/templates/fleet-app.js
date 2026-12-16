@@ -264,6 +264,7 @@
       }
 
       currentAgentId = agentId;
+      window.guardianReboots?.host(agentId);
       updateTerminalPendingCmdButton();
 
       // Reset per-host package filters so they don't leak across hosts

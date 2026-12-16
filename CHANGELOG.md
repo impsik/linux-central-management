@@ -2,7 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
-## [2.9.0] - Unreleased
+## [2.9.1] - Unreleased
+
+- Show pending and missed reboot windows on the dashboard, per host and in Automation.
+- Schedule verified CVE reboots independently, limit concurrency and check additional systemd services.
+- Require explicit administrator consent for immediate restarts after critical fixes.
+
+## [2.9.0] - 2026-12-15
 
 - Synchronize Ubuntu and Debian feeds for enrolled releases, including offline hosts.
 - Run imports in a dedicated Compose worker with a configurable CPU quota.

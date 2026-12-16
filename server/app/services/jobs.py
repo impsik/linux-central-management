@@ -364,6 +364,11 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
             if not claim_allowed(db, job, agent_id, now):
                 run.status, run.finished_at, run.error = "failed", now, "Watch no longer authorizes this action"
                 return None
+        elif job.job_type == CVE_MAINTENANCE_REBOOT and "reboot_revision" in job.payload:
+            from .cve_maintenance import reboot_claim_allowed
+            if not reboot_claim_allowed(db, job, agent_id, now):
+                run.status, run.finished_at, run.error = "failed", now, "Reboot permission or window changed"
+                return None
         if not allowed(run, job, now):
             return None
         if job.job_type == CVE_MAINTENANCE_REBOOT and settings.maintenance_window_enabled:

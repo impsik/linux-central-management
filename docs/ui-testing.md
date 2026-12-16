@@ -50,3 +50,13 @@ systemctl --user enable --now linux-guardian-selenium.timer
 ```
 
 Open `~/.local/state/linux-guardian/selenium/automatic/latest/results.txt` for the latest completed attempt. The same directory contains `junit.xml` and any failure screenshots. Older runs have separate directories with their container IDs. Set `GUARDIAN_UI_DEPLOYMENT_REPORT_DIR` to choose a different report location. A skipped test makes the automatic suite incomplete. The timer runs while the workstation and its systemd user manager are available.
+
+## Reboot windows
+
+Run `bash scripts/test-portal-ui.sh -k reboot_windows` on the configured Brave workstation.
+The tests use disposable portal instances and a synthetic pending kernel patch. They check
+team selection, cancellation, explicit immediate permission, postponement and rescheduling.
+No automatic browser test should restart a live server. For an approved live check, use a
+test host with a pending verified patch, select only that host and name services known to
+be active. Compare boot ID and kernel before and after the window, confirm service health
+in **Scheduled reboots**, and restore the original reboot schedule.

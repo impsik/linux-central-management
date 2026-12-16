@@ -131,6 +131,7 @@ class HostCVEStatus(Base):
     )
 
 class CVEPatchPolicy(Base):
+    reboot_plan = Column(JSON, nullable=True)
     options = Column(JSON, nullable=False, default=dict)
     __tablename__ = "cve_patch_policy"
 

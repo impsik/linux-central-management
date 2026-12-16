@@ -1,0 +1,62 @@
+<section id="rb-panel" class="admin-card rb" hidden>
+  <div class="admin-card-title rb-line"><strong>Scheduled reboots</strong><span id="rb-count" class="status-muted"></span>
+    <button class="btn" type="button" id="rb-reload">Refresh</button></div>
+  <div class="admin-card-body">
+    <div id="rb-summary" class="status-muted"></div>
+    <div id="rb-list"></div>
+    <details id="rb-settings">
+      <summary>Reboot maintenance windows</summary>
+      <form id="rb-form">
+        <p>Controls required reboots after CVE watch, policy and scheduled patch jobs. Package installation times are unchanged. Security campaigns keep their own maintenance limits.</p>
+        <label>Automatic reboots
+          <select id="rb-mode" class="host-search">
+            <option value="inherit">Follow patch windows</option>
+            <option value="custom">Custom window · selected hosts only</option>
+            <option value="paused">Pause automatic reboots</option>
+          </select>
+        </label>
+        <fieldset id="rb-custom" hidden disabled>
+          <div class="rb-fields">
+            <label>Start<input id="rb-start" class="host-search" type="time" required></label>
+            <label>End<input id="rb-end" class="host-search" type="time" required></label>
+            <label>Time zone<input id="rb-zone" class="host-search" maxlength="64" required></label>
+            <label>Max simultaneous reboots<input id="rb-parallel" type="number" class="host-search" min="1" max="100" required></label>
+          </div>
+          <div id="rb-days" class="rb-line" role="group" aria-label="Start weekdays"></div>
+          <small>Choose the days the window starts. An earlier end time means the following day.</small>
+          <div class="rb-line"><strong>Approved hosts</strong>
+            <select id="rb-team" class="host-search" aria-label="Select team"></select>
+            <button type="button" id="rb-add" class="btn">Add team</button>
+            <button type="button" id="rb-clear" class="btn">Clear</button>
+          </div>
+          <div id="rb-hosts" class="rb-fields"></div>
+          <small>Team selection adds its current members. Other hosts wait for approval.</small>
+          <label>Additional services to verify after restart
+            <input id="rb-services" class="host-search" placeholder="sshd.service, systemd-journald.service"></label>
+          <small>Only list services expected to be active on every selected host. Affected services are checked automatically.</small>
+          <div class="rb-danger">
+            <label><input id="rb-critical" type="checkbox"> <strong>Allow IMMEDIATE reboot after critical fixes</strong></label>
+            <div>If a new critical fix requires a reboot, selected servers can restart immediately, outside this window. Active sessions and services will be interrupted. No further prompt.</div>
+            <small>CVSS 9.0–10.0 or a vendor Critical rating without a score. Global restrictions still apply. Existing pending fixes keep their schedule.</small>
+          </div>
+        </fieldset>
+        <div class="rb-line"><button class="btn btn-primary" type="submit" id="rb-save">Save reboot settings</button>
+          <button type="button" class="btn" id="rb-discard">Discard changes</button></div>
+      </form>
+    </details>
+    <div id="rb-feedback" role="status"></div>
+    <details id="rb-results"><summary>Reboot verification · last 24 hours</summary><div id="rb-history"></div></details>
+  </div>
+</section>
+<dialog id="rb-dialog" class="rb" aria-labelledby="rb-title">
+  <form id="rb-confirmation">
+    <h3 id="rb-title"></h3>
+    <p id="rb-message"></p>
+    <label id="rb-picker">One-time start <span id="rb-local-zone"></span>
+      <input class="host-search" id="rb-at" type="datetime-local"></label>
+    <label class="rb-danger" id="rb-warning"><input type="checkbox" id="rb-ack"> <strong id="rb-ack-label"></strong></label>
+    <div id="rb-error" role="alert" class="status-error"></div>
+    <div class="rb-line"><button class="btn" type="button" id="rb-cancel" autofocus>Cancel</button>
+      <button class="btn btn-primary" type="submit" id="rb-confirm"></button></div>
+  </form>
+</dialog>

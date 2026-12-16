@@ -183,3 +183,117 @@ def test_missed_one_shot_cve_does_not_create_new_maintenance_window(scenario):
     run = db.scalar(select(CronJobRun).where(CronJobRun.cron_job_id == cron.id))
     assert run.status == "skipped"
     assert "window ended" in run.error
+
+
+def _plan_config(**extra):
+    from app.services.reboot_plan import Plan
+    return Plan(**{"mode": "custom", "hosts": ["rhel10"], "zone": "Europe/Tallinn",
+                   "days": [0], "start": "23:00", "end": "02:00", **extra})
+
+
+def test_independent_reboot_window_and_postpone(scenario):
+    from app.models import CVEPatchPolicy, Host
+    from app.services.cve_maintenance import queue_cve_maintenance_reboots
+    from app.services.reboot_plan import appointment
+
+    db, _, cron = scenario
+    now = datetime(2026, 12, 14, 20, tzinfo=timezone.utc)
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.reboot_plan = _plan_config(services=["sshd.service"]).model_dump()
+    job, run = patched_run(db, now, cron, policy_revision=1)
+    slot = appointment(policy, job, run, now)
+    assert slot["start"] == now + timedelta(hours=1)
+    assert slot["end"] == now + timedelta(hours=4)
+    assert not slot["missed"]
+    assert not queue_cve_maintenance_reboots(db, now)
+    assert appointment(policy, job, run, slot["end"])["missed"]
+    db.scalar(select(Host)).last_seen = slot["start"]
+    db.commit()
+    [(aid, reboot)] = queue_cve_maintenance_reboots(db, slot["start"])
+    assert aid == "rhel10"
+    assert "sshd.service" in reboot.job.payload["verify_services"]
+
+
+@pytest.mark.parametrize("consent,critical,delay,eligible", [
+    (True, True, 60, True), (False, True, 60, False), (True, False, 60, False),
+    (True, True, 3600, False), (True, True, -30, False),
+])
+def test_critical_reboot_requires_prospective_consent(scenario, consent, critical, delay, eligible):
+    from app.models import CVEPatchPolicy
+    from app.services.cve_maintenance import queue_cve_maintenance_reboots, reboot_claim_allowed
+
+    db, now, cron = scenario
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.reboot_plan = dict(_plan_config(critical=consent, days=[(now.weekday()+3)%7]).model_dump(),
+                              saved=(now - timedelta(seconds=delay + 1)).isoformat(), revision=3)
+    job, run = patched_run(db, now, cron, policy_revision=1)
+    run.status = "success"
+    run.finished_at = now - timedelta(seconds=max(60,delay))
+    job.payload = dict(job.payload, critical_hosts=["rhel10"] if critical else [], policy_lane="immediate")
+    db.commit()
+    queued = queue_cve_maintenance_reboots(db, now)
+    assert bool(queued) == eligible
+    if eligible:
+        reboot = queued[0][1].job
+        assert reboot_claim_allowed(db, reboot, "rhel10", now)
+        policy.reboot_plan = {"mode": "paused", "revision": 4}
+        assert not reboot_claim_allowed(db, reboot, "rhel10", now)
+
+
+def test_service_reboot_api_permissions_and_one_time_changes(scenario):
+    from app.models import AppUser, CVEPatchPolicy
+    from app.routers import reboots as api
+    from fastapi import HTTPException
+
+    db, now, cron = scenario
+    user = db.get(AppUser, cron.user_id)
+    with pytest.raises(HTTPException) as exc:
+        api.admin(AppUser(role="operator"))
+    assert exc.value.status_code == 403
+    with pytest.raises(HTTPException):
+        api.save(api.Save(config=_plan_config(critical=True), revision=0), None, db, user)
+    assert db.get(CVEPatchPolicy,1).reboot_plan is None
+    api.save(api.Save(config=_plan_config(critical=True), revision=0, confirm="IMMEDIATE_CRITICAL_REBOOT"),None,db,user)
+    job, run = patched_run(db, now, cron, policy_revision=1)
+    assert api.overview(db,user)["revision"] == 1
+    def change(action, **kw):
+        api.change("rhel10", api.Change(revision=1, jobs=[job.job_key], action=action, **kw), None, db, user)
+    with pytest.raises(HTTPException):
+        change("now")
+    with pytest.raises(HTTPException):
+        change("at", at=now-timedelta(hours=1))
+    first = api.overview(db,user)["items"][0]
+    change("postpone")
+    assert api.overview(db,user)["items"][0]["start"] >= first["end"]
+    change("at", at=now+timedelta(days=1))
+    assert api.overview(db,user)["items"][0]["start"] == now+timedelta(days=1)
+    change("reset")
+    assert api.overview(db,user)["items"][0]["reason"] == "Reboot window"
+    change("now",confirm="REBOOT_NOW")
+    assert api.overview(db,user)["items"][0]["reason"] == "Reboot now"
+    with pytest.raises(HTTPException):
+        api.save(api.Save(config=_plan_config(), revision=0),None,db,user)
+
+
+def test_parallel_limit_and_global_guard(scenario, monkeypatch):
+    from app.models import CVEPatchPolicy, Host
+    from app.config import settings
+    from app.services.cve_maintenance import queue_cve_maintenance_reboots
+    db, _, cron = scenario
+    now = datetime(2026,12,14,21,30,tzinfo=timezone.utc)
+    policy = db.get(CVEPatchPolicy,1)
+    db.scalar(select(Host)).last_seen = now
+    db.add(Host(hostname="peer",agent_id="peer",last_seen=now))
+    cron.selector = {"agent_ids":["peer","rhel10"]}
+    policy.apply_agent_ids = ["rhel10","peer"]
+    policy.reboot_plan = _plan_config(hosts=policy.apply_agent_ids).model_dump()
+    for aid in policy.apply_agent_ids:
+        patched_run(db,now,cron,policy_revision=1,agent=aid)
+    monkeypatch.setattr(settings, "maintenance_window_enabled", True)
+    monkeypatch.setattr(settings, "maintenance_window_timezone", "UTC")
+    monkeypatch.setattr(settings, "maintenance_window_start_hhmm", "02:00")
+    monkeypatch.setattr(settings, "maintenance_window_end_hhmm", "03:00")
+    assert not queue_cve_maintenance_reboots(db, now)
+    monkeypatch.setattr(settings, "maintenance_window_enabled", False)
+    assert len(queue_cve_maintenance_reboots(db, now)) == 1
+    assert not queue_cve_maintenance_reboots(db, now)

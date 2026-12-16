@@ -97,6 +97,7 @@ function setAdminStatus(message, state) {
           }
         }
       } catch {}
+      window.guardianReboots?.enable(isAdmin);
       const performanceButton = document.getElementById('perf-open');
       if (performanceButton) {
         performanceButton.hidden = !isAdmin;
