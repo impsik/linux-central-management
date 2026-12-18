@@ -174,6 +174,9 @@ def process(db, watch, row, host, owner, policy, now, feeds):
     state = probe["state"]
     if state not in PROBE_STATES:
         raise ValueError("invalid agent state")
+    feed = job.payload.get("watch") or {}
+    row.update(sources=feed.get("sources", {}), assessment_sources=feed.get("assessment_sources", []),
+               critical=feed.get("critical", False))
     row.update(kernel=str(probe.get("kernel", ""))[:120],
                packages=[str(p)[:200] for p in (probe.get("packages") or [])[:100]])
     if row.get("review_required"):
@@ -181,6 +184,11 @@ def process(db, watch, row, host, owner, policy, now, feeds):
         return
     if state == "resolved" and row.get("health_ok") is False:
         state, probe["detail"] = "failed", "Installed but service health check failed"
+    if state == "available":
+        from .reboot_plan import critical_evidence
+        row["critical"] = row["critical"] or critical_evidence(db, host, watch.cve, now)
+    if state == "awaiting_vendor":
+        probe["detail"] = "Source package match only · exposure not confirmed"
     set_state(row, state, str(probe["detail"]), now)
     if state != "available" or watch.config["mode"] == "notify":
         return

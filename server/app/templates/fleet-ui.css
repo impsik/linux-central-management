@@ -2605,6 +2605,24 @@ html:has(#hosts-table-tab.active) {
 
 .automation-table-scroll .process-table { min-width: 38rem; }
 
+#watch-card .admin-card-body { grid-template-columns: minmax(0, 1fr); }
+
+/* Each watch has a separate table. Only the evidence column takes the remaining space. */
+#watch-rows .process-table {
+  table-layout: fixed;
+  min-width: 46rem;
+}
+
+#watch-rows th:first-child { width: 11rem; }
+#watch-rows th:nth-last-child(-n+2) { width: 12rem; }
+
+#watch-rows td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
 .automation-list-footer {
   justify-content: space-between;
   align-items: center;
@@ -2786,3 +2804,9 @@ html:has(#hosts-table-tab.active) {
   .perf-metric { grid-template-columns: minmax(0, 1fr); }
   .perf-metric strong { text-align: start; }
 }
+
+.package-cve-state { margin-top: .35rem; font-weight: 600; font-size: .85rem; }
+.package-cve-detail { width: 100%; padding: .45rem 0; overflow-wrap: anywhere; }
+#watch-dashboard .policy-grid { gap: .75rem; margin-bottom: .75rem; }
+#watch-dashboard summary { cursor: pointer; }
+#watch-dashboard .watch-host { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; margin-top:.5rem; }

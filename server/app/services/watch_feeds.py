@@ -79,7 +79,11 @@ def ubuntu_record(cve, release, bucket):
     record = response.json()
     sources = ubuntu_sources(record, cve, release)
     notices = release_notices(record, cve, release, sources)
-    return {"release": release, "sources": sources, "notices": notices[:30]}
+    assessment = [p["name"] for p in record["packages"] if sources.get(p["name"]) == "pending"
+                  and any(s["release_codename"] == release and s["status"] in ("needs-triage", "undetermined")
+                          for s in p["statuses"])]
+    return {"release": release, "sources": sources, "notices": notices[:30],
+            "assessment_sources": assessment, "critical": record.get("priority") == "critical"}
 
 
 def evidence(cve, os_id, version):

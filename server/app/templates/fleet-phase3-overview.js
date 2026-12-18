@@ -311,6 +311,42 @@
     }
   }
 
+  function renderWatchOverview(ctx, data) {
+    const card = document.getElementById('watch-dashboard');
+    if (!card) return;
+    card.hidden = !data?.items?.length;
+    if (card.hidden) return;
+    const counts = data.counts;
+    const critical = data.items.filter(item => item.critical && item.state === 'available').length;
+    const metrics = [['Fix available', counts.available], ['Critical fixes ready', critical],
+      ['Awaiting assessment', counts.awaiting_assessment], ['Awaiting vendor fix', counts.awaiting_vendor],
+      ['Awaiting repository', counts.awaiting_repository], ['Scheduled', counts.scheduled],
+      ['Reboot required', counts.reboot_required], ['Patched', counts.resolved]];
+    const open = card.querySelector('details')?.open;
+    card.innerHTML = `<div class="admin-card-title">CVE Watchlist · Host findings</div>
+      <div class="admin-card-body"><div class="policy-grid">${metrics.map(([label, count]) =>
+        '<div>' + label + '<br><strong>' + Number(count) + '</strong></div>').join('')}</div>
+      <details ${open ? 'open' : ''}><summary>View ${data.items.length} host and CVE matches</summary></details></div>`;
+    const list = card.querySelector('details');
+    for (const item of data.items) {
+      const row = document.createElement('div');
+      row.className = 'watch-host';
+      row.textContent = [item.hostname, item.cve, item.label].join(' · ');
+      if (item.state !== 'resolved') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn';
+        button.textContent = 'View packages';
+        button.addEventListener('click', () => {
+          ctx.selectHost(item.agent_id, item.hostname);
+          ctx.showPackages({ cveSeverity: item.state });
+        });
+        row.append(button);
+      }
+      list.append(row);
+    }
+  }
+
   function renderPatchOverview(data) {
     const title = document.getElementById('guardian-last-updated')?.parentElement?.parentElement?.parentElement;
     if (!title?.after) return;
@@ -421,6 +457,7 @@
       const d = await r.json();
 
       renderPatchOverview(d?.patch_overview);
+      renderWatchOverview(ctx, d?.watch_overview);
       const hostsTotal = d?.hosts?.total ?? 0;
       const hostsOnline = d?.hosts?.online ?? 0;
       const hostsOffline = d?.hosts?.offline ?? Math.max(0, hostsTotal - hostsOnline);
@@ -816,7 +853,18 @@
   function appendCvePackages(cell, check, agentId) {
     if (!check || !cell) return;
     const live = Object.hasOwn(check.resultsByAgentId, agentId) ? check.resultsByAgentId[agentId] : null;
-    const names = live ? live.packages : check.savedPackagesByAgent?.get(agentId);
+    const watch = check.watchByAgent?.get(agentId);
+    if (!check.cve && watch instanceof Map) {
+      for (const [id, label] of watch) {
+        const status = document.createElement('div');
+        status.className = 'host-cve-packages';
+        status.textContent = id + ' · ' + label;
+        cell.append(status);
+      }
+      return;
+    }
+    const reported = live ? live.packages : check.savedPackagesByAgent?.get(agentId);
+    const names = [...new Set([...(reported || []), ...(watch?.packages || [])])];
     if (!names?.length && !live && !check.savedAffectedAgentIds?.includes(agentId)) return;
     if (!packagePanels.has(check)) packagePanels.set(check, new Map());
     const panels = packagePanels.get(check);
@@ -828,7 +876,13 @@
     panel.className = 'host-cve-packages';
     panel.addEventListener('click', event => event.stopPropagation());
     if (!names?.length) panel.textContent = 'Package names unavailable for this check.';
-    for (const name of new Set(names || [])) {
+    if (watch) {
+      const status = document.createElement('div');
+      const pending = ['awaiting_assessment', 'awaiting_vendor'].includes(watch.state);
+      status.textContent = 'Watchlist · ' + watch.label + (pending ? ' · Source match only · Exposure not confirmed' : '');
+      panel.append(status);
+    }
+    for (const name of names) {
       const details = document.createElement('details');
       const summary = document.createElement('summary');
       const token = document.createElement('code');

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import CVEWatch, Host, Job
+from ..services.cve_visibility import display_row
 from ..services.audit import log_event
 from ..services.cve_patch_policy import utc
 from ..services.jobs import fail_queued_cve_patches
@@ -35,7 +36,7 @@ class WatchRequest(BaseModel):
 @router.get("")
 def watches(db: Session = Depends(get_db), user=Depends(_require_policy_admin)):
     return {"channels": configured(), "enabled": settings.cve_patch_policy_scan_seconds > 0,
-            "items": [dict(id=str(w.id), **w.config, states=w.states, enabled=w.enabled,
+            "items": [dict(id=str(w.id), **w.config, states={aid: display_row(r) for aid, r in w.states.items()}, enabled=w.enabled,
                            created_at=utc(w.created_at), next_at=utc(w.next_at))
                       for w in db.scalars(select(CVEWatch).order_by(CVEWatch.created_at.desc()))]}
 
@@ -96,9 +97,9 @@ def report(key: UUID, fmt: Literal["html", "pdf"] = "html", db: Session = Depend
     lines = [f"Linux Guardian | {watch.cve}", f"Generated {datetime.now(timezone.utc).isoformat()}",
              f"{watch.config['mode']} | every {watch.config['minutes']} minutes | {'active' if watch.enabled else 'paused'}"]
     for aid in watch.config["agent_ids"]:
-        row = watch.states.get(aid, {})
+        row = display_row(watch.states.get(aid, {}))
         lines.extend(["", f"{row.get('hostname', aid)} | {row.get('os', '')} | {row.get('source', '')}",
-                      f"{row.get('state', 'pending')} | {row.get('detail', '')}",
+                      f"{row.get('label', row.get('state', 'pending'))} | {row.get('detail', '')}",
                       "Packages: " + ", ".join(row.get("packages", []))])
         for k in ("kernel", "notices", "oval", "checked_at", "installed_at", "installed_packages", "patch_job", "services", "health_ok"):
             if k in row:

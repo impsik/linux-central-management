@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
+from ..services.cve_visibility import watch_findings
 from ..db import get_db
 from ..deps import require_ui_user
 from ..models import Host, HostCVEStatus, HostPackage, CVEPackage, Job, JobRun
@@ -62,6 +63,15 @@ def search_packages(name: str, version: str | None = None, db: Session = Depends
         )):
             cve_map.setdefault((record.release, record.package_name), []).append(record)
 
+    monitored = {}
+    if rows:
+        for item in watch_findings(db, user):
+            if item["state"] == "resolved":
+                continue
+            for pkg, arch in item["packages"]:
+                if pkg == name:
+                    monitored.setdefault((item["agent_id"], arch), []).append(
+                        dict(id=item["cve"], state=item["state"], label=item["label"]))
     results = []
     for row in rows:
         package, installed = advisory_key(row)
@@ -75,6 +85,7 @@ def search_packages(name: str, version: str | None = None, db: Session = Depends
             "version": row.version,
             "arch": row.arch,
             "cves": cves,
+            **({"watch_matches": monitored[row.agent_id, row.arch]} if (row.agent_id, row.arch) in monitored else {}),
         })
 
     return results
@@ -133,4 +144,17 @@ def search_cve(cve: str, affected: bool = True, db: Session = Depends(get_db), u
         if stdout and (packages := _checked_packages(stdout, cve_norm)):
             row["packages"] = packages
         results.append(row)
+    if not affected:
+        # Watch evidence is informational. Never promote a source match to a live patch target.
+        indexed = {r["agent_id"]: r for r in results}
+        for item in watch_findings(db, user, cve=cve_norm):
+            if item["state"] == "resolved":
+                continue
+            aid = item["agent_id"]
+            if aid not in indexed:
+                indexed[aid] = dict(agent_id=aid, hostname=item["hostname"], affected=False,
+                                    checked_at=item["checked_at"])
+                results.append(indexed[aid])
+            indexed[aid]["watch"] = dict(label=item["label"], state=item["state"],
+                                         packages=sorted({n for n, _ in item["packages"]}))
     return results
