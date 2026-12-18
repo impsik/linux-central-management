@@ -728,7 +728,7 @@
     }
     const groups = new Map();
     for (const id of cves) {
-      const when = scheduled[id] || '';
+      const when = !info.has(id) || info.get(id).state === 'scheduled' ? scheduled[id] || '' : '';
       if (!groups.has(when)) groups.set(when, []);
       groups.get(when).push(id);
     }
@@ -773,7 +773,13 @@
       renderPackageInfo(openDetails);
     } catch (e) {
       if (request !== packageInfoRequest) return;
-      contentEl.innerHTML = `<div class="error">${w.escapeHtml(e.message || String(e))}</div>`;
+      // A slow or offline agent must not hide evidence already in the inventory.
+      openDetails = { agentId, pkgName, arch, data: {} };
+      renderPackageInfo(openDetails);
+      const error = document.createElement('div');
+      error.className = 'error';
+      error.textContent = 'Live package details unavailable: ' + (e.message || String(e));
+      contentEl.append(error);
     }
   }
 

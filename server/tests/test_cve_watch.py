@@ -212,7 +212,7 @@ def test_pending_watch_visible_without_authorizing_unrelated_upgrade(case):
     from fastapi import HTTPException
     from app.models import HostPackage, HostPackageUpdate, CVEPackage
     from app.routers.hosts import list_host_packages, host_packages_action
-    from app.routers.search import search_cve
+    from app.routers.search import search_cve, search_packages
     from app.services.cve_visibility import watch_overview
     c = case
     watch = create(c, mode="notify")
@@ -239,6 +239,8 @@ def test_pending_watch_visible_without_authorizing_unrelated_upgrade(case):
     assert not search_cve(watch.cve, True, c.db, c.admin)
     result, = search_cve(watch.cve, False, c.db, c.admin)
     assert not result["affected"] and result["watch"]["packages"] == [pending["name"]]
+    match, = search_packages(pending["name"], db=c.db, user=c.admin)
+    assert match["watch_matches"][0]["id"] == watch.cve and match["cves"] == []
     assert watch_overview(c.db, c.admin)["counts"]["awaiting_assessment"] == 1
     with pytest.raises(HTTPException) as exc:
         asyncio.run(host_packages_action("a", {"action": "upgrade", "packages": [pending["name"]],
@@ -247,3 +249,29 @@ def test_pending_watch_visible_without_authorizing_unrelated_upgrade(case):
     watch.enabled = False
     c.db.commit()
     assert packages() == [ready]
+
+
+def test_watch_current_inventory_and_fix_boundary(case):
+    from app.models import HostPackage, HostPackageUpdate
+    from app.routers.hosts import host_drift, list_host_packages
+    from app.services.cve_visibility import watch_overview
+    c = case
+    watch = create(c, mode="notify")
+    watch.states = {"a": {"state": "available", "packages": ["tool:amd64=3"], "sources": {"tool": "3"}}}
+    pkg = HostPackage(host_id=c.host.id, name="tool", arch="amd64", manager="dpkg",
+                      version="1", collected_at=c.now)
+    update = HostPackageUpdate(host_id=c.host.id, name="tool", installed_version="1",
+                               candidate_version="2", update_available=True)
+    c.db.add_all([pkg, update])
+    c.db.commit()
+    assert host_drift("a", db=c.db, user=c.admin)["summary"]["all_updates"] == 1
+
+    def packages():
+        return list_host_packages("a", db=c.db, user=c.admin, cves_only=True)["packages"]
+
+    assert not packages()[0]["cve_upgrade_available"]
+    update.candidate_version = "3"
+    assert packages()[0]["cve_upgrade_available"]
+    pkg.version = "3"
+    assert packages() == []
+    assert not watch_overview(c.db, c.admin)["items"]

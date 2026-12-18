@@ -4,7 +4,7 @@ from collections import defaultdict
 from sqlalchemy import select
 
 from ..models import CVEWatch, Host, HostPackage
-from .package_manager import package_version_comparator
+from .package_manager import package_version_comparator, package_version_is_vulnerable
 from .user_scopes import filter_agent_ids_for_user
 
 LABELS = {
@@ -84,8 +84,13 @@ def watch_findings(db, user, *, agent=None, cve=None):
                 if p.name not in tokens and qualified not in tokens:
                     continue
                 source = p.source_name or p.name
-                if row.get("sources") and row["sources"].get(source) != "pending" and state in PENDING:
+                sources = row.get("sources") or {}
+                fixed = sources.get(source)
+                if sources and state in PENDING and fixed != "pending":
                     continue
+                if fixed and fixed != "pending" and state not in ("resolved", "reboot_required"):
+                    if not package_version_is_vulnerable(p.manager, p.source_version or p.version, fixed):
+                        continue
                 matched.append((p.name, p.arch))
             # Historical package names may have disappeared after a kernel upgrade.
             if not matched and state not in ("resolved", "reboot_required"):

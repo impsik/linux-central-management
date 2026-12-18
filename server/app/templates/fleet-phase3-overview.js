@@ -854,6 +854,15 @@
     if (!check || !cell) return;
     const live = Object.hasOwn(check.resultsByAgentId, agentId) ? check.resultsByAgentId[agentId] : null;
     const watch = check.watchByAgent?.get(agentId);
+    if (!check.cve && watch instanceof Map) {
+      for (const [id, label] of watch) {
+        const status = document.createElement('div');
+        status.className = 'host-cve-packages';
+        status.textContent = id + ' · ' + label;
+        cell.append(status);
+      }
+      return;
+    }
     const reported = live ? live.packages : check.savedPackagesByAgent?.get(agentId);
     const names = [...new Set([...(reported || []), ...(watch?.packages || [])])];
     if (!names?.length && !live && !check.savedAffectedAgentIds?.includes(agentId)) return;

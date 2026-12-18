@@ -63,6 +63,15 @@ def search_packages(name: str, version: str | None = None, db: Session = Depends
         )):
             cve_map.setdefault((record.release, record.package_name), []).append(record)
 
+    monitored = {}
+    if rows:
+        for item in watch_findings(db, user):
+            if item["state"] == "resolved":
+                continue
+            for pkg, arch in item["packages"]:
+                if pkg == name:
+                    monitored.setdefault((item["agent_id"], arch), []).append(
+                        dict(id=item["cve"], state=item["state"], label=item["label"]))
     results = []
     for row in rows:
         package, installed = advisory_key(row)
@@ -76,6 +85,7 @@ def search_packages(name: str, version: str | None = None, db: Session = Depends
             "version": row.version,
             "arch": row.arch,
             "cves": cves,
+            **({"watch_matches": monitored[row.agent_id, row.arch]} if (row.agent_id, row.arch) in monitored else {}),
         })
 
     return results

@@ -447,7 +447,7 @@ def host_drift(
     ).scalar_one()
     inv_age_h = None
     if latest_inventory_at:
-        inv_age_h = max(0.0, (now - latest_inventory_at).total_seconds() / 3600.0)
+        inv_age_h = max(0.0, (now - utc(latest_inventory_at)).total_seconds() / 3600.0)
 
     sec_updates = db.execute(
         select(func.count())
@@ -551,8 +551,8 @@ def host_drift(
         {
             "key": "inventory_run_recent",
             "title": "Inventory job health",
-            "status": "pass" if last_success_inventory_at and last_success_inventory_at >= (now - timedelta(hours=24)) else "warn",
-            "severity": "ok" if last_success_inventory_at and last_success_inventory_at >= (now - timedelta(hours=24)) else "warn",
+            "status": "pass" if last_success_inventory_at and utc(last_success_inventory_at) >= (now - timedelta(hours=24)) else "warn",
+            "severity": "ok" if last_success_inventory_at and utc(last_success_inventory_at) >= (now - timedelta(hours=24)) else "warn",
             "detail": (
                 f"Last successful inventory job: {last_success_inventory_at.isoformat()}" if last_success_inventory_at else "No successful inventory-now job in history"
             ),
@@ -974,9 +974,6 @@ def list_host_packages(
             if cve_severity and cid not in details:
                 continue
             fixed = finding["sources"].get(source)
-            if fixed and fixed != "pending" and state != "reboot_required" and not package_version_is_vulnerable(
-                    package_manager, row.source_version or row.version, fixed):
-                continue
             if state in ("available", "scheduled") and fixed == "pending":
                 state = "awaiting_vendor"
             add(cid, state, fixed=fixed, monitored=True)
@@ -1219,7 +1216,7 @@ async def host_packages_action(
 
     if action == "upgrade" and payload.get("cves_only"):
         status = payload.get("cve_status") or None
-        if status and status not in (*LABELS, "urgent"):
+        if status and (not isinstance(status, str) or status not in (*LABELS, "urgent")):
             raise HTTPException(400, "Invalid CVE filter")
         remaining = set(packages)
         offset = 0

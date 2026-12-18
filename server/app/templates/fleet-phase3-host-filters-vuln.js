@@ -198,6 +198,11 @@
         const savedPackagesByAgent = new Map();
         for (const row of rows) {
           if (row.watch) watchByAgent.set(row.agent_id, row.watch);
+          if (!cve && row.watch_matches?.length) {
+            const matches = watchByAgent.get(row.agent_id) || new Map();
+            for (const match of row.watch_matches) matches.set(match.id, match.label);
+            watchByAgent.set(row.agent_id, matches);
+          }
           if (cve && row.affected && Array.isArray(row.packages)) {
             savedPackagesByAgent.set(row.agent_id, row.packages.map(normalizePackageToken).filter(Boolean));
           }
@@ -273,8 +278,9 @@
           });
           const unresolved = Math.max(0, targets.length - newlyAffected - awaitingFix - noUpdate - installedAdvisory);
           const waiting = awaitingFix ? ` · Awaiting an available fix on ${awaitingFix}` : '';
+          const monitored = watchByAgent.size ? ' · Watchlist matches: ' + watchByAgent.size : '';
           const saved = savedAffectedAgentIds.length ? ` · Saved affected results: ${savedAffectedAgentIds.length}` : '';
-          if (statusEl) statusEl.textContent = cve + ' · Fix available on ' + newlyAffected + '/' + targets.length + ' hosts · Installed advisory on ' + installedAdvisory + ' · No installed match on ' + noUpdate + ' · No confirmed result on ' + unresolved + waiting + saved + '.';
+          if (statusEl) statusEl.textContent = cve + ' · Fix available on ' + newlyAffected + '/' + targets.length + ' hosts · Installed advisory on ' + installedAdvisory + ' · No installed match on ' + noUpdate + ' · No confirmed result on ' + unresolved + waiting + saved + monitored + '.';
         } else {
           const matches = cve && !rows.length ? null : new Set(rows.filter((row) => !cve || row.affected).map((row) => row.agent_id));
           const affected = [...(matches || [])];
@@ -282,7 +288,8 @@
           const label = cve ? (matches ? `CVE: ${cve} (last recorded)` : '') : `Package: ${name}${version ? ' ' + version : ''}`;
           syncSelectionState('vulnFilteredAgentIds', matches);
           setPatch({ vulnFilteredAgentIds: matches, vulnFilterLabel: label,
-            lastCveCheck: cve ? { cve, resultsByAgentId: {}, savedPackagesByAgent, watchByAgent, savedAffectedAgentIds: affected } : null,
+            lastCveCheck: cve || watchByAgent.size
+              ? { cve, resultsByAgentId: {}, savedPackagesByAgent, watchByAgent, savedAffectedAgentIds: cve ? affected : [] } : null,
             lastCveAffectedAgentIds: [], lastCveUnionPackages: [], selectedCvePackages: new Set() });
           if (statusEl && cve) {
             const stamps = rows.map((row) => Date.parse(row.checked_at)).filter(Number.isFinite);

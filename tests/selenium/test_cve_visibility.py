@@ -66,7 +66,7 @@ def test_cve_visibility_across_views(visibility_page):
     page.text("hosts-table-body", "php8.3-readline")
     page.text("hosts-table-body", "Awaiting assessment")
     page.text("vuln-status", "Reported affected: 0")
-    page.browser.find_element(By.CSS_SELECTOR, "#hosts-table-body .host-col-name").click()
+    page.browser.find_element(By.CSS_SELECTOR, "#hosts-table-body .host-col-name > b").click()
     page.click("host-action-packages")
     page.text("packages-list", "php8.3-readline")
     page.browser.execute_script("""
