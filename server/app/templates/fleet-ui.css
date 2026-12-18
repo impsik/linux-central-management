@@ -2605,6 +2605,24 @@ html:has(#hosts-table-tab.active) {
 
 .automation-table-scroll .process-table { min-width: 38rem; }
 
+#watch-card .admin-card-body { grid-template-columns: minmax(0, 1fr); }
+
+/* Each watch has a separate table. Only the evidence column takes the remaining space. */
+#watch-rows .process-table {
+  table-layout: fixed;
+  min-width: 46rem;
+}
+
+#watch-rows th:first-child { width: 11rem; }
+#watch-rows th:nth-last-child(-n+2) { width: 12rem; }
+
+#watch-rows td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
 .automation-list-footer {
   justify-content: space-between;
   align-items: center;

@@ -102,3 +102,32 @@ def test_cve_visibility_bulk_and_filters(visibility_page):
         """, name), message=status)
         assert not page.visible("pkg-upgrade-selected").is_enabled()
         assert page.visible("select-visible-packages").is_enabled() == (name in {"ready", "later"})
+
+
+def test_cve_watch_columns_align(visibility_page):
+    """Different evidence lengths must not move either timestamp column."""
+    page = visibility_page
+    page.nav("nav-cronjobs", "cronjobs-tab")
+    page.text("watch-rows", "php8.3-readline")
+    for width in (1880, 1280, 920, 320):
+        page.browser.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
+            "width": width, "height": 900, "deviceScaleFactor": 1, "mobile": False,
+        })
+        layout = page.browser.execute_script("""
+            const panel = document.querySelector('#watch-rows');
+            return {
+              fits: panel.scrollWidth <= panel.clientWidth + 1,
+              tables: Array.from(panel.querySelectorAll('table'), table => ({
+                positions: Array.from(table.rows, row =>
+                  Array.from(row.cells, cell => Math.round(cell.getBoundingClientRect().left))),
+                clipped: Array.from(table.querySelectorAll('th,td')).some(c => c.scrollWidth > c.clientWidth + 1)
+              }))
+            };
+        """)
+        tables = layout["tables"]
+        assert layout["fits"] and len(tables) >= 2, (width, layout)
+        expected = tables[0]["positions"][0]
+        assert len(expected) == 4 and len(set(expected)) == 4
+        for table in tables:
+            assert not table["clipped"] and len(table["positions"]) >= 2, (width, table)
+            assert all(row == expected for row in table["positions"]), (width, expected, table)
