@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
+from ..services.cve_visibility import watch_findings
 from ..db import get_db
 from ..deps import require_ui_user
 from ..models import Host, HostCVEStatus, HostPackage, CVEPackage, Job, JobRun
@@ -133,4 +134,17 @@ def search_cve(cve: str, affected: bool = True, db: Session = Depends(get_db), u
         if stdout and (packages := _checked_packages(stdout, cve_norm)):
             row["packages"] = packages
         results.append(row)
+    if not affected:
+        # Watch evidence is informational. Never promote a source match to a live patch target.
+        indexed = {r["agent_id"]: r for r in results}
+        for item in watch_findings(db, user, cve=cve_norm):
+            if item["state"] == "resolved":
+                continue
+            aid = item["agent_id"]
+            if aid not in indexed:
+                indexed[aid] = dict(agent_id=aid, hostname=item["hostname"], affected=False,
+                                    checked_at=item["checked_at"])
+                results.append(indexed[aid])
+            indexed[aid]["watch"] = dict(label=item["label"], state=item["state"],
+                                         packages=sorted({n for n, _ in item["packages"]}))
     return results

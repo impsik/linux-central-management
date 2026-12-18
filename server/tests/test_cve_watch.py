@@ -205,3 +205,45 @@ def test_watchlist_panel_is_rendered_in_automation():
     assert "__CVE_WATCHLIST_PANEL__" not in html
     assert html.count('id="watch-card"') == 1
     assert html.index('id="cronjobs-tab"') < html.index('id="watch-form"') < html.index('id="cronjobs-table"')
+
+
+def test_pending_watch_visible_without_authorizing_unrelated_upgrade(case):
+    import asyncio
+    from fastapi import HTTPException
+    from app.models import HostPackage, HostPackageUpdate, CVEPackage
+    from app.routers.hosts import list_host_packages, host_packages_action
+    from app.routers.search import search_cve
+    from app.services.cve_visibility import watch_overview
+    c = case
+    watch = create(c, mode="notify")
+    watch.states = {"a": {"state": "awaiting_vendor", "packages": ["php8.3-readline", "removed"],
+                          "sources": {"php8.3": "pending"}, "assessment_sources": ["php8.3"]}}
+    for name in ("php8.3-readline", "test-fixed"):
+        c.db.add(HostPackage(host_id=c.host.id, name=name, source_name=name.split("-")[0], arch="amd64",
+                             manager="dpkg", version="1", collected_at=c.now))
+        c.db.add(HostPackageUpdate(host_id=c.host.id, name=name, installed_version="1",
+                                   candidate_version="2", update_available=True))
+    c.db.add(CVEPackage(package_name="test-fixed", release="noble", fixed_version="2", status="released",
+                        cve_id="CVE-2026-123456"))
+    c.db.commit()
+
+    def packages(**kwargs):
+        return list_host_packages("a", cves_only=True, db=c.db, user=c.admin, **kwargs)["packages"]
+
+    pending, ready = packages()
+    assert pending["cves"] == [watch.cve]
+    assert pending["update_available"] and not pending["cve_upgrade_available"]
+    assert pending["cve_details"][0]["source_only"]
+    assert packages(cve_status="awaiting_assessment") == [pending]
+    assert packages(cve_status="available", limit=1) == [ready] and ready["cve_upgrade_available"]
+    assert not search_cve(watch.cve, True, c.db, c.admin)
+    result, = search_cve(watch.cve, False, c.db, c.admin)
+    assert not result["affected"] and result["watch"]["packages"] == [pending["name"]]
+    assert watch_overview(c.db, c.admin)["counts"]["awaiting_assessment"] == 1
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(host_packages_action("a", {"action": "upgrade", "packages": [pending["name"]],
+                                               "cves_only": True}, None, c.db, c.admin))
+    assert exc.value.status_code == 409
+    watch.enabled = False
+    c.db.commit()
+    assert packages() == [ready]

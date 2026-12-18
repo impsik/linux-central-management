@@ -2,7 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
-## [2.9.1] - Unreleased
+## [2.9.2] - Unreleased
+
+- Show monitored CVEs across the dashboard, inventory, watchlist and installed packages.
+- Distinguish source matches pending assessment from version-specific fixes and required reboots.
+- Filter by remediation status and restrict CVE bulk upgrades to applicable candidates.
+
+## [2.9.1] - 2026-12-16
 
 - Show pending and missed reboot windows on the dashboard, per host and in Automation.
 - Schedule verified CVE reboots independently, limit concurrency and check additional systemd services.

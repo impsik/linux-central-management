@@ -183,16 +183,30 @@
       if (clearBtn) clearBtn.style.display = el.value ? 'inline-flex' : 'none';
     }
 
+    function upgradeTargets(st) {
+      if (inventory?.agentId !== st.currentAgentId) return [];
+      return [...new Set(inventory.pkgs.filter(p => st.selectedPackages?.has(p.name) &&
+        p.update_available && (!st.packagesCvesOnly || p.cve_upgrade_available)).map(p => p.name))];
+    }
+
     function updatePkgActionControls() {
       const st = getState(ctx);
       const totalSelected = (st.selectedPackages instanceof Set) ? st.selectedPackages.size : 0;
       const busy = packageOperationActive(st.currentAgentId);
       if (reinstallBtn) reinstallBtn.disabled = busy || totalSelected === 0;
-      if (upgradeBtn) upgradeBtn.disabled = busy || totalSelected === 0;
+      const eligible = upgradeTargets(st).length;
+      if (upgradeBtn) upgradeBtn.disabled = busy || !eligible;
+      if (selectVisibleEl) {
+        const choices = [...document.querySelectorAll('.package-checkbox[data-pkg]:not(:disabled)')];
+        const count = choices.filter(cb => cb.checked).length;
+        selectVisibleEl.disabled = !choices.length;
+        selectVisibleEl.checked = count > 0 && count === choices.length;
+        selectVisibleEl.indeterminate = count > 0 && count < choices.length;
+      }
       if (refreshBtn) refreshBtn.disabled = busy;
       if (checkBtn) checkBtn.disabled = busy;
       if (autoremoveBtn) autoremoveBtn.disabled = busy;
-      if (statusEl) statusEl.textContent = totalSelected ? `Selected: ${totalSelected} package(s).` : '';
+      if (statusEl) statusEl.textContent = totalSelected ? `Selected: ${totalSelected} package(s). ${eligible} eligible for upgrade.` : '';
     }
 
     el.addEventListener('input', () => {
@@ -240,7 +254,8 @@
       const st = getState(ctx);
       if (cveSeverityEl) cveSeverityEl.value = '';
       if (cveSeverityFilter) cveSeverityFilter.hidden = !cvesOnlyEl.checked;
-      setState(ctx, { packagesCvesOnly: cvesOnlyEl.checked, packagesCveSeverity: '', currentPackageName: null });
+      if (cvesOnlyEl.checked && updateFilterEl) updateFilterEl.value = '';
+      setState(ctx, { selectedPackages: new Set(), packagesUpdateFilter: updateFilterEl?.value || '', packagesCvesOnly: cvesOnlyEl.checked, packagesCveSeverity: '', currentPackageName: null });
       hidePackageInfo();
       if (st.currentAgentId && document.getElementById('packages-tab')?.classList.contains('active')) {
         void loadPackages(ctx, st.currentAgentId);
@@ -249,7 +264,7 @@
 
     cveSeverityEl?.addEventListener('change', () => {
       const st = getState(ctx);
-      setState(ctx, { packagesCveSeverity: cveSeverityEl.value, currentPackageName: null });
+      setState(ctx, { selectedPackages: new Set(), packagesCveSeverity: cveSeverityEl.value, currentPackageName: null });
       hidePackageInfo();
       if (st.currentAgentId && document.getElementById('packages-tab')?.classList.contains('active')) {
         void loadPackages(ctx, st.currentAgentId);
@@ -276,7 +291,7 @@
       if (selectVisibleEl.checked) {
         document.querySelectorAll('.package-checkbox[data-pkg]').forEach(cb => {
           const name = cb.getAttribute('data-pkg');
-          if (!name) return;
+          if (!name || cb.disabled) return;
           cb.checked = true;
           selected.add(name);
         });
@@ -308,7 +323,7 @@
       const st = getState(ctx);
       const agentId = st.currentAgentId;
       if (!agentId || packageOperationActive(agentId)) return;
-      const selected = (st.selectedPackages instanceof Set) ? Array.from(st.selectedPackages) : [];
+      const selected = action === 'upgrade' ? upgradeTargets(st) : Array.from(st.selectedPackages || []);
       if (!selected.length) {
         if (statusEl) statusEl.textContent = 'Select at least one package.';
         return;
@@ -333,7 +348,8 @@
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({ action, packages: selected }),
+          body: JSON.stringify({ action, packages: selected,
+            ...(st.packagesCvesOnly ? { cves_only: true, cve_status: st.packagesCveSeverity } : {}) }),
         });
         const raw = await r.text();
         let d = null; try { d = raw ? JSON.parse(raw) : null; } catch {}
@@ -516,7 +532,8 @@
       else if (st.packagesUpdateFilter) params.set('update_type', st.packagesUpdateFilter);
       if (st.packagesCvesOnly) {
         params.set('cves_only', 'true');
-        if (st.packagesCveSeverity) params.set('cve_severity', st.packagesCveSeverity);
+        if (st.packagesCveSeverity === 'urgent') params.set('cve_severity', 'urgent');
+        else if (st.packagesCveSeverity) params.set('cve_status', st.packagesCveSeverity);
       }
       params.set('limit', '2000');
       const resp = await fetch(`/hosts/${agentId}/packages?${params.toString()}`);
@@ -561,6 +578,12 @@
         if (state !== 'current') metaEl.textContent += ' Cached results only. Check updates to retry.';
       }
       if (rpmMissing) metaEl.textContent += ' No recent DNF CVE scan available.';
+      if (st.packagesCvesOnly) {
+        const eligible = pkgs.filter(p => p.update_available && p.cve_upgrade_available);
+        const selection = getState(ctx).selectedPackages;
+        setState(ctx, { selectedPackages: new Set(eligible.filter(p => selection?.has(p.name)).map(p => p.name)) });
+        metaEl.textContent += ' ' + eligible.length + ' selectable. Only packages with an applicable fix can be selected.';
+      }
       const current = getState(ctx);
       const activePackage = pkgs.find(p => p.name === current.currentPackageName && (!selectedArch || p.arch === selectedArch));
       if (activePackage && openDetails?.agentId === agentId && openDetails.pkgName === activePackage.name) {
@@ -578,6 +601,7 @@
             : 'No packages match your search';
         listEl.innerHTML = `<div class="empty-state">${message}</div>`;
         if (focused) document.getElementById('packages-search')?.focus();
+        w.__updatePkgActionControls?.();
         // The agent already reports inventory periodically. Queue a collection only
         // for hosts without a snapshot so it does not delay package detail jobs.
         if (refreshIfMissing && !data.collected_at && isPackagesOpen(ctx, agentId)) {
@@ -596,7 +620,9 @@
         const isActive = activePackage === p;
         const up = !!p.update_available;
         const cand = p.candidate_version ? w.escapeHtml(p.candidate_version) : '';
-        const checked = selected.has(p.name);
+        const disabled = st.packagesCvesOnly && !(up && p.cve_upgrade_available);
+        const checked = !disabled && selected.has(p.name);
+        const states = [...new Set((p.cve_details || []).map(d => d.label))].map(w.escapeHtml).join(' · ');
         const cveCount = Array.isArray(p.cves) ? p.cves.length : 0;
         const cveIds = st.packagesCvesOnly && cveCount
           ? `<div class="package-cves">${p.cves.map((id) => `<code>${w.escapeHtml(id)}</code>`).join(' ')}</div>`
@@ -605,10 +631,11 @@
           <div class="package-card ${isActive ? 'active' : ''} ${up ? 'upgradable' : ''}" data-pkg="${name}" data-arch="${arch}"
                tabindex="${index === Math.max(0, focusedIndex) ? 0 : -1}" role="group" aria-label="${name}" aria-keyshortcuts="ArrowUp ArrowDown Enter">
             <div class="package-select-wrap">
-              <input class="package-checkbox" type="checkbox" data-pkg="${name}" aria-label="Select ${name}" ${checked ? 'checked' : ''} />
+              <input class="package-checkbox" type="checkbox" data-pkg="${name}" aria-label="Select ${name}" ${disabled ? 'disabled title="No applicable CVE fix in this view"' : ''} ${checked ? 'checked' : ''} />
               <div style="min-width:0;">
                 <div class="package-name">${name}${up ? `<span class="pkg-up-arrow">↑</span>` : ''}${cveCount ? `<button type="button" class="btn" style="margin-left:0.4rem;padding:0.08rem 0.35rem;font-size:0.72rem;line-height:1.2;vertical-align:middle;" title="${cveCount} linked CVE(s)">CVE ${cveCount}</button>` : ''}</div>
                 <div class="package-meta">${version}${cand ? ` → ${cand}` : ''}${arch ? ` • ${arch}` : ''}</div>
+                ${states ? '<div class="package-cve-state">' + states + '</div>' : ''}
                 ${cveIds}
               </div>
             </div>
@@ -647,7 +674,9 @@
     } catch (e) {
       if (request !== packageListRequest) return;
       const focused = focusedPackage(listEl);
+      inventory = null;
       listEl.innerHTML = `<div class="error">Error loading packages: ${w.escapeHtml(e.message || String(e))}</div>`;
+      w.__updatePkgActionControls?.();
       if (focused) document.getElementById('packages-search')?.focus();
     }
   }
@@ -682,9 +711,20 @@
     if (contentEl) contentEl.innerHTML = '';
   }
 
-  function renderPackageCves(cves, scheduled, rpmMissing) {
+  function renderPackageCves(cves, scheduled, rpmMissing, details = []) {
     if (!cves.length) {
       return rpmMissing ? '<div>Linked CVEs: no recent DNF scan available</div>' : '<div>Linked CVEs: none</div>';
+    }
+    const info = new Map(details.map(d => [d.id, d]));
+    function describe(id) {
+      const d = info.get(id);
+      const token = '<code>' + w.escapeHtml(id) + '</code>';
+      if (!d) return token;
+      const evidence = [d.source ? 'Source package: ' + d.source : '', d.source_only ? 'Exposure not confirmed' : '',
+        d.watched ? 'Monitoring active' : '', d.fix_available ? 'Applicable update available'
+          : d.state === 'reboot_required' ? 'Installed · awaiting restart' : 'No applicable fix available'];
+      return `<div class="package-cve-detail">${token} · <strong>${w.escapeHtml(d.label)}</strong>
+        <div class="status-muted">${w.escapeHtml(evidence.filter(Boolean).join(' · '))}</div></div>`;
     }
     const groups = new Map();
     for (const id of cves) {
@@ -696,7 +736,7 @@
       const heading = when
         ? `<div>Scheduled by CVE patch policy · <time datetime="${w.escapeHtml(when)}">${w.escapeHtml(new Date(when).toLocaleString(undefined, { timeZoneName: 'short' }))}</time></div>`
         : groups.size > 1 ? '<div>Other linked CVEs</div>' : '';
-      return `${heading}<div class="package-cves">${ids.map(id => `<code>${w.escapeHtml(id)}</code>`).join(' ')}</div>`;
+      return `${heading}<div class="package-cves">${ids.map(describe).join(' ')}</div>`;
     });
     return `<div style="margin-top:0.45rem;"><b>Linked CVEs: ${cves.length}</b>${sections.join('')}</div>`;
   }
@@ -712,7 +752,7 @@
     const candidate = version ? `<code>${w.escapeHtml(version)}</code>` : '<code>n/a</code>';
     const summary = w.escapeHtml(data.summary || '');
     const desc = w.escapeHtml(data.description || '');
-    const cveHtml = renderPackageCves(row?.cves || [], snapshot?.scheduled || {}, snapshot?.rpmMissing);
+    const cveHtml = renderPackageCves(row?.cves || [], snapshot?.scheduled || {}, snapshot?.rpmMissing, row?.cve_details);
     contentEl.innerHTML = `<h3>${name}</h3><p>${summary}</p><div>Installed: ${installed}</div><div><b>Candidate:</b> <b>${candidate}</b></div>${cveHtml}<pre>${desc}</pre>`;
   }
 

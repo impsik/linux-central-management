@@ -2786,3 +2786,9 @@ html:has(#hosts-table-tab.active) {
   .perf-metric { grid-template-columns: minmax(0, 1fr); }
   .perf-metric strong { text-align: start; }
 }
+
+.package-cve-state { margin-top: .35rem; font-weight: 600; font-size: .85rem; }
+.package-cve-detail { width: 100%; padding: .45rem 0; overflow-wrap: anywhere; }
+#watch-dashboard .policy-grid { gap: .75rem; margin-bottom: .75rem; }
+#watch-dashboard summary { cursor: pointer; }
+#watch-dashboard .watch-host { display:flex; flex-wrap:wrap; gap:.6rem; align-items:center; margin-top:.5rem; }

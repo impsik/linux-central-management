@@ -193,8 +193,11 @@
           if (request !== lookupRequest) return;
         }
         // Saved names are display evidence only. A fix still needs a live check.
+        const watchByAgent = live && !agentIds && st().lastCveCheck?.cve === cve
+          ? new Map(st().lastCveCheck.watchByAgent) : new Map();
         const savedPackagesByAgent = new Map();
         for (const row of rows) {
+          if (row.watch) watchByAgent.set(row.agent_id, row.watch);
           if (cve && row.affected && Array.isArray(row.packages)) {
             savedPackagesByAgent.set(row.agent_id, row.packages.map(normalizePackageToken).filter(Boolean));
           }
@@ -258,12 +261,12 @@
           const savedAffectedAgentIds = rows.filter((row) => row.affected && !Object.hasOwn(resultsByAgentId, row.agent_id))
             .map((row) => row.agent_id);
           const waitingIds = Object.keys(resultsByAgentId).filter((aid) => resultsByAgentId[aid].isWaiting);
-          const affectedSet = new Set([...affectedIds, ...waitingIds, ...savedAffectedAgentIds]);
+          const affectedSet = new Set([...affectedIds, ...waitingIds, ...savedAffectedAgentIds, ...watchByAgent.keys()]);
           syncSelectionState('vulnFilteredAgentIds', affectedSet);
           setPatch({
             vulnFilteredAgentIds: affectedSet,
             vulnFilterLabel: `CVE: ${cve} (live)`,
-            lastCveCheck: { cve, resultsByAgentId, savedAffectedAgentIds, savedPackagesByAgent },
+            lastCveCheck: { cve, resultsByAgentId, savedAffectedAgentIds, savedPackagesByAgent, watchByAgent },
             lastCveAffectedAgentIds: affectedIds,
             lastCveUnionPackages: unionPkgs,
             selectedCvePackages: new Set(unionPkgs),
@@ -274,16 +277,18 @@
           if (statusEl) statusEl.textContent = cve + ' · Fix available on ' + newlyAffected + '/' + targets.length + ' hosts · Installed advisory on ' + installedAdvisory + ' · No installed match on ' + noUpdate + ' · No confirmed result on ' + unresolved + waiting + saved + '.';
         } else {
           const matches = cve && !rows.length ? null : new Set(rows.filter((row) => !cve || row.affected).map((row) => row.agent_id));
+          const affected = [...(matches || [])];
+          for (const id of watchByAgent.keys()) matches?.add(id);
           const label = cve ? (matches ? `CVE: ${cve} (last recorded)` : '') : `Package: ${name}${version ? ' ' + version : ''}`;
           syncSelectionState('vulnFilteredAgentIds', matches);
           setPatch({ vulnFilteredAgentIds: matches, vulnFilterLabel: label,
-            lastCveCheck: cve ? { cve, resultsByAgentId: {}, savedPackagesByAgent, savedAffectedAgentIds: [...(matches || [])] } : null,
+            lastCveCheck: cve ? { cve, resultsByAgentId: {}, savedPackagesByAgent, watchByAgent, savedAffectedAgentIds: affected } : null,
             lastCveAffectedAgentIds: [], lastCveUnionPackages: [], selectedCvePackages: new Set() });
           if (statusEl && cve) {
             const stamps = rows.map((row) => Date.parse(row.checked_at)).filter(Number.isFinite);
             const latest = stamps.length ? ' · Latest result ' + new Date(Math.max(...stamps)).toLocaleString() : '';
             statusEl.textContent = rows.length
-              ? `${cve} · Reported affected: ${matches.size} · Recorded results: ${rows.length}${latest}.`
+              ? `${cve} · Reported affected: ${affected.length}${watchByAgent.size ? ' · Watchlist matches: ' + watchByAgent.size : ''} · Recorded results: ${rows.length}${latest}.`
               : `${cve} · No recorded results. ${canCheckLive() ? 'No online hosts match the current filters.' : 'A live check requires operator or admin access.'}`;
           } else if (statusEl) statusEl.textContent = `Package ${name}: ${matches.size} matching hosts in inventory.`;
         }

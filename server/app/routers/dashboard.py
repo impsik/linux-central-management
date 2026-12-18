@@ -15,6 +15,7 @@ from ..services.backup_verification import recovery_status
 from ..db import get_db
 from ..deps import require_admin_user, require_ui_user
 from ..models import BackupVerificationPolicy, BackupVerificationRun, Host, HostMetricsSnapshot, HostPackage, HostPackageUpdate, Job, JobRun, NotificationDedupeState, OIDCAuthEvent
+from ..services.cve_visibility import watch_overview
 from ..services.cve_reporting import collect_high_severity_findings
 from ..services.db_utils import transaction
 from ..services.hosts import is_host_online, repository_health, join_pending_package_updates, package_update_check_state, reboot_state
@@ -243,6 +244,7 @@ def dashboard_summary(db: Session = Depends(get_db), user=Depends(require_ui_use
             "freshest_checked_at": freshest_updates_check,
         },
         "jobs": {"failed_runs_last_24h": failed_runs_24h},
+        "watch_overview": watch_overview(db, user),
         "patch_overview": patch_overview(db, now) if is_admin(user) else None,
         "notes": [],
     }

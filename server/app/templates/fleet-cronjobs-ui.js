@@ -407,7 +407,7 @@
           const url = '/cve-watches/'+item.id+'/report';
           const items = item.agent_ids.map(id => {
             const r = item.states[id] || {};
-            const state = (r.state || 'checking').replaceAll('_',' ');
+            const state = r.label || (r.state || 'checking').replaceAll('_',' ');
             const active = item.enabled && (!r.state || ['checking','queued','installing','verifying'].includes(r.state) || (r.job && r.state !== 'reboot_required'));
             const extra = [r.kernel, ...(r.packages||[]), ...(r.notices||[]), r.oval ? 'OVAL entry available' : ''].filter(Boolean);
             return `<tr><td><strong>${esc(r.hostname || id)}</strong><div class="status-muted">${esc(r.source || '')}</div></td>

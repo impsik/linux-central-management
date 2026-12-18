@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from ..services.cve_visibility import LABELS, current_update, watch_findings
 from ..db import get_db
 from ..deps import require_admin_user, require_ui_user
 from ..config import settings
@@ -831,6 +832,8 @@ def list_host_packages(
     offset: int = 0,
     update_type: Literal["security", "regular"] | None = None,
     cve_severity: Literal["urgent"] | None = None,
+    cve_status: Literal["available", "awaiting_vendor", "awaiting_assessment", "awaiting_repository",
+                        "scheduled", "reboot_required"] | None = None,
     db: Session = Depends(get_db),
     user=Depends(require_ui_user),
 ):
@@ -887,12 +890,12 @@ def list_host_packages(
 
     # For CVE-only view we need a wider candidate set before vulnerability filtering,
     # otherwise a vulnerable package can be outside the first page and appear missing.
-    filter_cves_after_query = (cves_only and cve_severity is None) or (cve_severity == "urgent" and bool(rpm_cves))
-    base_query_limit = 10000 if filter_cves_after_query else limit
+    filter_cves_after_query = cves_only or cve_status or cve_severity
+    base_query_limit = None if filter_cves_after_query else limit
     base_query_offset = 0 if filter_cves_after_query else offset
 
     rows = db.scalars(
-        package_query.order_by(HostPackage.name.asc()).limit(base_query_limit).offset(base_query_offset)
+        package_query.order_by(HostPackage.name, HostPackage.arch).limit(base_query_limit).offset(base_query_offset)
     ).all()
 
     names = [r.name for r in rows]
@@ -919,42 +922,80 @@ def list_host_packages(
         lookup_names = {advisory_key(r)[0] for r in rows}
         for definition in db.scalars(select(CVEPackage).where(
             CVEPackage.release == release_codename,
-            CVEPackage.status == "released",
+            CVEPackage.status.in_(("released", "open", "needed", "pending", "needs-triage", "undetermined")),
             CVEPackage.package_name.in_(lookup_names),
         )):
             definitions.setdefault(definition.package_name, []).append(definition)
 
-    def linked_cves(row: HostPackage) -> list[str]:
-        ids = set(pkg_cves.get(row.name, []))
+    watched = {}
+    for finding in watch_findings(db, user, agent=agent_id):
+        if finding["state"] != "resolved":
+            for key in finding["packages"]:
+                watched.setdefault(key, []).append(finding)
+
+    def linked_cves(row):
+        details = {}
+        update = updates_map.get(row.name)
+        newer = current_update(row, update)
+        source = row.source_name or row.name
+
+        def add(cid, state, *, fixed=None, monitored=False):
+            if state == "available" and (not newer or (
+                    fixed and package_version_is_vulnerable(package_manager, update.candidate_version, fixed))):
+                state = "awaiting_repository"
+            details[cid] = dict(id=cid, state=state, source=source, watched=monitored,
+                                source_only=state in ("awaiting_vendor", "awaiting_assessment"),
+                                fix_available=bool(newer and state in ("available", "scheduled")))
+
+        for cid in pkg_cves.get(row.name, []):
+            add(cid, "available")
         name, version = advisory_key(row)
         for definition in definitions.get(name, []):
-            if package_version_is_vulnerable(package_manager, version, definition.fixed_version):
-                ids.add(definition.cve_id)
-        # DNF reports name.arch. Never transfer an advisory to a multilib sibling
-        # or keep one after a newer inventory/update check shows it was fixed.
+            if definition.status != "released":
+                if definition.cve_id not in details:
+                    assessment = definition.status in ("needs-triage", "undetermined")
+                    add(definition.cve_id, "awaiting_assessment" if assessment else "awaiting_vendor")
+            elif package_version_is_vulnerable(package_manager, version, definition.fixed_version):
+                add(definition.cve_id, "available", fixed=definition.fixed_version)
+
+        # DNF advisories apply only to the same installed architecture and snapshot.
         advisory_ids = rpm_cves.get(f"{row.name}.{row.arch}")
-        update = updates_map.get(row.name)
         if advisory_ids and rpm_checked_at:
-            if not update and last_checked_at and utc(last_checked_at) >= rpm_checked_at:
-                return sorted(ids)
-            if update and (update.candidate_version == row.version
-                           or (update.installed_version and update.installed_version != row.version)
-                           or (not update.update_available and utc(update.checked_at) >= rpm_checked_at)):
-                return sorted(ids)
-            ids.update(advisory_ids)
-        return sorted(ids)
+            stale = (not update and last_checked_at and utc(last_checked_at) >= rpm_checked_at) or (
+                update and (update.candidate_version == row.version
+                            or (update.installed_version and update.installed_version != row.version)
+                            or (not update.update_available and utc(update.checked_at) >= rpm_checked_at)))
+            if not stale:
+                for cid in advisory_ids:
+                    add(cid, "available")
+
+        for finding in watched.get((row.name, row.arch), []):
+            cid, state = finding["cve"], finding["state"]
+            if cve_severity and cid not in details:
+                continue
+            fixed = finding["sources"].get(source)
+            if fixed and fixed != "pending" and state != "reboot_required" and not package_version_is_vulnerable(
+                    package_manager, row.source_version or row.version, fixed):
+                continue
+            if state in ("available", "scheduled") and fixed == "pending":
+                state = "awaiting_vendor"
+            add(cid, state, fixed=fixed, monitored=True)
+        return [details[k] for k in sorted(details)]
 
     links = {(r.name, r.arch): linked_cves(r) for r in rows}
+    linked_ids = {d["id"] for entries in links.values() for d in entries}
+    scheduled = upcoming_package_patches(db, agent_id, linked_ids, now) if linked_ids and is_admin(user) else {}
+    for entries in links.values():
+        for d in entries:
+            if d["id"] in scheduled and d["state"] == "available":
+                d["state"] = "scheduled"
+            d["label"] = LABELS[d["state"]]
     if filter_cves_after_query:
-        rows = [r for r in rows if links[r.name, r.arch]]
+        rows = [r for r in rows if any(not cve_status or d["state"] == cve_status for d in links[r.name, r.arch])]
         total = len(rows)
-        if offset:
-            rows = rows[offset:]
-        if limit:
-            rows = rows[:limit]
-
-    visible_cves = {cve for row in rows for cve in links[row.name, row.arch]}
-    scheduled = upcoming_package_patches(db, agent_id, visible_cves, now) if visible_cves and is_admin(user) else {}
+        rows = rows[offset:offset + limit]
+    visible = {d["id"] for r in rows for d in links[r.name, r.arch]}
+    scheduled = {cid: info for cid, info in scheduled.items() if cid in visible}
     return {
         "agent_id": agent_id,
         "package_manager": package_manager,
@@ -966,14 +1007,12 @@ def list_host_packages(
                 "name": r.name,
                 "version": r.version,
                 "arch": r.arch,
-                "update_available": bool(
-                    updates_map.get(r.name)
-                    and updates_map.get(r.name).update_available
-                    and updates_map.get(r.name).candidate_version
-                    and updates_map.get(r.name).candidate_version != r.version
-                ),
+                "update_available": current_update(r, updates_map.get(r.name)),
                 "candidate_version": updates_map.get(r.name).candidate_version if updates_map.get(r.name) else None,
-                "cves": links[r.name, r.arch]
+                "cves": [d["id"] for d in links[r.name, r.arch]],
+                "cve_details": links[r.name, r.arch],
+                "cve_upgrade_available": any(d["fix_available"] and (not cve_status or d["state"] == cve_status)
+                                             for d in links[r.name, r.arch]),
             }
             for r in rows
         ],
@@ -1177,6 +1216,23 @@ async def host_packages_action(
     packages = sanitize_package_list(packages)
     if not packages:
         raise HTTPException(400, "packages must contain valid package names")
+
+    if action == "upgrade" and payload.get("cves_only"):
+        status = payload.get("cve_status") or None
+        if status and status not in (*LABELS, "urgent"):
+            raise HTTPException(400, "Invalid CVE filter")
+        remaining = set(packages)
+        offset = 0
+        while remaining:
+            page = list_host_packages(agent_id, db=db, user=user, cves_only=True, limit=2000, offset=offset,
+                                      cve_status=None if status == "urgent" else status,
+                                      cve_severity="urgent" if status == "urgent" else None)
+            remaining.difference_update(p["name"] for p in page["packages"] if p["cve_upgrade_available"])
+            offset += page["limit"]
+            if offset >= page["total"]:
+                break
+        if remaining:
+            raise HTTPException(409, "No applicable CVE fix for one or more packages. Refresh and retry.")
 
     job_type = {"upgrade": "pkg-upgrade", "reinstall": "pkg-reinstall", "remove": "pkg-remove"}[action]
 
