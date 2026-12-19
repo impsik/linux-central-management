@@ -1220,10 +1220,11 @@
                       </li>
                     </template>
                   </section>
-                  <label class="cve-policy-cve-exclusions">
-                    <span>Excluded CVE IDs (one per line)</span>
-                    <textarea id="cve-policy-excluded-cves" class="host-search" rows="4" placeholder="CVE-2026-1234"></textarea>
-                  </label>
+                  <div class="cve-policy-cve-exclusions">
+                    <label for="cve-policy-excluded-cves">Excluded CVE IDs (one per line)</label>
+                    <p class="status-muted" id="cve-exclusions-help">This policy skips these CVEs on all hosts.</p>
+                    <textarea id="cve-policy-excluded-cves" aria-describedby="cve-exclusions-help" class="host-search" rows="4" placeholder="CVE-2026-1234"></textarea>
+                  </div>
                 </div>
                 <div id="cve-policy-options"></div>
                 <div style="display:flex;flex-wrap:wrap;gap:0.5rem;">

@@ -812,23 +812,37 @@ body {
 .cve-policy-scope {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-  align-items: start;
-  gap: 1rem;
+  gap: .5rem 1rem;
   margin-block: .9rem;
 }
 
+.cve-policy-scope > section,
+.cve-policy-cve-exclusions {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 3;
+  min-width: 0;
+}
+
+.cve-policy-scope > section {
+  grid-row: span 4; /* Host count below the shared field row. */
+}
+
+.cve-policy-scope p {
+  margin: 0;
+}
+
 .cve-policy-scope h3,
-.cve-policy-cve-exclusions > span {
-  display: block;
+.cve-policy-cve-exclusions > label {
   font-size: .9rem;
   font-weight: 600;
-  margin: 0 0 .4rem;
+  margin: 0;
 }
 
 .cve-policy-hosts {
   list-style: none;
   padding: 0;
-  margin: .5rem 0;
+  margin: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
   max-height: 20rem;
@@ -883,6 +897,9 @@ body {
 
 .cve-policy-cve-exclusions textarea {
   box-sizing: border-box;
+  min-width: 0;
+  border-radius: 6px;
+  align-self: stretch;
   resize: vertical;
 }
 
