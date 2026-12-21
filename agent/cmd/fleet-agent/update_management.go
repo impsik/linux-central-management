@@ -202,7 +202,7 @@ func detectUpdates(ctx context.Context, id string) (updateStatus, error) {
 		st.Backend = "unknown"
 		return st, fmt.Errorf("unsupported package manager")
 	}
-	units := append([]string{"dnf-automatic-download", "dnf-automatic-notifyonly"}, installerUnits...)
+	units := append([]string{"apt-daily", "dnf-makecache", "dnf-automatic-download", "dnf-automatic-notifyonly"}, installerUnits...)
 	for _, unit := range units {
 		if strings.HasPrefix(unit, "apt") != (manager == "dpkg") {
 			continue
@@ -215,13 +215,13 @@ func detectUpdates(ctx context.Context, id string) (updateStatus, error) {
 		if err != nil || !strings.Contains(out, "LoadState=") {
 			return st, fmt.Errorf("cannot inspect %s", timer)
 		}
-		if strings.Contains(out, "LoadState=loaded") && !strings.Contains(out, "Unit="+unit+".service") {
+		if (unit != "dnf-makecache" && unit != "apt-daily") && strings.Contains(out, "LoadState=loaded") && !strings.Contains(out, "Unit="+unit+".service") {
 			return st, fmt.Errorf("custom service target for %s", timer)
 		}
 		if strings.HasPrefix(unit, "dnf5") {
 			st.Backend = "dnf5"
 		}
-		installs := unit == "dnf-automatic-install" || aptEnabled
+		installs := unit == "dnf-automatic-install" || (unit == "apt-daily-upgrade" && aptEnabled)
 		if unit == "dnf-automatic" || unit == "dnf5-automatic" {
 			installs, err = dnfApply("/", unit == "dnf5-automatic")
 			if err != nil {

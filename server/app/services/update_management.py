@@ -15,7 +15,7 @@ NATIVE = ("os", "monitor")
 
 
 class Timer(BaseModel):
-    timer: Literal["apt-daily-upgrade.timer", "dnf-automatic-install.timer",
+    timer: Literal["apt-daily.timer", "dnf-makecache.timer", "apt-daily-upgrade.timer", "dnf-automatic-install.timer",
                    "dnf-automatic.timer", "dnf5-automatic.timer",
                    "dnf-automatic-download.timer", "dnf-automatic-notifyonly.timer"]
     active: bool
@@ -27,7 +27,7 @@ class Timer(BaseModel):
 class Observation(BaseModel):
     agent_id: str = Field(min_length=1, max_length=160)
     backend: Literal["apt", "dnf", "dnf5", "unknown"]
-    sources: list[Timer] = Field(max_length=6)
+    sources: list[Timer] = Field(max_length=8)
     can_manage: bool
     error: str = Field(default="", max_length=512)
 
@@ -98,7 +98,8 @@ def describe(host, coverage, watches=()):
     held = any(s["held"] for s in sources)
     enabled = any(not s["held"] for s in running)
     expected = any(s["installs"] and (s["enabled"] or s["active"]) for s in sources)
-    block = coverage.reason(host)
+    coverage_gap = coverage.reason(host)
+    block = coverage_gap
     if not fresh or info.get("error"):
         block = info.get("error") or "Waiting for a fresh agent report (2.9.3 or later)."
     elif not info.get("can_manage"):
@@ -111,14 +112,17 @@ def describe(host, coverage, watches=()):
         if mode == "guardian" or overlap:
             warning = block
     else:
+        automatic = any(s["timer"] not in ("apt-daily.timer", "dnf-makecache.timer") for s in sources)
         native = ("On" if enabled else "Paused by Guardian" if held else
-                  "Off" if sources else "No automatic timer")
+                  "Off" if automatic else "No automatic timer")
         if mode == "guardian" and block:
             warning = block + " Guardian will not suppress OS updates."
         elif enabled and mode not in NATIVE and (overlap or mode == "guardian"):
             warning = "The OS can install updates outside Guardian maintenance windows."
         elif mode == "os" and not enabled and not held:
             warning = "OS managed, but no native installer is active."
+        elif not enabled and not held and (coverage_gap or mode == "monitor"):
+            warning = "No active OS installer or general Apply policy. Check coverage."
     return dict(agent_id=host.agent_id, hostname=host.hostname, ip=host.ip_address,
                 mode=mode, backend=info.get("backend"), checked=info.get("checked"),
                 sources=sources, native=native, fresh=fresh, warning=warning,

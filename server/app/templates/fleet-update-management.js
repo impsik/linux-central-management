@@ -46,7 +46,7 @@
     const title = node('div', '');
     title.append(node('strong', row.hostname), node('small', row.ip || row.agent_id));
     const native = node('div', '');
-    native.append(node('strong', row.native, row.warning ? 'status-warn' : ''),
+    native.append(node('strong', 'OS · ' + row.native, row.warning ? 'status-warn' : ''),
       node('small', (row.backend || 'unknown').toUpperCase() + ' · ' +
         (row.checked ? new Date(row.checked * 1000).toLocaleString() : 'Not checked')));
     const mode = node('div', names[row.mode]);
@@ -56,7 +56,7 @@
     info.append(node('summary', 'Timer details'));
     for (const s of row.sources) {
       info.append(node('div', [s.timer, s.active ? 'active' : 'inactive', s.enabled ? 'enabled' : 'disabled',
-        s.installs ? 'install' : 'no installation', s.held ? 'paused' : ''].filter(Boolean).join(' · ')));
+        s.installs ? 'install' : ['apt-daily.timer', 'dnf-makecache.timer'].includes(s.timer) ? 'metadata only' : 'no installation', s.held ? 'paused' : ''].filter(Boolean).join(' · ')));
     }
     if (!row.sources.length) info.append(node('div', 'No supported timer reported.'));
     article.append(info);
@@ -112,7 +112,7 @@
       const link = node('button', 'Review update settings', 'btn');
       link.type = 'button';
       link.onclick = () => open(warnings.map(h => h.agent_id));
-      banner.append(node('strong', 'Update management · ' + warnings.length + ' need attention', 'status-warn'));
+      banner.append(node('strong', 'Update management · ' + warnings.length + (warnings.length === 1 ? ' host needs attention' : ' hosts need attention'), 'status-warn'));
       for (const h of warnings.slice(0, 3)) banner.append(node('div', h.hostname + ' — ' + h.warning));
       banner.append(link);
     } catch {

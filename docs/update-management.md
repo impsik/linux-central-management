@@ -25,7 +25,9 @@ third-party management tools.
 Check that the policy covers your required advisories. A CVE policy with a
 minimum score or exceptions can patch fewer packages than the OS would.
 The dashboard warns when an active native installer overlaps with an Apply
-policy or an installation watch. A watch alone does not qualify as replacement
+policy or an installation watch. It also warns if neither a native installer
+nor a healthy general Apply policy covers the host. Individual watches and
+manual schedules can still cover specific fixes. A watch alone does not qualify as replacement
 coverage. Save an Apply policy for the host and wait for a successful scan.
 Dry run, stale evidence, an inactive policy owner, missing approval, a failed
 repository check and report-only profiles prevent handover. A blocked target

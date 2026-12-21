@@ -116,3 +116,31 @@ def test_claim_rechecks_mode_for_existing_queue(fleet, mode, kind, payload, allo
     assert bool(claimed) == allowed
     if not allowed:
         assert "update management" in db.scalar(select(JobRun)).error
+
+
+def test_no_coverage_warning_ignores_makecache(fleet):
+    db, owner, hosts, policy = fleet
+    policy.mode = "dry-run"
+    h = hosts[0]
+    obs = Observation(agent_id=h.agent_id, backend="dnf", can_manage=True, sources=[
+        dict(timer="dnf-makecache.timer", active=True, enabled=True, installs=False, held=False)])
+    observe(db, h, obs, datetime.now(timezone.utc))
+    row = overview(db, owner)["hosts"][0]
+    assert row["native"] == "No automatic timer" and "Check coverage" in row["warning"]
+    policy.mode = "apply"
+    assert not overview(db, owner)["hosts"][0]["warning"]
+
+
+def test_agent_evidence_requires_own_signed_https_session(fleet):
+    from app.routers.agent import report_update_management
+    from starlette.requests import Request
+    db, owner, hosts, policy = fleet
+    req = Request({"type": "http", "scheme": "https", "server": ("testserver", 443), "path": "/agent/update-management", "headers": []})
+    req.state.agent_auth_kind = "per_agent"
+    req.state.agent_auth_agent_id = "alpha"
+    for signed, host in [(False, hosts[0]), (True, hosts[1])]:
+        req.state.agent_hmac_verified = signed
+        with pytest.raises(HTTPException) as exc:
+            report_update_management(report(host), req, db)
+        assert exc.value.status_code == 403
+    assert report_update_management(report(hosts[0]), req, db) == {"hold": False}
