@@ -430,6 +430,7 @@
 
   async function refreshFleetOverview(ctx, forceLive, backgroundRefresh) {
     const isBackgroundRefresh = !!backgroundRefresh;
+    window.guardianUpdates?.dashboard(isBackgroundRefresh);
     const maintenanceLoad = loadMaintenanceBacklog(ctx, isBackgroundRefresh);
     const onlineEl = document.getElementById('kpi-online');
     const onlineDetailsEl = document.getElementById('kpi-online-details');

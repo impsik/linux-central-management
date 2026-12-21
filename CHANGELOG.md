@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.9.3] - Unreleased
+
+- Report APT, DNF and DNF5 automatic installers and warn about overlapping patch policies.
+- Select update management modes across hosts, audit changes and restore original settings.
+- Require fresh Apply coverage for temporary holds and expire them on loss of contact.
+
 ## [2.9.2] - Unreleased
 
 - Show monitored CVEs across the dashboard, inventory, watchlist and installed packages.

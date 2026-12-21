@@ -17,7 +17,7 @@ CHECKS = {
     "root_login": "SSH root login disabled",
     "ssh_password": "SSH password authentication disabled",
     "firewall": "UFW or firewalld active",
-    "automatic_updates": "Automatic package installation active",
+    "automatic_updates": "Native automatic package installation active",
     "audit": "Audit daemon active",
     "time_sync": "System clock synchronized",
 }

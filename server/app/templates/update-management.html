@@ -1,0 +1,26 @@
+<dialog id="updates-modal" aria-labelledby="updates-title">
+  <header>
+    <h2 id="updates-title">Update management</h2>
+    <button class="btn" type="button" id="updates-close" aria-label="Close update management">×</button>
+  </header>
+  <p class="status-muted">Native installers and Guardian policies run independently. Download-only timers do not install packages.</p>
+  <div id="updates-hosts"></div>
+  <div id="updates-edit" hidden>
+    <label for="updates-mode">Mode for selected hosts</label>
+    <select class="host-search" id="updates-mode">
+      <option value="">Choose a mode…</option>
+      <option value="os">OS managed</option>
+      <option value="guardian">Guardian managed</option>
+      <option value="monitor">Monitoring only</option>
+      <option value="restore">Restore original settings</option>
+    </select>
+    <p id="updates-help" class="status-muted"></p>
+    <label id="updates-approval" hidden><input type="checkbox" id="updates-confirm"> <span></span></label>
+  </div>
+  <div id="updates-status" role="status" aria-live="polite"></div>
+  <footer>
+    <button type="button" class="btn" id="updates-refresh">Refresh</button>
+    <button type="button" class="btn btn-primary" id="updates-apply" disabled>Apply mode</button>
+  </footer>
+</dialog>
+<script src="/assets/fleet-update-management.js?v=__ASSET_VERSION__"></script>

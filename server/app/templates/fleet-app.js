@@ -1486,6 +1486,7 @@
       stickySizes.observe(header);
       stickySizes.observe(controls);
 
+      window.guardianUpdates?.bind(getSelectedHostAgentIds);
       const tablist = document.getElementById('hosts-workflow-tabs');
       const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
       function activateWorkflowTab(tab, moveFocus = false) {

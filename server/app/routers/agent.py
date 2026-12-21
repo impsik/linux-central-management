@@ -19,6 +19,7 @@ from ..services.package_patch_evidence import record_cve_patch_evidence
 from ..services.package_history import record_package_history
 from ..services.agent_auth import hash_agent_token, require_agent_token_dep
 from ..services.audit import log_event
+from ..services.update_management import Observation, observe
 from ..services.background import run_blocking
 from ..services.hosts import repository_result, record_package_update_check, record_reboot_check
 from ..services.jobs import CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT, claim_queued_job_for_agent, create_job_with_runs
@@ -717,3 +718,15 @@ def agent_job_event(payload: JobEvent, request: Request, db: Session = Depends(g
         run.recovery_state, run.recovery_at = "checking", now
     db.commit()
     return {"ok": True}
+
+
+@router.post("/update-management")
+def report_update_management(payload: Observation, request: Request, db: Session = Depends(get_db)):
+    _ensure_agent_identity(request, payload.agent_id)
+    if (request.url.scheme != "https" or not getattr(request.state, "agent_hmac_verified", False)
+            or getattr(request.state, "agent_auth_kind", None) != "per_agent"):
+        raise HTTPException(403, "Use per-agent authentication")
+    host = db.scalar(select(Host).where(Host.agent_id == payload.agent_id).with_for_update())
+    if not host:
+        raise HTTPException(404, "Unknown agent")
+    return observe(db, host, payload, datetime.now(timezone.utc))

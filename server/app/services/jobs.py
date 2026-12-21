@@ -359,6 +359,14 @@ def claim_queued_job_for_agent(db: Session, agent_id: str, job_key: str | None =
             return None
 
         run, job = row
+        if job.job_type in MUTATIONS:
+            from ..models import Host
+            from .update_management import blocked_job
+            host = db.scalar(select(Host).where(Host.agent_id == agent_id))
+            if blocked_job(host, job):
+                run.status, run.finished_at = "failed", now
+                run.error = "Blocked by the host update management mode"
+                return None
         if (job.payload or {}).get("watch_id") and job.job_type in (CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT):
             from .cve_watch import claim_allowed
             if not claim_allowed(db, job, agent_id, now):

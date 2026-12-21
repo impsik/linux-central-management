@@ -293,7 +293,9 @@ def _queue_cve_patch(db: Session, cron: CronJob, now: datetime):
         .with_for_update()
     )
     hosts = list(hosts)
-    host_ids = [host.agent_id for host in hosts if policy_revision is None or is_host_online(host, now)]
+    from .update_management import automatic_blocked
+    host_ids = [host.agent_id for host in hosts if not automatic_blocked(host)
+                and (policy_revision is None or is_host_online(host, now))]
     matching = select(Job.id).where(Job.payload["cve"].as_string() == cve)
     fail_queued_cve_patches(
         db, matching.where(Job.payload["run_before_unix"].as_integer() <= int(now.timestamp())),

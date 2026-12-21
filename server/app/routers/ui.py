@@ -61,6 +61,7 @@ def _render_template_with_nonce(name: str, request: Request) -> str:
         html = html.replace("__PACKAGES_CVE_FILTER__", _read_template("packages-cve-filter.html").strip())
         html = html.replace("__HOST_PATCH_PROGRESS__", _read_template("host-patch-progress.html").strip())
         html = html.replace("__REBOOT_WINDOWS__", _read_template("reboot-windows.html"))
+        html = html.replace("__UPDATE_MANAGEMENT__", _read_template("update-management.html"))
         html = html.replace("__PERFORMANCE_PANEL__", _read_template("performance.html"))
         html = html.replace("__SETTINGS_ICON__", _read_template("settings-icon.svg"))
         html = html.replace("__COMPLIANCE_PANEL__", _read_template("compliance.html"))

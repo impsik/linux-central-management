@@ -24,8 +24,8 @@ func verdict(value string, good string, bad ...string) string {
 	return "unknown"
 }
 
-func baseline(run baselineProbe) map[string]string {
-	result := map[string]string{"root_login": "unknown", "ssh_password": "unknown", "firewall": "unknown", "automatic_updates": "unknown"}
+func baseline(run baselineProbe, automatic string) map[string]string {
+	result := map[string]string{"root_login": "unknown", "ssh_password": "unknown", "firewall": "unknown", "automatic_updates": automatic}
 	if conf, ok := run("sshd", "-T"); ok {
 		for _, line := range strings.Split(conf, "\n") {
 			fields := strings.Fields(line)
@@ -60,27 +60,6 @@ func baseline(run baselineProbe) map[string]string {
 	} else if out, ok := run("systemctl", "show", "-p", "LoadState", "--value", "firewalld.service"); ok && out == "loaded" {
 		result["firewall"] = fw
 	}
-	if apt, ok := run("apt-config", "shell", "AUTO", "APT::Periodic::Unattended-Upgrade", "PERIODIC", "APT::Periodic::Enable"); ok {
-		result["automatic_updates"] = "fail"
-		if !strings.Contains(apt, "PERIODIC='0'") && (strings.Contains(apt, "AUTO='1'") || strings.Contains(apt, "AUTO='always'")) {
-			if status, ok := run("dpkg-query", "-W", "-f=${db:Status-Status}", "unattended-upgrades"); ok && status == "installed" {
-				result["automatic_updates"] = active("apt-daily-upgrade.timer")
-			}
-		}
-	} else if _, ok := run("rpm", "-q", "rpm"); ok {
-		result["automatic_updates"] = "fail"
-		for _, unit := range []string{"dnf-automatic-install.timer", "dnf-automatic.timer", "dnf5-automatic.timer"} {
-			state := active(unit)
-			// Generic timers can be configured to download only.
-			if state == "pass" && unit == "dnf-automatic-install.timer" {
-				result["automatic_updates"] = "pass"
-				break
-			}
-			if state != "fail" {
-				result["automatic_updates"] = "unknown"
-			}
-		}
-	}
 	return result
 }
 
@@ -110,6 +89,7 @@ func baselineCommand(ctx context.Context, tool string, args ...string) *exec.Cmd
 func baselineReport(parent context.Context, ev JobEvent) JobEvent {
 	ctx, cancel := context.WithTimeout(parent, 24*time.Second)
 	defer cancel()
+	automatic := nativeBaseline(detectUpdates(ctx, ""))
 	checks := baseline(func(cmd string, args ...string) (string, bool) {
 		step, stop := context.WithTimeout(ctx, 2*time.Second)
 		defer stop()
@@ -120,7 +100,7 @@ func baselineReport(parent context.Context, ev JobEvent) JobEvent {
 		c.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
 		out, err := c.Output()
 		return strings.TrimSpace(string(out)), err == nil
-	})
+	}, automatic)
 	b, _ := json.Marshal(checks)
 	ev.Status = "success"
 	ev.Stdout = string(b)
