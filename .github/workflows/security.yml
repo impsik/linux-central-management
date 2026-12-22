@@ -73,6 +73,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: pip-audit -r server/requirements.txt
 
+      # PyPI cannot audit an unreleased source pin. Check the full resolved
+      # dependency set against OSV as well and fail if any package is skipped.
+      - name: Python dependency vulnerabilities (OSV)
+        if: ${{ !cancelled() }}
+        run: pip-audit --strict -s osv -r server/requirements.txt
+
       - name: Node dependency vulnerabilities
         if: ${{ !cancelled() }}
         run: npm audit

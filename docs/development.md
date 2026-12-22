@@ -21,6 +21,12 @@ agent version, so existing agents retain their previous number until their
 binary is upgraded. Run `sudo /opt/fleet-agent/fleet-agent --version` on an installed
 host to inspect its binary without starting the service or connecting to the Master.
 
+Until Pillow 13.1.0 is released, the backend builds the hash-pinned upstream
+[fix for CVE-2026-137940](https://github.com/python-pillow/Pillow/pull/10641).
+Local builds need a C compiler and Python, JPEG and zlib development headers.
+On Debian or Ubuntu install `build-essential python3-dev libjpeg-dev zlib1g-dev`.
+The Docker build includes these tools in a separate build stage.
+
 To run the tests from a development checkout, use Python 3.12 (the backend CI
 version), Node.js 22, and a Go toolchain compatible with `agent/go.mod`:
 

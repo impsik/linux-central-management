@@ -12,16 +12,27 @@ COPY server/frontend/console-bcrypt.js ./server/frontend/
 RUN npm run build:console \
     && cat node_modules/bcrypt-pbkdf/LICENSE node_modules/tweetnacl/LICENSE > /src/console-licenses.txt
 
+# Build the pinned Pillow source without shipping a compiler in the portal.
+FROM python:3.11-slim AS python-deps
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev libjpeg-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY server/requirements.txt /tmp/requirements.txt
+RUN python -m venv /opt/venv \
+    && MAX_CONCURRENCY=2 /opt/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
+    && /opt/venv/bin/pip check
+
 FROM python:3.11-slim
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ansible openssh-client \
+    && apt-get install -y --no-install-recommends ansible openssh-client libjpeg62-turbo zlib1g \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 fleet \
     && useradd --system --uid 10001 --gid fleet --create-home --home-dir /home/fleet fleet
 ENV HOME=/home/fleet
 COPY server/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY --from=python-deps /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}"
 
 # App code
 COPY server/app ./app
