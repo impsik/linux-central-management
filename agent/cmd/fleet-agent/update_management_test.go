@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,5 +98,18 @@ func TestNativeBaselineDoesNotCountDownloadOrSuppressed(t *testing.T) {
 		if nativeBaseline(updateStatus{Sources: []updateSource{s}}, nil) != "fail" {
 			t.Fatal(s)
 		}
+	}
+}
+
+func TestFailedUpdateReportDropsPartialResults(t *testing.T) {
+	partial := updateStatus{AgentID: "test", Backend: "apt", CanManage: true,
+		Sources: []updateSource{{Timer: "apt-daily-upgrade.timer", Installs: true}}}
+	got := updateReport("test", partial, errors.New("timer unavailable"))
+	if got.AgentID != "test" || got.Error != "timer unavailable" || got.Backend != "unknown" ||
+		got.CanManage || got.Sources == nil || len(got.Sources) != 0 {
+		t.Fatalf("unsafe partial report: %+v", got)
+	}
+	if ok := updateReport("test", partial, nil); !ok.CanManage || len(ok.Sources) != 1 {
+		t.Fatalf("lost successful probe: %+v", ok)
 	}
 }

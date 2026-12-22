@@ -284,25 +284,32 @@ func reconcileUpdates(ctx context.Context, st updateStatus, hold bool) (bool, er
 	return changed, failure
 }
 
+// A failed probe must not advertise partial timer information or authorize a hold.
+func updateReport(id string, status updateStatus, err error) updateStatus {
+	if err != nil {
+		return updateStatus{AgentID: id, Backend: "unknown", Sources: []updateSource{}, Error: err.Error()}
+	}
+	return status
+}
+
+func observeUpdates(ctx context.Context, id string) updateStatus {
+	status, err := detectUpdates(ctx, id)
+	return updateReport(id, status, err)
+}
+
 func updateManagementLoop(client *http.Client, server, id string, token func() string) {
 	if !strings.HasPrefix(server, "https://") {
 		return
 	}
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		st, err := detectUpdates(ctx, id)
-		if err != nil {
-			st.Error = err.Error()
-		}
+		st := observeUpdates(ctx, id)
 		body, code := postJSON(client, server+"/agent/update-management", st, token())
 		var directive updateDirective
 		if code == http.StatusOK && json.Unmarshal(body, &directive) == nil && os.Geteuid() == 0 {
-			changed, changeErr := reconcileUpdates(ctx, st, directive.Hold && st.CanManage && err == nil)
+			changed, changeErr := reconcileUpdates(ctx, st, directive.Hold && st.CanManage)
 			if changed || changeErr != nil {
-				st, err = detectUpdates(ctx, id)
-				if err != nil {
-					st.Error = err.Error()
-				}
+				st = observeUpdates(ctx, id)
 				if changeErr != nil {
 					st.Error = changeErr.Error()
 				}
