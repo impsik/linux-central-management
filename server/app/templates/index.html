@@ -324,6 +324,7 @@
             </div>
 
             __PERFORMANCE_PANEL__
+            <section id="updates-warning" class="admin-card" hidden></section>
             <section id="watch-dashboard" class="admin-card" hidden></section>
             <section id="rb-dashboard" class="rb rb-line" hidden></section>
             <div class="overview-cards-grid" style="margin-top:0.55rem;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.8rem;">
@@ -676,6 +677,7 @@
         </section>
         <div class="hosts-sticky-controls" id="hosts-sticky-controls">
           <div class="hosts-selection-bar" aria-label="Host selection and maintenance">
+            <button type="button" class="btn" id="updates-open">Update management…</button>
             <span id="hosts-selection-status" role="status">0 selected</span>
             <button class="btn" id="hosts-select-page" type="button" disabled>Select this page</button>
             <button class="btn" id="hosts-select-matching" type="button" disabled>Select all matching hosts</button>
@@ -2272,6 +2274,7 @@
   <script src="/assets/fleet-admin-ui.js?v=__ASSET_VERSION__"></script>
   <script src="/assets/fleet-failed-runs-ui.js?v=__ASSET_VERSION__"></script>
   <script src="/assets/fleet-reboots.js?v=__ASSET_VERSION__"></script>
+  __UPDATE_MANAGEMENT__
   <script src="/assets/fleet-app.js?v=__ASSET_VERSION__"></script>
 
 </body>

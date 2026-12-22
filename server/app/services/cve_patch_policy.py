@@ -408,6 +408,8 @@ def _recent_policy_schedules(db: Session, policy: CVEPatchPolicy, now: datetime)
 def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], eligible: set[str], now: datetime) -> list[dict]:
     night = next_nightly_run(now, policy.timezone, policy.night_time)
     seen = {(r["agent_id"], r["cve"]): r.get("first_seen") for r in (policy.report or {}).get("findings", [])}
+    from .update_management import NATIVE
+    native = set(db.scalars(select(Host.agent_id).where(Host.update_mode.in_(NATIVE))))
     allow = set(policy.apply_agent_ids)
     excluded = set(policy.excluded_cves)
     owner = db.get(AppUser, policy.owner_id) if policy.mode == "apply" and policy.owner_id is not None else None
@@ -468,6 +470,9 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
             decision = action
         elif entry.agent_id not in eligible:
             decision = "awaiting_fresh_metadata"
+        elif entry.agent_id in native:
+            decision = "excluded"
+            row["reason"] = "Automatic installation blocked by host update management"
         elif policy.mode == "apply" and not can_schedule:
             decision = "owner_unavailable"
         elif policy.mode == "apply" and entry.agent_id not in allow:
@@ -489,7 +494,7 @@ def _plan(db: Session, policy: CVEPatchPolicy, candidates: list[Candidate], elig
         members = [desired.get((c, a)) for c in ids for a in targets]
         # A confirmed veto invalidates the entire grouped job even when it
         # is due or a different member is missing. Rebuild eligible members.
-        veto = any(r and r["action"] in {"below_minimum", "review", "report", "excluded"}
+        veto = bool(native.intersection(targets)) or any(r and r["action"] in {"below_minimum", "review", "report", "excluded"}
                    for r in members)
         if not veto and (not members or not all(members) or utc(previous.run_at) <= now):
             continue

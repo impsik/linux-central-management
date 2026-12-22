@@ -29,12 +29,12 @@ func TestSecurityBaseline(t *testing.T) {
 				return "active", true
 			}
 			return "", false
-		})
+		}, nativeBaseline(updateStatus{Sources: []updateSource{{Active: true, Installs: true}}}, nil))
 		if len(got) != 6 || got["root_login"] != "fail" || got["ssh_password"] != "pass" || got["automatic_updates"] != "pass" || (got["firewall"] == "fail") != apt {
 			t.Fatal(got)
 		}
 	}
-	for _, v := range baseline(func(string, ...string) (string, bool) { return "", false }) {
+	for _, v := range baseline(func(string, ...string) (string, bool) { return "", false }, "unknown") {
 		if v != "unknown" {
 			t.Fatal(v)
 		}

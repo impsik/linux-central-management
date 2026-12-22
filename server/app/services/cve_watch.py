@@ -192,6 +192,10 @@ def process(db, watch, row, host, owner, policy, now, feeds):
     set_state(row, state, str(probe["detail"]), now)
     if state != "available" or watch.config["mode"] == "notify":
         return
+    from .update_management import automatic_blocked
+    if automatic_blocked(host):
+        set_state(row, "available", "Automatic installation blocked by host update management", now)
+        return
     if utc(job.created_at) < now - timedelta(minutes=15):
         row["next"] = now.isoformat()
         return

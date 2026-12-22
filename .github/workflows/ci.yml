@@ -85,6 +85,10 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
           cache-dependency-path: server/requirements.txt
+      - name: Install Pillow build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
       - name: Install backend deps
         run: |
           python -m pip install --upgrade pip

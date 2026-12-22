@@ -10,7 +10,7 @@ infrastructure. A Go `fleet-agent` service runs on each managed host.
 The web interface currently displays the name **Linux Guardian**; it is the UI
 of this project.
 
-**Development version 2.5.0.** Start with a pilot fleet and validate the operations you
+**Development version 2.9.3.** Start with a pilot fleet and validate the operations you
 need on your distributions before broader deployment. See the
 [changelog](CHANGELOG.md) and [distribution support](#linux-distribution-support).
 
@@ -29,6 +29,8 @@ independently verifiable signed audit reports.
   use filters and saved views to select hosts for a job.
 - **Enroll and update agents over HTTPS.** Use a one-time join command or
   cloud-init for new VMs. Deploy signed agent updates from the portal.
+- **Coordinate automatic installers.** [Update management](docs/update-management.md)
+  detects native APT and DNF installers and flags conflicts with Guardian policies.
 - **Plan Linux patching centrally.** Review security and regular updates, then
   schedule fixes for a specific CVE or organize a maintenance campaign.
 - **Watch unpublished fixes.** Use the [CVE Watchlist](docs/cve-watchlist.md) to

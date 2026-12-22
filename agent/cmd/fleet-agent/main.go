@@ -252,6 +252,7 @@ func main() {
 
 	// Initial registration
 	registerAgent("startup")
+	go updateManagementLoop(client, cfg.ServerURL, cfg.AgentID, getToken)
 
 	lastInv := time.Time{}
 
@@ -483,6 +484,8 @@ func postJSON(client *http.Client, url string, payload any, token string) ([]byt
 
 func agentIDForPayload(payload any) string {
 	switch v := payload.(type) {
+	case updateStatus:
+		return v.AgentID
 	case RegisterPayload:
 		return strings.TrimSpace(v.AgentID)
 	case *RegisterPayload:
