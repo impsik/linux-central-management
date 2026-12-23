@@ -20,7 +20,7 @@ from .cve_maintenance import PATCH_JOB_TYPES
 from .cve_patch_history import snapshot_cve_targets
 from .cve_patch_policy import PICKUP_WINDOW, next_nightly_run, utc
 from .hosts import is_host_online
-from .jobs import CVE_AUTO_PATCH, create_job_with_runs
+from .jobs import CVE_AUTO_PATCH, CVE_MAINTENANCE_REBOOT, create_job_with_runs
 from .maintenance import maintenance_window_end, is_action_guarded, next_maintenance_window_start
 from .policy_rules import exception_for
 from .rbac import is_admin
@@ -58,12 +58,12 @@ def window_end(policy, now):
 
 
 def claim_allowed(db, job, aid, now):
+    if job.job_type == CVE_MAINTENANCE_REBOOT and job.payload.get("source_patch_jobs") and "reboot_revision" in job.payload:
+        from .cve_maintenance import reboot_claim_allowed
+        return reboot_claim_allowed(db, job, aid, now)
     watch = db.get(CVEWatch, UUID(job.payload["watch_id"]))
     if not authorized(db, watch, aid, now):
         return False
-    if job.payload.get("source_patch_jobs") and "reboot_revision" in job.payload:
-        from .cve_maintenance import reboot_claim_allowed
-        return reboot_claim_allowed(db, job, aid, now)
     if job.job_type != CVE_AUTO_PATCH or watch.config["mode"] == "window" or (
             settings.maintenance_window_enabled and is_action_guarded(CVE_AUTO_PATCH)):
         return bool(window_end(db.get(CVEPatchPolicy, 1), now))
@@ -85,7 +85,8 @@ def queue(db, watch, host, row, feed, now, owner, install=False, cutoff=None):
         if critical_evidence(db, host, watch.cve, now):
             data["critical_hosts"] = [aid]
         data.update(run_before_unix=int((cutoff or now + timedelta(minutes=15)).timestamp()),
-                    reboot_if_needed=True, host_snapshots=snapshot_cve_targets(db, [aid]))
+                    reboot_if_needed=True, watch_reboot_owner_id=str(owner.id),
+                    host_snapshots=snapshot_cve_targets(db, [aid]))
     job = create_job_with_runs(db=db, job_type=CVE_AUTO_PATCH if install else CHECK, payload=data,
                                agent_ids=[aid], created_by=owner.username, commit=False)
     row["job"] = job.job_key

@@ -15,7 +15,9 @@ def test_policy_thresholds_preview_and_filters(open_role_portal):
             data.hosts = [host];
             data.scanner_enabled = true;
             data.next_scan_at = due;
-            data.config = {...data.config, mode: 'dry-run', immediate_score: 9,
+            // The editor preserves drafts at the same revision. An initial live
+            // response may already have populated Apply mode before navigation.
+            data.config = {...data.config, revision: data.config.revision + 1, mode: 'dry-run', immediate_score: 9,
                 options: {}, apply_agent_ids: [], excluded_agent_ids: [], excluded_cves: []};
             const findings = [[9,'immediate'],[8.9,'nightly'],[4,'weekly'],[3.7,'below_minimum'],
               [null,'review'],[7,'report']].map(([severity,action],i) => {
@@ -40,6 +42,9 @@ def test_policy_thresholds_preview_and_filters(open_role_portal):
         """, baseline)
         page.nav("nav-cronjobs", "cronjobs-tab")
         page.visible("policy-preset")
+        page.element("cve-policy-refresh").send_keys(Keys.ENTER)
+        page.text("cve-policy-hosts", "threshold-host")
+        assert Select(page.element("cve-policy-mode")).first_selected_option.get_attribute("value") == "dry-run"
         page.enter("cve-policy-minimum", "4")
         page.click("policy-preset")
         assert not page.element("cve-policy-threshold").is_enabled()

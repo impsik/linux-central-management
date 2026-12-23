@@ -4,6 +4,8 @@
   if (!by('panel')) return;
   const endpoint = '/scheduled-reboots';
   const dialog = by('dialog');
+  const selection = new Set();
+  let selectable = [];
   document.body.append(dialog);
   let enabled = false, agent, data, revision, dirty = false, busy = false, seq = 0, pending, lastRender;
   const el = (tag, text, cls) => {
@@ -40,7 +42,7 @@
     const custom = by('mode').value === 'custom';
     by('custom').disabled = by('custom').hidden = !custom;
     if (!custom) by('critical').checked = false;
-    by('save').textContent = by('critical').checked ? 'Review immediate reboot permission…' : 'Save reboot settings';
+    by('save').textContent = by('critical').checked ? 'Review automatic reboot policy…' : 'Save automatic reboot policy';
   }
   function populate() {
     const cfg = data.config;
@@ -77,51 +79,125 @@
     by('ack').required = !!ack;
     by('error').textContent = '';
     by('picker').hidden = !at;
-    by('at').disabled = !at;
-    by('at').required = at;
-    by('at').value = '';
-    by('local-zone').textContent = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    by('picker').disabled = !at;
+    by('confirm').classList.toggle('rb-immediate',request.body.action==='now');
+    if (at) {
+      const window = request.window;
+      by('when').options[0].disabled = !window;
+      by('when').value = window && request.preferWindow ? 'window' : 'at';
+      by('window').textContent = window ? windowText(window) : 'No upcoming policy window covers this selection.';
+      by('at').value = '';
+      by('local-zone').textContent = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      picker();
+    }
     by('confirm').textContent = label;
     by('confirm').disabled = !!ack;
     dialog.showModal();
   }
-  function action(item, key) {
-    const body = {action:key, revision:data.revision, jobs:item.jobs};
-    const request = {path:'/'+encodeURIComponent(item.id),body};
-    const host = item.name + ' (' + (item.ip || item.id) + ')';
+  function picker() {
+    const specific = by('when').value === 'at';
+    by('specific').hidden = by('at').disabled = !specific;
+    by('at').required = specific;
+    by('window').hidden = specific && !!pending.window;
+    by('time-note').textContent = specific ?
+      'The job can start within 15 minutes of the chosen time, including outside normal reboot hours. Global limits still apply.' :
+      'The job can start only during this window. A missed one-time request does not repeat.';
+  }
+  by('when').onchange = picker;
+  function action(items, key) {
+    const names = items.map(i => i.name + ' (' + (i.ip || i.id) + ')').join(', ');
+    const targets = items.map(i => ({id:i.id, requirement:i.requirement, jobs:i.jobs || []}));
+    const body = {action:key, revision:data.revision, targets};
+    const request = {path:'',body};
     if (key === 'now') {
       body.confirm = 'REBOOT_NOW';
-      review('Reboot now · ' + host, 'This bypasses the reboot schedule. Sessions and services will be interrupted as soon as the host is ready. This request expires in 15 minutes.',
-        'Reboot now', request, 'I authorize an IMMEDIATE restart of ' + host);
+      review('Reboot now?', names + '\n\nThis requests an immediate restart without waiting for the policy window. Active sessions and services will be interrupted. The agent checks readiness first. The OS normally starts the reboot about a minute after dispatch. The request expires in 15 minutes.',
+        'Reboot now', request, 'I authorize an IMMEDIATE restart of the listed hosts.');
     } else if (key === 'at') {
-      review('Reschedule · ' + host, 'Choose a future time for this reboot only. The start window lasts 15 minutes and can override normal hours. Global restrictions apply.',
+      body.confirm = 'SCHEDULE_REBOOT';
+      request.window = data.config.mode !== 'custom' || items.every(i=>data.config.hosts.includes(i.id)) ? data.next_window : null;
+      request.preferWindow = items.every(i=>!i.jobs);
+      review('Schedule reboot', names + '\n\nThis changes only the listed reboots. Active sessions and services will be interrupted at restart.',
         'Schedule reboot', request, '', true);
-    } else if (key === 'postpone') {
-      review('Postpone · ' + host, 'Skip the current appointment. Wait for the next eligible maintenance window.', 'Postpone', request);
+    } else if (key === 'cancel') {
+      body.confirm = 'CANCEL_REBOOT';
+      review('Cancel one-time reboot?', names + '\n\nThe reboot requirement stays visible. Automatic patch jobs keep their own schedules.',
+        'Cancel one-time reboot', request);
     } else {
-      review('Restore schedule · ' + host, 'Remove the one-time change. The saved schedule may allow a restart now.', 'Restore schedule', request);
+      const item = items[0];
+      const single = {path:'/'+encodeURIComponent(item.id),body:{action:key,revision:data.revision,jobs:item.jobs}};
+      if (key === 'postpone') {
+        review('Postpone · ' + names, 'Skip the current appointment. Wait for the next eligible maintenance window.', 'Postpone', single);
+      } else {
+        review('Restore schedule · ' + names, 'Remove the one-time change. The saved schedule may allow a restart now.', 'Restore schedule', single);
+      }
     }
   }
-  function entry(item) {
-    const node = el('div',null,'rb-entry rb-line');
-    const info = el('div');
-    info.append(el('strong',item.name + ' · ' + item.cves.join(', ')),
-      el('span',windowText(item),item.missed ? 'status-error' : 'status-warn'));
-    info.append(el('small',[!item.online && 'Offline',item.missed && 'Missed window',
-      item.start && !item.queued && item.reason, ...item.packages.slice(0,3),
-      item.packages.length > 3 && '+' + (item.packages.length - 3)].filter(Boolean).join(' · ')));
-    node.append(info);
-    if (!item.queued && !['Paused','Host not selected'].includes(item.reason)) {
-      const row = el('span',null,'rb-line');
-      for (const [key,label] of [['now','Reboot now…'],['at','Reschedule…'],['postpone','Postpone…'],['reset','Restore schedule…']]) {
-        if ((key==='reset' && !item.override) || (key==='postpone' && !item.end)) continue;
-        const b = button(label, () => action(item,key));
-        b.dataset.action = key;
-        b.disabled = key==='now' && !item.online;
-        row.append(b);
-      }
-      node.append(row);
+  const eligible = i => !i.queued && !i.blocked && !['Paused','Host not selected'].includes(i.reason);
+  const chosen = () => selectable.filter(i=>selection.has(i.id));
+  function updateSelection() {
+    const picked = chosen();
+    const count = picked.length;
+    by('bulk').hidden = !selectable.length;
+    by('selected').textContent = count + ' selected' + (count > 250 ? ' · Maximum 250' : '');
+    by('all').checked = count > 0 && count === selectable.length;
+    by('all').indeterminate = count > 0 && count < selectable.length;
+    by('schedule').disabled = !count || count > 250;
+    by('now').disabled = by('schedule').disabled || picked.some(i=>!i.online);
+  }
+  by('all').onchange = () => {
+    for (const box of by('list').querySelectorAll('input[type=checkbox]')) {
+      box.checked = by('all').checked;
+      if (box.checked) selection.add(box.value); else selection.delete(box.value);
     }
+    updateSelection();
+  };
+  by('now').onclick = () => action(chosen(),'now');
+  by('schedule').onclick = () => action(chosen(),'at');
+  function entry(item, bulk=false) {
+    const node = el('div',null,'rb-entry rb-line');
+    const info = el('div',null,'rb-info');
+    const cves = item.cves || item.unscheduled_cves || [];
+    if (bulk && eligible(item)) {
+      const label = el('label');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.value = item.id;
+      box.setAttribute('aria-label','Select ' + item.name);
+      box.checked = selection.has(item.id);
+      box.onchange = () => {
+        if (box.checked) selection.add(item.id); else selection.delete(item.id);
+        updateSelection();
+      };
+      label.append(box);
+      node.append(label);
+    }
+    const status = !item.jobs ? 'Reboot required · No automatic reboot scheduled' :
+      item.reason==='Reboot now' ? 'Immediate restart requested · Expires ' + stamp(item.end) + ' ' + zone() :
+      item.queued ? item.reason : item.start ? item.reason+' · '+windowText(item) : item.reason;
+    info.append(el('strong',[item.name,...cves].join(' · ')),
+      el('span',status,item.missed ? 'status-error' : 'status-warn'));
+    info.append(el('small',[item.ip || item.id, !item.online && 'Offline',item.missed && 'Missed window',
+      item.blocked && 'Blocked by update management mode',item.checking && 'Checking reboot requirement…',
+      item.one_time && 'One-time request', ...(item.packages || []).slice(0,3),
+      item.packages?.length > 3 && '+' + (item.packages.length - 3)].filter(Boolean).join(' · ')));
+    if (item.last_request_error) info.append(el('span',item.last_request_error,'status-error'));
+    node.append(info);
+    const row = el('span',null,'rb-line');
+    function add(key,label) {
+      const b = button(label, () => action([item],key));
+      b.dataset.action = key;
+      b.disabled = key==='now' && !item.online;
+      row.append(b);
+    }
+    if (eligible(item)) {
+      add('now','Reboot now…');
+      add('at',item.jobs ? 'Reschedule…' : 'Schedule reboot…');
+      if (item.end && !item.one_time) add('postpone','Postpone…');
+      if (item.override && !item.one_time) add('reset','Restore schedule…');
+    }
+    if (item.one_time && !item.queued) add('cancel','Cancel one-time reboot…');
+    if (row.children.length) node.append(row);
     return node;
   }
   function result(item) {
@@ -134,9 +210,11 @@
     const root = by('host');
     const item = data?.items.find(i => i.id === agent);
     const latest = data?.recent.find(i => i.id === agent);
-    root.hidden = !enabled || !(item || latest);
+    const manual = data?.hosts.find(h=>h.id === agent && h.required);
+    root.hidden = !enabled || !(item || manual || latest);
     root.replaceChildren();
     if (item) root.append(el('strong','Reboot schedule'),entry(item));
+    else if (manual) root.append(el('strong','Reboot schedule'),entry(manual));
     else if (latest) root.append(result(latest));
   }
   function render() {
@@ -144,23 +222,28 @@
     const upcoming = items.filter(i=>i.start && !i.queued).sort((a,b)=>a.start.localeCompare(b.start));
     const missed = items.filter(i=>i.missed).map(i=>i.name);
     const waiting = new Set([...hosts.filter(h=>h.required).map(h=>h.id),...items.map(i=>i.id)]);
-    const manual = [...waiting].filter(id=>!items.some(i=>i.id===id)).map(id=>hosts.find(h=>h.id===id).name);
+    const scheduled = new Set(items.map(i => i.id));
+    const manual = hosts.filter(h => h.required && !scheduled.has(h.id));
     const summary = by('dashboard');
     const group = el('div');
     group.append(el('strong','Reboots required · ' + waiting.size),
       el('div',upcoming.length ? 'Next window · ' + upcoming[0].name + ' · ' + windowText(upcoming[0]) : 'No upcoming reboot window','status-muted'));
     if (missed.length) group.append(el('div','Missed window · '+missed.join(', '),'status-error'));
-    if (manual.length) group.append(el('div','No automatic job · '+manual.join(', '),'status-warn'));
+    if (manual.length) group.append(el('div','No automatic job · '+manual.map(h=>h.name).join(', '),'status-warn'));
     summary.replaceChildren(group,button('Scheduled reboots',()=>open(false)));
     summary.hidden = false;
     by('panel').hidden = false;
-    by('count').textContent = items.length + ' pending · ' + missed.length + ' missed';
+    by('count').textContent = items.length + ' pending · ' + missed.length + ' missed' + (manual.length ? ' · ' + manual.length + ' unscheduled' : '');
     const mode = cfg.mode === 'custom' ? cfg.start+'–'+cfg.end+' '+cfg.zone+' · '+cfg.hosts.length+' selected · max '+cfg.parallel+' at once'
       : cfg.mode === 'paused' ? 'Automatic reboots paused' : 'Follow patch windows · ' + (data.guard || data.night+' '+data.zone+' · 2 hours for watch and policy jobs');
-    by('summary').textContent = [mode, data.guard && 'Global limit '+data.guard, cfg.critical ? 'Immediate critical reboots ON' : 'Immediate critical reboots OFF'].filter(Boolean).join(' · ');
-    by('list').replaceChildren(...items.map(entry));
-    if (!items.length) by('list').append(el('p','No pending automatic reboots.'));
-    if (manual.length) by('list').append(el('p','No automatic job · '+manual.join(', ')));
+    by('summary').textContent = [mode, data.guard && 'Global limit '+data.guard, cfg.critical ? 'Immediate restart after future critical updates ON' : 'Immediate restart after future critical updates OFF'].filter(Boolean).join(' · ');
+    const rows = [...items,...manual];
+    selectable = rows.filter(eligible);
+    const ids = new Set(selectable.map(i=>i.id));
+    for (const id of selection) if (!ids.has(id)) selection.delete(id);
+    by('list').replaceChildren(...rows.map(i=>entry(i,true)));
+    updateSelection();
+    if (!items.length && !manual.length) by('list').append(el('p','No pending automatic reboots.'));
     by('history').replaceChildren(...recent.map(result));
     if (!recent.length) by('history').append(el('p','No completed reboots in the last 24 hours.'));
     renderHost();
@@ -197,11 +280,14 @@
     ++seq;
     by('save').disabled = by('confirm').disabled = true;
     try {
-      await api(path,{method:path?'POST':'PUT',headers:{'Content-Type':'application/json','X-CSRF-Token':window.getCookie('fleet_csrf')},body:JSON.stringify(body)});
+      await api(path,{method:body.action?'POST':'PUT',headers:{'Content-Type':'application/json','X-CSRF-Token':window.getCookie('fleet_csrf')},body:JSON.stringify(body)});
       if (dialog.open) dialog.close();
-      if (!path) dirty = false;
+      if (!body.action) dirty = false;
+      else selection.clear();
       lastRender = '';
-      feedback(path?'Reboot schedule updated.':'Reboot settings saved.');
+      feedback(!body.action ? 'Reboot settings saved. Unscheduled hosts remain unscheduled.' :
+        body.action==='now' ? 'Immediate restart requested. Waiting for host checks and verification.' :
+        body.action==='cancel' ? 'One-time request canceled.' : 'Reboot schedule updated.');
     } catch(e) {
       if (dialog.open) by('error').textContent = e.message;
       else feedback(e.message,true);
@@ -240,16 +326,25 @@
     if (!config.critical) return submit({path:'',body});
     const names = data.hosts.filter(h=>config.hosts.includes(h.id)).map(h=>h.name+' ('+(h.ip||h.id)+')');
     body.confirm = 'IMMEDIATE_CRITICAL_REBOOT';
-    review('Allow immediate reboots?', 'After a new critical fix, the following hosts can restart IMMEDIATELY without waiting for a reboot window. Active connections and services will be interrupted. '+names.join(', '),
-      'Allow immediate reboots', {path:'',body},'I authorize immediate restarts on these hosts without another prompt.');
+    review('Enable automatic reboots for future critical updates?', 'Saving this permission does not reboot any host now or schedule unscheduled hosts. After a new critical fix, the following hosts can restart IMMEDIATELY without waiting for a reboot window. Active connections and services will be interrupted. '+names.join(', '),
+      'Enable for future updates', {path:'',body},'I authorize immediate restarts on these hosts without another prompt.');
   };
   by('ack').onchange = () => {by('confirm').disabled = !by('ack').checked;};
   by('cancel').onclick = () => dialog.close();
   by('confirmation').onsubmit = event => {
     event.preventDefault();
-    if (pending.body.action==='at') {
+    if (!by('picker').hidden && by('when').value==='window') {
+      pending.body.action = 'window';
+      pending.body.at = pending.window.start;
+    } else if (!by('picker').hidden) {
+      pending.body.action = 'at';
       const date = new Date(by('at').value);
       if (!(date > new Date())) {by('error').textContent='Choose a future time.'; return;}
+      const local = d => new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+      const later = new Date(+date+3600000);
+      if (local(date)!==by('at').value || local(later)===by('at').value) {
+        by('error').textContent='Choose an unambiguous time outside the clock change.'; return;
+      }
       pending.body.at = date.toISOString();
     }
     submit(pending);
@@ -265,6 +360,7 @@
       ++seq;
       if (dialog.open) dialog.close();
       for (const id of ['panel','dashboard','host']) by(id).hidden=true;
+      selection.clear(); selectable=[];
       dirty=false; data=null; lastRender='';
     }
   }};

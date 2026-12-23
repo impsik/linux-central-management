@@ -275,3 +275,66 @@ def test_watch_current_inventory_and_fix_boundary(case):
     pkg.version = "3"
     assert packages() == []
     assert not watch_overview(c.db, c.admin)["items"]
+
+
+@pytest.mark.parametrize("legacy,queued", [(False, False), (False, True), (True, False), (True, True)])
+def test_installed_patch_keeps_reboot_after_removal_and_notify_replacement(case, legacy, queued):
+    from app.routers.reboots import overview
+    from app.services.cve_maintenance import queue_cve_maintenance_reboots
+    c = case
+    watch = create(c)
+    patch, run = probe(c, watch, "available")
+    if legacy:
+        patch.payload = {k: v for k, v in patch.payload.items() if k != "watch_reboot_owner_id"}
+    run.status = "success"
+    run.finished_at = c.now
+    run.result = {"outcome": "applied", "reboot_boot_id": "boot", "maintenance_reboot": {"status": "pending"}}
+    start = datetime(2026, 12, 14, 0, 30, tzinfo=timezone.utc)
+    c.host.last_seen = start
+    c.db.commit()
+    if queued:
+        [(aid, reboot)] = queue_cve_maintenance_reboots(c.db, start)
+    c.api.manage(watch.id, "pause", None, c.db, c.admin)
+    assert not c.worker.claim_allowed(c.db, patch, "a", start)
+    c.api.manage(watch.id, "delete", None, c.db, c.admin)
+    assert overview(c.db, c.admin)["items"][0]["jobs"] == [patch.job_key]
+    replacement = create(c, mode="notify")
+    if not queued:
+        assert not queue_cve_maintenance_reboots(c.db, c.now + timedelta(minutes=2))
+        [(aid, reboot)] = queue_cve_maintenance_reboots(c.db, start)
+    assert aid == "a"
+    assert c.worker.claim_allowed(c.db, reboot.job, aid, start)
+    assert not c.worker.claim_allowed(c.db, reboot.job, aid, start + timedelta(hours=2))
+    assert not queue_cve_maintenance_reboots(c.db, start)
+    c.policy.excluded_cves = [replacement.cve]
+    assert not c.worker.claim_allowed(c.db, reboot.job, aid, start)
+    c.policy.excluded_cves = []
+    c.admin.is_active = False
+    assert not c.worker.claim_allowed(c.db, reboot.job, aid, start)
+
+
+def test_canceled_reboot_is_visible_but_never_restored_by_watch(case):
+    from app.routers.reboots import overview
+    from app.services.cve_maintenance import queue_cve_maintenance_reboots
+    c = case
+    watch = create(c)
+    patch, run = probe(c, watch, "available")
+    run.status = "success"
+    run.finished_at = c.now
+    run.result = {"outcome": "applied", "reboot_boot_id": "boot", "maintenance_reboot": {"status": "canceled"}}
+    c.host.reboot_required = True
+    c.host.reboot_required_since = c.now - timedelta(seconds=1)
+    c.db.commit()
+    c.api.manage(watch.id, "delete", None, c.db, c.admin)
+    replacement = create(c, mode="notify")
+    start = datetime(2026, 12, 14, 0, 30, tzinfo=timezone.utc)
+    c.host.last_seen = start
+    c.db.commit()
+    assert not queue_cve_maintenance_reboots(c.db, start)
+    data = overview(c.db, c.admin)
+    assert not data["items"]
+    assert data["hosts"][0]["unscheduled_cves"] == [replacement.cve]
+    c.host.reboot_required_since = start
+    c.db.commit()
+    assert "unscheduled_cves" not in overview(c.db, c.admin)["hosts"][0]
+    assert run.result["maintenance_reboot"]["status"] == "canceled"

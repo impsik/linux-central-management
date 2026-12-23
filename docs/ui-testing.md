@@ -56,6 +56,10 @@ Open `~/.local/state/linux-guardian/selenium/automatic/latest/results.txt` for t
 Run `bash scripts/test-portal-ui.sh -k reboot_windows` on the configured Brave workstation.
 The tests use disposable portal instances and a synthetic pending kernel patch. They check
 team selection, cancellation, explicit immediate permission, postponement and rescheduling.
+Two simulated hosts exercise bulk confirmation, reboot probes and dispatch at the next
+window. The tests advance the scheduler clock and submit agent events to check boot
+and service verification. A separate case checks that immediate permission applies
+only after a new critical fix.
 No automatic browser test should restart a live server. For an approved live check, use a
 test host with a pending verified patch, select only that host and name services known to
 be active. Compare boot ID and kernel before and after the window, confirm service health

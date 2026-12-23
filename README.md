@@ -162,8 +162,25 @@ a new boot and checks the affected services before reporting completion.
 Automatic reboot verification requires an updated agent. Use **Dry run** or
 **Disabled** to cancel pending work created by the automatic policy.
 
-**Automation → Scheduled reboots** shows pending restarts, missed windows and
-verification results. Expand **Reboot maintenance windows** to choose weekdays,
+**Automation → Scheduled reboots** distinguishes a host that needs a restart
+from a host with a scheduled job. Use the buttons on a host or select several
+hosts to act on them together.
+
+- **Reboot now** requires a separate confirmation and requests a restart as
+  soon as checks pass. The request expires after 15 minutes.
+- **Schedule reboot** offers the next eligible maintenance window or a specific
+  date and time in your browser's time zone. A specific time opens a 15-minute
+  start window. Cancel a one-time request before dispatch to leave the host
+  unscheduled. An existing automatic job has its own **Restore schedule** action.
+- **Automatic reboot policy** controls follow-up jobs after managed updates.
+  Saving it leaves unscheduled hosts unscheduled. Pausing automation leaves
+  explicitly requested one-time reboots in place.
+
+For a new one-time request the portal asks the agent for the reboot requirement
+and boot ID. If the machine has already restarted, the agent checks the new
+boot without restarting it again. Global maintenance limits still apply.
+
+Expand **Automatic reboot policy** to choose weekdays,
 local hours, a time zone, approved hosts, concurrency and additional systemd
 services. Team selection captures the current members. Only selected hosts
 restart in custom mode. Existing installations follow their patch windows

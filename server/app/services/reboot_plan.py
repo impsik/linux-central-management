@@ -101,7 +101,7 @@ def _guard(begin, end):
 
 
 def _inherited(policy, job, now):
-    if not job.payload.get("watch_id") and job.payload.get("policy_revision") is None:
+    if job is not None and not job.payload.get("watch_id") and job.payload.get("policy_revision") is None:
         end = datetime.fromtimestamp(job.payload["run_before_unix"], timezone.utc)
         yield end - PICKUP_WINDOW, end
     elif settings.maintenance_window_enabled:
@@ -119,7 +119,43 @@ def _inherited(policy, job, now):
             yield begin, begin + PICKUP_WINDOW
 
 
+def next_reboot_window(policy, now):
+    """First future opening, never the remainder of an already open window."""
+    plan = policy.reboot_plan or {}
+    if plan.get("mode") == "paused":
+        return None
+    if plan.get("mode") == "custom":
+        windows = _windows(plan, now)
+    elif settings.maintenance_window_enabled:
+        # Step out of the current guard before asking for the next opening.
+        after = (maintenance_window_end(now) or now) + timedelta(seconds=1)
+        begin = next_maintenance_window_start(after)
+        if not begin:
+            return None
+        windows = [(utc(begin), maintenance_window_end(begin))]
+    else:
+        windows = _inherited(policy, None, now)
+    for begin, end in windows:
+        span = _guard(begin, end)
+        if span and span[0] > now:
+            return {"start": span[0], "end": span[1]}
+    return None
+
+
+def one_time_slot(override, now):
+    start = datetime.fromisoformat(override["at"])
+    end = datetime.fromisoformat(override["end"]) if override.get("end") else start + IMMEDIATE_LIMIT
+    span = _guard(start, end)
+    if not span or span[0] != start or span[1] < now + MIN_REBOOT_TIME:
+        return {"reason": "One-time window missed", "missed": True}
+    reason = {"now": "Reboot now", "window": "Next maintenance window", "at": "Rescheduled"}
+    return {"start": start, "end": span[1], "reason": reason[override["kind"]], "missed": False}
+
+
 def appointment(policy, job, run, now):
+    if job.job_type == "check-reboot":
+        # Explicit admin action. A paused automatic policy does not disable manual control.
+        return one_time_slot(run.result["maintenance_reboot"]["override"], now)
     slot = _appointment(policy, job, run, now)
     if slot.get("end") and not job.payload.get("watch_id") and job.payload.get("policy_revision") is None:
         # A standalone cron has a hard end time even under a custom schedule.
@@ -140,13 +176,8 @@ def _appointment(policy, job, run, now):
     finished = utc(run.finished_at or now)
     since = max(finished, datetime.fromisoformat(plan["saved"]) if plan.get("saved") else finished)
     missed = False
-    if override and override["kind"] in ("now", "at"):
-        start = datetime.fromisoformat(override["at"])
-        span = _guard(start, start + IMMEDIATE_LIMIT)
-        if not span or span[1] < now + MIN_REBOOT_TIME:
-            return {"reason": "One-time window missed", "missed": True}
-        return {"start": span[0], "end": span[1], "reason": "Reboot now" if override["kind"] == "now" else "Rescheduled",
-                "missed": False}
+    if override and override["kind"] in ("now", "at", "window"):
+        return one_time_slot(override, now)
     if override:
         since = max(since, datetime.fromisoformat(override["at"]))
     elif (mode == "custom" and plan["critical"] and job.job_type == "cve-auto-patch"
