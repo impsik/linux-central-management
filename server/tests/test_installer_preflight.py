@@ -273,6 +273,8 @@ ensure_repo() { :; }
 prepare_https() { :; }
 sudo_cmd() { case "$1" in base64) printf certificate;; *) return 0;; esac; }
 docker_compose() { :; }
+progress_step() { echo "step-$1" >> "$trace"; }
+prepare_server_image() { echo image-check >> "$trace"; }
 installation_fingerprint() { printf test-fingerprint; }
 sync_postgres_password() { :; }
 wait_for_health() { return 0; }
@@ -293,6 +295,8 @@ main
         assert 'UPDATE_AGENTS=false' in progress
     prompts = trace.read_text()
     assert prompts.index('checked') < prompts.index('installed')
+    assert prompts.count('image-check') == 1
+    assert prompts.index('image-check') < prompts.index('step-db')
     assert 'Internal CA certificate path' not in prompts
     assert 'Fleet server IPv4 address' not in prompts
     assert 'First managed host' not in prompts
@@ -303,7 +307,7 @@ main
     assert 'Rotate' not in prompts
     env = (app / 'deploy/docker/.env').read_text()
     if existing:
-        assert 'backup' in prompts
+        assert prompts.index('backup') < prompts.index('image-check') < prompts.index('step-config')
         assert 'HIGH_RISK_APPROVAL_ENABLED=false\n' in env
         assert 'HIGH_RISK_APPROVAL_ACTIONS=reboot,dist-upgrade\n' in env
         assert 'Admin username' not in prompts
@@ -461,6 +465,7 @@ fleet_ca_cert=/etc/fleet-pki/ca.crt
 postgres_password=secret
 installation_fingerprint() { printf '%s' "$new_fingerprint"; }
 wait_for_health() { [ "$health" = true ]; }
+prepare_server_image() { echo DOCKER:checked; }
 docker_compose() { printf 'DOCKER:%s\n' "$*"; }
 sync_postgres_password() { :; }
 start_server_stack
@@ -480,6 +485,7 @@ APP_DIR="$2"
 resume_file="$APP_DIR/progress"
 resume=false
 installation_fingerprint() { printf new; }
+prepare_server_image() { :; }
 docker_compose() { return 42; }
 start_server_stack
 ''', 'sh', str(installer), str(tmp_path)], capture_output=True, text=True, timeout=10)
@@ -811,12 +817,13 @@ APP_DIR="$PWD"
 resume_file="$PWD/progress"
 resume=false
 installation_fingerprint() { printf build; }
+image_docker() { :; }
 docker_compose() { echo "$*" >> "$APP_DIR/ops"; return 35; }
 sync_postgres_password() { echo rotation >> "$APP_DIR/ops"; }
 start_server_stack
 ''')
     assert result.returncode == 35, result.stderr
-    assert (tmp_path / 'ops').read_text() == 'build server\n'
+    assert (tmp_path / 'ops').read_text() == '-f docker-compose.yml -f - build server\n'
 
 
 def test_doctor_only_reports_counts_not_private_configuration(installer, tmp_path):
@@ -891,3 +898,61 @@ main --version v2.0.1
     assert version.read_text().strip() == '2.0.1'
     assert version.stat().st_mode & 0o777 == 0o644
     assert (tmp_path / 'install.install-progress').stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize('probe_status', [0, 17])
+def test_candidate_must_start_before_live_changes(installer, tmp_path, probe_status):
+    (tmp_path / 'deploy/docker').mkdir(parents=True)
+    (tmp_path / 'VERSION').write_text('2.9.3\n')
+    result = shell(installer, tmp_path, r'''
+APP_DIR=$PWD
+resume=true
+resume_file=$PWD/state
+FLEET_INSTALL_LOG=$PWD/install.log
+probe_status=$1
+recovery_point=backup
+rollback_armed=true
+postgres_password=not-for-probe
+installation_fingerprint() { echo new; }
+recover_portal() { echo recovery >> "$APP_DIR/ops"; }
+sync_postgres_password() { echo rotate >> "$APP_DIR/ops"; }
+random_hex() { printf abcdef; }
+image_docker() {
+  echo "$*" >> "$APP_DIR/ops"
+  if [ "$2" = inspect ]; then echo sha256:tester; fi
+}
+docker_compose() {
+  echo "$*" >> "$APP_DIR/ops"
+  case "$1" in
+    -f) cat > "$APP_DIR/build.yml" ;;
+    config) echo '{"name":"example","services":{"server":{},"feed-worker":{"image":"example-server"}}}' ;;
+    -p)
+      cp check.yml "$APP_DIR/probe.yml"
+      echo "$PWD" > "$APP_DIR/probe-path"
+      if [ "$5" = up ]; then return "$probe_status"; fi ;;
+  esac
+}
+trap install_exit_hint EXIT
+start_server_stack
+''', str(probe_status))
+    assert result.returncode == probe_status, result.stderr
+    ops = (tmp_path / 'ops').read_text()
+    assert 'image: "guardian-candidate:abcdef"' in (tmp_path / 'build.yml').read_text()
+    probe = (tmp_path / 'probe.yml').read_text()
+    assert 'image: "sha256:tester"' in probe and 'EXPECTED_RELEASE: "2.9.3"' in probe
+    assert 'internal: true' in probe and 'tmpfs:' in probe
+    assert 'FLEET_TELEMETRY_ENABLED: "false"' in probe
+    assert all(term not in probe for term in ('not-for-probe', 'env_file:', 'ports:', 'volumes:'))
+    assert "get('/health')" in probe and "get('/login')" in probe
+    assert not Path((tmp_path / 'probe-path').read_text().strip()).exists()
+    check = '-p guardian-check-abcdef -f check.yml '
+    assert ops.index(check + 'up -d --no-build --wait') < ops.index(check + 'down --volumes')
+    assert 'image rm guardian-candidate:abcdef' in ops
+    if probe_status:
+        assert all(term not in ops for term in ('image tag', 'up -d db', 'rotate', 'remove-orphans', 'recovery'))
+        assert 'STAGE=image-check' in (tmp_path / 'state').read_text()
+        assert 'STACK_FINGERPRINT' not in (tmp_path / 'state').read_text()
+    else:
+        assert (ops.index(check + 'down') < ops.index('image tag sha256:tester example-server')
+                < ops.index('up -d db') < ops.index('rotate') < ops.index('up -d --no-build --remove-orphans'))
+        assert 'STACK_FINGERPRINT=new' in (tmp_path / 'state').read_text()

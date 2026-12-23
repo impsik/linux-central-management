@@ -17,12 +17,18 @@ start_server_stack() {
     info "Resuming: unchanged Master is healthy; skipping Docker rebuild"
     return
   fi
+  if [ "${1:-false}" != true ]; then
+    # Failed probes must never invoke recover_portal (which stops the live server).
+    restore_on_failure="${rollback_armed:-false}"
+    rollback_armed=false
+    record_install_stage "image-check"
+    prepare_server_image
+    rollback_armed="$restore_on_failure"
+  fi
   record_install_stage "server-start"
   info "Starting server with Docker Compose"
   (
     cd "$APP_DIR/deploy/docker"
-    # Do not rotate credentials under a running server during a long build.
-    run_logged "Building application" docker_compose build server
     progress_step db
     run_logged "Starting database" docker_compose up -d db
     if [ "${bundled_db:-true}" = true ]; then sync_postgres_password "$postgres_password"; fi
@@ -44,6 +50,7 @@ install_exit_hint() {
       set_env_value "$resume_file" STACK_FINGERPRINT ""
     fi
     case "$(get_env_value "$resume_file" STAGE)" in
+      image-check) warn "Candidate image failed verification. The live services were not replaced. Check the build and startup logs." ;;
       server-start|server-health) warn "Check Docker disk space, Compose logs and proxy availability." ;;
       OS-packages) warn "Check enabled repositories, package locks and internet access." ;;
       backup) warn "Check database availability, backup space and recovery key permissions." ;;
