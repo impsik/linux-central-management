@@ -3,6 +3,7 @@
 import os
 import socket
 import sys
+import time
 
 import uvicorn
 from cryptography.fernet import Fernet
@@ -28,11 +29,13 @@ def _busy_bind(_request, _controls):
 
 
 def run(scenario, ldap_port):
-    os.environ.update(DATABASE_URL="sqlite+pysqlite:///:memory:", MFA_ENCRYPTION_KEY=Fernet.generate_key().decode())
+    # Concurrent requests need separate connections in the disposable portal.
+    database = "sqlite+pysqlite:////tmp/guardian-ad-fixture.sqlite3" if scenario == "success" else "sqlite+pysqlite:///:memory:"
+    os.environ.update(DATABASE_URL=database, MFA_ENCRYPTION_KEY=Fernet.generate_key().decode())
 
     from app.app_factory import create_app
     from app.db import SessionLocal, engine
-    from app.models import AppAuthSettings, Base
+    from app.models import AppAuthSettings, AppUser, Base
     from app.services import ad_auth
 
     Base.metadata.create_all(engine)
@@ -42,6 +45,8 @@ def run(scenario, ldap_port):
             ad_base_dn=BASE_DN, ad_bind_dn=BIND_DN, ad_user_filter="(uid={username})", ad_role="readonly",
             ad_bind_password_enc=ad_auth.encrypt_password(BIND_PASSWORD),
         ))
+        if scenario == "success":
+            db.add(AppUser(username="selenium-ad", auth_provider="ad", role="readonly", password_hash=""))
         db.commit()
 
     binds = []
@@ -51,7 +56,7 @@ def run(scenario, ldap_port):
         user_bind_attempted = any(entry["phase"] == "user" for entry in binds)
         # A retry can reach the simulated directory after an actual socket-open failure.
         retry = scenario == "transient" and user_bind_attempted
-        use_mock_directory = lookup or scenario in {"invalid-password", "busy"} or retry
+        use_mock_directory = lookup or scenario in {"invalid-password", "busy", "success"} or retry
         if use_mock_directory:
             options["client_strategy"] = MOCK_SYNC
         conn = Connection(server, **options)
@@ -65,6 +70,9 @@ def run(scenario, ldap_port):
         def record_bind(**kwargs):
             entry = {"phase": "lookup" if lookup else "user"}
             try:
+                # Preserve realistic overlap for the simultaneous browser requests.
+                if scenario == "success" and not lookup:
+                    time.sleep(0.25)
                 result = bind(**kwargs)
                 entry["result"] = (conn.result or {}).get("result")
                 return result
@@ -90,7 +98,7 @@ def run(scenario, ldap_port):
 
 if __name__ == "__main__":
     scenario = sys.argv[1]
-    if scenario not in {"invalid-password", "unavailable", "transient", "busy"}:
+    if scenario not in {"invalid-password", "unavailable", "transient", "busy", "success"}:
         raise SystemExit("Unknown LDAP fixture scenario")
     with socket.socket() as unused_ldap:
         # Real LDAP connections to this reserved port fail because it is not listening.

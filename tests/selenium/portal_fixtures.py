@@ -1,6 +1,7 @@
 """Run inside the disposable test portal's server container."""
 
 import json
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -189,6 +190,10 @@ def remove(db, prefix):
 
 def main():
     request = json.load(sys.stdin)
+    lab = os.environ.get("SELENIUM_LAB", "")
+    if (not re.fullmatch("gqa[a-f0-9]{10}", lab) or request.get("lab") != lab
+            or settings.fleet_telemetry_enabled or not settings.database_url.endswith("/selenium")):
+        raise RuntimeError("Only a disposable Selenium database may receive test data.")
     prefix = request["prefix"]
     if not re.fullmatch(r"gqa-[0-9a-f]{12}", prefix):
         raise ValueError("Invalid test prefix")

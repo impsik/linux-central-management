@@ -41,8 +41,8 @@ with SessionLocal.begin() as db:
 
 
 @pytest.fixture
-def visibility_page(portal_ssh):
-    with isolated_portal(portal_ssh, "performance_portal.py") as (url, execute):
+def visibility_page(lab_server):
+    with isolated_portal(lab_server, "performance_portal.py") as (url, execute):
         execute("python", "-c", SEED)
         password, secret = execute("cat", "/tmp/selenium-login").splitlines()
         with brave() as (browser, downloads):

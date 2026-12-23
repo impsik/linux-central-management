@@ -1,11 +1,25 @@
 import json
-import os
+from contextlib import contextmanager
 from datetime import datetime, timezone
-
-import pytest
+from pathlib import Path
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as ec
+
+from conftest import Portal, brave, sign_in
+from isolated_portal import isolated_portal
+
+
+@contextmanager
+def policy_page(lab_server, scenario):
+    seed = Path(__file__).with_name("policy_scenario.py").read_text()
+    with isolated_portal(lab_server, "performance_portal.py") as (url, execute):
+        execute("python", "-c", seed, scenario)
+        password, secret = execute("cat", "/tmp/selenium-login").splitlines()
+        with brave() as (browser, downloads):
+            page = Portal(browser, url, "192.0.2.41", downloads)
+            sign_in(page, "performance-test", password, "local", totp_secret=secret)
+            yield page, lambda: execute("python", "-c", seed, "scan")
 
 
 def test_cve_policy_is_admin_only_and_exports_report(open_role_portal):
@@ -102,12 +116,9 @@ def test_cve_policy_host_choices_are_clear_and_exclusive(open_role_portal):
         assert page.get("/cve-patch-policy")["body"]["config"] == config
 
 
-def test_cve_policy_dry_run_previews_real_host(open_role_portal):
-    hostname = os.environ.get("GUARDIAN_UI_CVE_PREVIEW_HOST")
-    if not hostname:
-        pytest.skip("Set GUARDIAN_UI_CVE_PREVIEW_HOST to a test host with known available fixes.")
-
-    with open_role_portal("admin") as page:
+def test_cve_policy_dry_run_previews_rpm_host(lab_server):
+    hostname = "rpm-preview"
+    with policy_page(lab_server, "preview") as (page, scan):
         page.nav("nav-cronjobs", "cronjobs-tab")
         page.visible("cve-cron-preview")
         baseline = page.get("/cve-patch-policy")["body"]
@@ -116,6 +127,8 @@ def test_cve_policy_dry_run_previews_real_host(open_role_portal):
         cron_ids = {row["id"] for row in page.get("/cronjobs")["body"]["items"]}
 
         page.click("cve-policy-scan")
+        page.wait(lambda _: page.get("/cve-patch-policy")["body"]["next_scan_at"] is None)
+        scan()
         page.text("cve-policy-feedback", "Scan report updated.", timeout=40)
         report = page.get("/cve-patch-policy")["body"]["report"]
         assert report["mode"] == "dry-run"
@@ -138,6 +151,7 @@ def test_cve_policy_dry_run_previews_real_host(open_role_portal):
 
         assert {row["id"] for row in page.get("/cronjobs")["body"]["items"]} == cron_ids
 
+
 def open_target_host(page, target):
     page.nav("nav-hosts", "hosts-table-tab")
     agent_id = target["agent_id"]
@@ -154,9 +168,7 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
         page.nav("nav-cronjobs", "cronjobs-tab")
         page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
         baseline = page.get("/cve-patch-policy")["body"]
-        target = next((host for host in baseline["hosts"] if host["hostname"] == "rhel10"), None)
-        if target is None:
-            pytest.skip("This scenario uses the enrolled rhel10 host.")
+        target = next(host for host in baseline["hosts"] if host["hostname"].endswith("-rpm"))
         agent_id = target["agent_id"]
 
         # Replay asynchronous results for the real host in Brave so the test
@@ -230,7 +242,7 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
         page.browser.execute_cdp_cmd("Emulation.clearDeviceMetricsOverride", {})
         page.browser.execute_script("window.cveProgressTest.phase = 'discovery'")
         page.text("cve-policy-feedback", "Waiting for host scan results")
-        assert "rhel10" in notice.text and notice.get_dom_attribute("data-state") == "busy"
+        assert target["hostname"] in notice.text and notice.get_dom_attribute("data-state") == "busy"
         page.browser.execute_script("window.cveProgressTest.phase = 'planned'")
         page.text("cve-policy-report", "1 immediate")
         assert notice.get_dom_attribute("data-state") == "success"
@@ -257,12 +269,9 @@ def test_cve_policy_save_refreshes_cron_and_host_progress(open_role_portal):
         assert panel.find_element(By.TAG_NAME, "progress").get_property("value") == 1
 
 
-def test_cve_progress_shows_real_rhel_host_jobs(open_role_portal):
-    hostname = os.environ.get("GUARDIAN_UI_CVE_PROGRESS_HOST")
-    if not hostname:
-        pytest.skip("Set GUARDIAN_UI_CVE_PROGRESS_HOST to a test host with active or recent CVE patch jobs.")
-
-    with open_role_portal("admin") as page:
+def test_cve_progress_shows_rpm_host_jobs(lab_server):
+    hostname = "rpm-preview"
+    with policy_page(lab_server, "warning") as (page, _):
         config = page.get("/cve-patch-policy")["body"]
         target = next(host for host in config["hosts"] if host["hostname"] == hostname)
         open_target_host(page, target)
@@ -284,12 +293,9 @@ def test_cve_progress_shows_real_rhel_host_jobs(open_role_portal):
         page.wait(ec.visibility_of_element_located(locator))
 
 
-def test_cve_progress_shows_real_install_with_warnings(open_role_portal):
-    job_id = os.environ.get("GUARDIAN_UI_CVE_WARNING_JOB")
-    if not job_id:
-        pytest.skip("Set GUARDIAN_UI_CVE_WARNING_JOB to a recent patch installed with a post-install warning.")
-
-    with open_role_portal("admin") as page:
+def test_cve_progress_shows_install_with_warnings(lab_server):
+    job_id = "warning-job"
+    with policy_page(lab_server, "warning") as (page, _):
         job = page.get(f"/jobs/{job_id}")["body"]
         agent_id = job["runs"][0]["agent_id"]
         target = next(host for host in page.get("/cve-patch-policy")["body"]["hosts"] if host["agent_id"] == agent_id)
@@ -319,16 +325,12 @@ def test_cve_progress_shows_real_install_with_warnings(open_role_portal):
         assert stderr["text"].startswith(f'CVE fix installed with warnings: {job["runs"][0]["error"]}\n')
         assert "Package manager output" in stderr["text"] and "Complete!" in stderr["text"]
 
-def test_cve_policy_and_cronjob_lists_filter_and_page_real_schedules(open_role_portal):
-    from datetime import datetime, timezone
 
+def test_cve_policy_and_cronjob_lists_filter_and_page_schedules(lab_server):
     from selenium.webdriver.support.ui import Select
 
-    hostname = os.environ.get("GUARDIAN_UI_CVE_REVIEW_HOST")
-    if not hostname:
-        pytest.skip("Set GUARDIAN_UI_CVE_REVIEW_HOST to a test host with scheduled CVE work.")
-
-    with open_role_portal("admin") as page:
+    hostname = "rpm-preview"
+    with policy_page(lab_server, "scheduled") as (page, _):
         page.nav("nav-cronjobs", "cronjobs-tab")
         report = page.get("/cve-patch-policy")["body"]
         assert report["config"]["mode"] == "apply"
@@ -444,6 +446,8 @@ def test_pause_and_bulk_review_policy_schedules(open_role_portal):
         page.click("cve-policy-refresh")
         page.text("cve-policy-pending", "17 scheduled")
         page.click("cron-refresh")
+        page.text("cron-list-summary", "1–15 of 18")
+        page.browser.execute_script("arguments[0].scrollIntoView({block: 'center'})", page.element("cron-review-absent"))
         page.click("cron-review-absent")
         page.text("cron-list-summary", "1–15 of 16")
         assert not page.browser.find_elements(By.CSS_SELECTOR, "#cronjobs-table [data-history-id]")

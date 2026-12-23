@@ -7,9 +7,11 @@ from selenium.webdriver.support.ui import Select
 
 def test_last_approval_pause_resume_and_automatic_rescan(open_role_portal):
     with open_role_portal("admin") as page:
-        page.nav("nav-cronjobs", "cronjobs-tab")
-        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
-        baseline = page.get("/cve-patch-policy")["body"]
+        # Navigation starts a policy request immediately. Install the fixture first
+        # so Reload cannot reuse an in-flight response from the real policy.
+        response = page.get("/cve-patch-policy")
+        assert response["status"] == 200
+        baseline = response["body"]
         page.browser.execute_script("""
             const data = arguments[0], original = window.fetch;
             const host = {agent_id: 'resume-fixture', hostname: 'resume-host'};
@@ -51,6 +53,9 @@ def test_last_approval_pause_resume_and_automatic_rescan(open_role_portal):
                 return original.call(this, input, options);
             };
         """, baseline)
+        page.nav("nav-cronjobs", "cronjobs-tab")
+        page.wait(ec.element_to_be_clickable((By.ID, "cve-policy-mode")))
+        page.text("cve-policy-decision-rows", "libtest.x86_64")
         page.click("cron-refresh")
         page.text("cve-policy-decision-rows", "libtest.x86_64")
         page.text("cronjobs-table", "CVE-2026-99991")

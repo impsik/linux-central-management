@@ -1,9 +1,10 @@
 import base64
+from contextlib import contextmanager
 import hashlib
 import hmac
-import os
-from contextlib import contextmanager
 import json
+from ipaddress import ip_address, ip_network
+import os
 from pathlib import Path
 import re
 import secrets
@@ -12,7 +13,7 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from lab import docker_ip, run, ssh_args
 
 import pytest
 from selenium import webdriver
@@ -21,6 +22,26 @@ from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as ec
 from selenium.webdriver.support.ui import WebDriverWait
+
+
+def _access_ssh_targets():
+    raw = os.environ.get("GUARDIAN_UI_ACCESS_HOSTS", "").strip()
+    targets = {}
+    for entry in raw.split(",") if raw else ():
+        destination = entry.strip()
+        user, _, host = destination.partition("@")
+        try:
+            ip = str(ip_address(host))
+        except ValueError as exc:
+            raise pytest.UsageError("GUARDIAN_UI_ACCESS_HOSTS must contain comma-separated user@IP destinations.") from exc
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", user) or ip in targets:
+            raise pytest.UsageError("GUARDIAN_UI_ACCESS_HOSTS requires valid SSH users and unique host IPs.")
+        targets[ip] = destination
+    return targets
+
+
+ACCESS_SSH_TARGETS = _access_ssh_targets()
+ANSIBLE_CHECK_PLAYBOOK = "host_access_check.yml"
 
 
 @dataclass
@@ -57,10 +78,16 @@ class Portal:
         self.click(nav)
         self.visible(panel)
 
+    def host_cell(self, ip):
+        query = f'//tbody[@id="hosts-table-body"]//td[contains(@class,"host-col-name")][.//*[normalize-space()="{ip}"]]'
+        return self.wait(ec.element_to_be_clickable((By.XPATH, query)), message=f"Host {ip}")
+
     def host(self):
         self.nav("nav-hosts", "hosts-table-tab")
-        query = f'//tbody[@id="hosts-table-body"]//td[contains(@class,"host-col-name")][.//*[normalize-space()="{self.host_ip}"]]'
-        self.wait(ec.element_to_be_clickable((By.XPATH, query)), message=f"Host {self.host_ip}").click()
+        # Other fixtures may push the enrolled guest onto a later page.
+        self.enter("host-search", self.host_ip)
+        self.text("hosts-visible-counter", "1-1 of 1 matching")
+        self.host_cell(self.host_ip).click()
         self.text("host-overview-ip", self.host_ip)
 
     def get(self, path):
@@ -85,10 +112,21 @@ def config():
     username = os.environ.get("GUARDIAN_UI_USER", "")
     password = os.environ.pop("GUARDIAN_UI_PASSWORD", "")
     host_ip = os.environ.get("GUARDIAN_UI_HOST_IP", "")
-    if not (url and username and password and host_ip):
-        pytest.exit("Set GUARDIAN_UI_URL, GUARDIAN_UI_USER, GUARDIAN_UI_PASSWORD and GUARDIAN_UI_HOST_IP.", returncode=2)
-    if urlsplit(url).scheme != "https" or not re.fullmatch(r"[0-9a-fA-F:.]+", host_ip):
-        pytest.exit("Use an HTTPS portal URL and a host IP address.", returncode=2)
+    server = os.environ.get("GUARDIAN_UI_LAB_SERVER", "")
+    network = os.environ.get("GUARDIAN_UI_LAB_NETWORK", "")
+    if not re.fullmatch(r"[a-f0-9]{64}", server) or not re.fullmatch("gqa[a-f0-9]{10}", network):
+        raise pytest.UsageError("Selenium requires a disposable lab. Use scripts/test-portal-ui.sh.")
+    info = json.loads(run("docker", "inspect", server))[0]
+    net = json.loads(run("docker", "network", "inspect", network))[0]
+    subnet = ip_network(net["IPAM"]["Config"][0]["Subnet"])
+    targets = {str(subnet[i]): "guardianqa@" + str(subnet[i]) for i in (111, 112, 113)}
+    if (not net["Internal"] or info["Config"]["Labels"].get("guardian.selenium") != network
+            or info["HostConfig"]["NetworkMode"] != network or info["Mounts"]
+            or info["Image"] != os.environ["GUARDIAN_UI_LAB_IMAGE"]
+            or url != f"https://{docker_ip(server)}:8000" or not username or not password
+            or ACCESS_SSH_TARGETS != targets or host_ip not in targets
+            or os.environ.get("GUARDIAN_UI_FIXTURE_SSH") != targets[host_ip]):
+        raise pytest.UsageError("Refusing Selenium targets outside this run's isolated lab.")
     return url, username, password, host_ip
 
 
@@ -209,16 +247,8 @@ def page(portal):
 
 
 @pytest.fixture(scope="session")
-def portal_ssh(config):
-    target = os.environ.get("GUARDIAN_UI_PORTAL_SSH")
-    if not target:
-        pytest.skip("Set GUARDIAN_UI_PORTAL_SSH to enable the isolated portal fixtures.")
-    url, _, _, _ = config
-    ssh = ["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=5", "--", target]
-    addresses = subprocess.check_output(ssh + ["hostname -I"], text=True).split()
-    assert urlsplit(url).hostname in addresses, "SSH fixture is on a different machine from the test portal"
-    directory = os.environ.get("GUARDIAN_UI_PORTAL_COMPOSE_DIR")
-    return ssh, shlex.quote(directory) if directory else '"$HOME/linux-central-management/deploy/docker"'
+def lab_server(config):
+    return os.environ["GUARDIAN_UI_LAB_SERVER"]
 
 
 @pytest.fixture(scope="module")
@@ -227,17 +257,16 @@ def role_totp_secrets():
 
 
 @pytest.fixture(scope="module")
-def portal_fixtures(portal_ssh, role_totp_secrets):
-    ssh, directory = portal_ssh
+def portal_fixtures(lab_server, role_totp_secrets):
     script = Path(__file__).with_name("portal_fixtures.py").read_text()
-    command = f"cd {directory} && sudo -n docker compose exec -T server python -c {shlex.quote(script)}"
+    command = ["docker", "exec", "-i", lab_server, "python", "-c", script]
     prefix = "gqa-" + secrets.token_hex(6)
     passwords = {role: secrets.token_urlsafe(32) for role in ("admin", "operator", "readonly")}
 
     def apply(action, **values):
         # Keep temporary credentials out of process arguments and pytest failure reports.
-        data = json.dumps({"prefix": prefix, "action": action, **values})
-        subprocess.run(ssh + [command], input=data, text=True, check=True, timeout=30)
+        data = json.dumps({"lab": os.environ["GUARDIAN_UI_LAB_NETWORK"], "prefix": prefix, "action": action, **values})
+        subprocess.run(command, input=data, text=True, check=True, timeout=30)
 
     apply("seed", passwords=passwords, totp_secrets=role_totp_secrets)
     try:
@@ -262,15 +291,12 @@ def open_role_portal(config, portal_fixtures, role_totp_secrets):
     return open_portal
 
 
-@pytest.fixture
-def linux_account(config):
-    target = os.environ.get("GUARDIAN_UI_FIXTURE_SSH")
-    if not target:
-        pytest.skip("Set GUARDIAN_UI_FIXTURE_SSH to exercise Lock and Unlock on a temporary Linux account.")
-    _, _, _, ip = config
-    ssh = ["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=5", "--", target]
+@contextmanager
+def temporary_linux_account(ip, target):
+    key = Path(os.environ["GUARDIAN_UI_LAB_KEY"])
+    ssh = ssh_args(key, key.with_name("known_hosts"), target)
     addresses = subprocess.check_output(ssh + ["hostname -I"], text=True).split()
-    assert ip in addresses, "SSH fixture is not on GUARDIAN_UI_HOST_IP"
+    assert ip in addresses, f"SSH fixture is not on the expected test host {ip}"
     username = "gqa_" + secrets.token_hex(7)
     password = secrets.token_urlsafe(32)
     name = shlex.quote(username)
@@ -291,15 +317,37 @@ def linux_account(config):
 
 
 @pytest.fixture
-def console_credentials(request):
-    username = os.environ.get("GUARDIAN_UI_CONSOLE_USER")
-    password = os.environ.pop("GUARDIAN_UI_CONSOLE_PASSWORD", None)
-    if username or password:
-        if not username or not password:
-            pytest.fail("Set both GUARDIAN_UI_CONSOLE_USER and GUARDIAN_UI_CONSOLE_PASSWORD.")
-        return username, password
-    username, password, _ = request.getfixturevalue("linux_account")
-    return username, password
+def linux_account(config):
+    target = os.environ.get("GUARDIAN_UI_FIXTURE_SSH")
+    with temporary_linux_account(config[3], target) as account:
+        yield account
+
+
+@pytest.fixture(scope="session")
+def access_host_ips(config):
+    return tuple(ACCESS_SSH_TARGETS) or (config[3],)
+
+
+@pytest.fixture(scope="session")
+def ansible_check_playbook():
+    return ANSIBLE_CHECK_PLAYBOOK
+
+
+@pytest.fixture(params=tuple(ACCESS_SSH_TARGETS.items()) or ((None, None),), ids=lambda host: host[0] or "primary")
+def console_target(request):
+    return request.param
+
+
+@pytest.fixture
+def console_page(page, console_target):
+    ip, _ = console_target
+    return Portal(page.browser, page.url, ip or page.host_ip, page.downloads)
+
+
+@pytest.fixture
+def console_credentials(config, console_target):
+    with temporary_linux_account(*console_target) as (username, password, _):
+        yield username, password
 
 
 @pytest.hookimpl(wrapper=True)

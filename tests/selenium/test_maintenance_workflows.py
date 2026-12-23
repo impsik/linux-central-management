@@ -113,6 +113,9 @@ def test_maintenance_role_scope(open_role_portal, portal_fixtures, role):
 
         page.click("job-detail-modal-close")
         page.nav("nav-hosts", "hosts-table-tab")
+        # A randomly named VM can sort ahead of the ninth role fixture.
+        # Check the whole inventory so a page boundary cannot mimic access control.
+        Select(page.visible("hosts-page-size")).select_by_value("all")
         page.text("hosts-table-body", allowed)
         assert (private in page.element("hosts-table-body").text) == (role == "admin")
 
