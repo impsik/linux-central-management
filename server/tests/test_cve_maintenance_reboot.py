@@ -297,3 +297,96 @@ def test_parallel_limit_and_global_guard(scenario, monkeypatch):
     monkeypatch.setattr(settings, "maintenance_window_enabled", False)
     assert len(queue_cve_maintenance_reboots(db, now)) == 1
     assert not queue_cve_maintenance_reboots(db, now)
+
+
+def _request_now(db):
+    from app.models import AppUser
+    from app.routers import reboots as api
+
+    user = db.scalar(select(AppUser))
+    state = api.overview(db, user)
+    return user, api.RebootRequest(revision=state["revision"], action="now", confirm="REBOOT_NOW",
+        targets=[api.Target(id=h["id"], requirement=h["requirement"], jobs=[]) for h in state["hosts"]])
+
+
+@pytest.mark.parametrize("case", ["healthy", "revoked", "invalid_boot", "expired", "replaced"])
+def test_one_time_probe_and_recheck(scenario, case):
+    from app.models import CVEPatchPolicy, Host
+    from app.routers import agent, reboots
+    from app.schemas import JobEvent
+    from app.services.cve_maintenance import queue_cve_maintenance_reboots
+    from app.services.jobs import claim_queued_job_for_agent
+
+    db, now, _ = scenario
+    db.get(CVEPatchPolicy, 1).reboot_plan = {"mode": "paused"}
+    db.commit()
+    user, body = _request_now(db)
+    reboots.request_reboots(body, None, db, user)
+    assert not queue_cve_maintenance_reboots(db, now)
+    wire = claim_queued_job_for_agent(db, "rhel10")
+    assert wire["type"] == "check-reboot" and wire["scheduled_maintenance"] and wire["run_before_unix"] == 0
+    request = Request({"type": "http", "headers": []})
+    request.state.agent_auth_kind = "per_agent"
+    request.state.agent_auth_agent_id = "rhel10"
+    event = JobEvent(agent_id="rhel10", job_id=wire["job_id"], job_nonce=wire["job_nonce"], status="success",
+                     stdout=json.dumps({"boot_id": "invalid" if case == "invalid_boot" else OLD_BOOT,
+                                        "reboot_required": True, "checked_at": now.isoformat()}))
+    assert agent.agent_job_event(event, request, db) == {"ok": True}
+    if case == "replaced":
+        db.scalar(select(Host)).reboot_required_since = now + timedelta(hours=1)
+    db.commit()
+    due = datetime.now(timezone.utc) + timedelta(minutes=16 if case == "expired" else 0)
+    jobs = queue_cve_maintenance_reboots(db, due)
+    if case in ("invalid_boot", "expired", "replaced"):
+        state = reboots.overview(db, user)
+        assert not jobs and not state["items"]
+        if case in ("expired", "invalid_boot"):
+            assert state["hosts"][0]["last_request_error"]
+        return
+    assert len(jobs) == 1
+    if case == "revoked":
+        user.is_active = False
+        db.commit()
+        assert claim_queued_job_for_agent(db, "rhel10") is None
+        return
+    wire = claim_queued_job_for_agent(db, "rhel10")
+    assert wire["type"] == "cve-maintenance-reboot" and wire["previous_boot_id"] == OLD_BOOT
+
+
+def test_bulk_reboot_is_atomic_and_requires_fresh_confirmation(scenario, monkeypatch):
+    from fastapi import HTTPException
+    from app.models import Host, Job
+    from app.routers import reboots as api
+
+    db, now, _ = scenario
+    db.add(Host(agent_id="slave", hostname="slave", last_seen=now, reboot_required=True))
+    db.commit()
+    user, body = _request_now(db)
+    for change in ({"confirm": "SCHEDULE_REBOOT"}, {"revision": 99},
+                   {"action": "at", "at": now, "confirm": "SCHEDULE_REBOOT"},
+                   {"action": "window", "at": now + timedelta(hours=5), "confirm": "SCHEDULE_REBOOT"}):
+        with pytest.raises(HTTPException):
+            api.request_reboots(body.model_copy(update=change), None, db, user)
+    monkeypatch.setattr(api.settings, "maintenance_window_enabled", True)
+    monkeypatch.setattr(api, "maintenance_window_end", lambda now: None)
+    with pytest.raises(HTTPException):
+        api.request_reboots(body, None, db, user)
+    monkeypatch.setattr(api.settings, "maintenance_window_enabled", False)
+    db.scalar(select(Host).where(Host.agent_id == "slave")).reboot_required = False
+    db.commit()
+    with pytest.raises(HTTPException):
+        api.request_reboots(body, None, db, user)
+    assert db.scalar(select(Job)) is None
+
+
+def test_next_window_skips_active_period_and_uses_local_weekday(scenario):
+    from app.models import CVEPatchPolicy
+    from app.services.reboot_plan import next_reboot_window
+
+    db, _, _ = scenario
+    policy = db.get(CVEPatchPolicy, 1)
+    policy.reboot_plan = {"mode": "custom", "days": [0], "zone": "Europe/Tallinn", "start": "23:00", "end": "04:00"}
+    now = datetime(2026, 12, 21, 23, 30, tzinfo=timezone.utc)
+    slot = next_reboot_window(policy, now)
+    assert slot["start"] == datetime(2026, 12, 28, 21, tzinfo=timezone.utc)
+    assert slot["end"] == datetime(2026, 12, 29, 2, tzinfo=timezone.utc)

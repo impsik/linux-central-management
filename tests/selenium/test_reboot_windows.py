@@ -71,13 +71,13 @@ def test_critical_reboot_requires_separate_explicit_confirmation(reboot_page):
     page.click("rb-save")
     page.click("rb-ack")
     page.click("rb-confirm")
-    page.text("rb-summary", "Immediate critical reboots ON")
+    page.text("rb-summary", "Immediate restart after future critical updates ON")
     state = page.get("/scheduled-reboots")["body"]
     assert state["config"]["hosts"] == ["fixture"]
     assert state["items"][0]["reason"] == "Reboot window"  # No retroactive consent.
     page.click("rb-critical")
     page.click("rb-save")
-    page.text("rb-summary", "Immediate critical reboots OFF")
+    page.text("rb-summary", "Immediate restart after future critical updates OFF")
 
 
 def test_postpone_reschedule_and_cancel_immediate_reboot(reboot_page):
@@ -194,8 +194,143 @@ with SessionLocal.begin() as db:
     run = db.scalar(select(JobRun).join(Job).where(Job.job_key=='isolated-patch'))
     run.result = {**run.result, 'maintenance_reboot': {'status':'canceled'}}
 """)
-    page.click("rb-reload")
+    _reload(page)
     page.text("rb-list", "Reboot required · No automatic reboot scheduled")
     page.text("rb-list", "CVE-2026-80000")
-    assert not page.visible("rb-list").find_elements(By.TAG_NAME, "button")
+    assert [b.text for b in page.visible("rb-list").find_elements(By.TAG_NAME, "button")] == ["Reboot now…", "Schedule reboot…"]
     assert not page.get("/scheduled-reboots")["body"]["items"]
+
+
+def _reload(page):
+    page.browser.execute_script("arguments[0].scrollIntoView({block:'center'})", page.visible("rb-reload"))
+    page.click("rb-reload")
+
+
+def _unscheduled_pair(page, execute):
+    execute("python", "-c", DB_SETUP + """
+with SessionLocal.begin() as db:
+    host = db.scalar(select(Host))
+    host.last_seen, host.reboot_required_since = now, now - timedelta(minutes=5)
+    db.add(Host(agent_id='fixture2', hostname='fixture2', last_seen=now, reboot_required=True,
+                reboot_required_since=now - timedelta(minutes=5)))
+    run = db.scalar(select(JobRun).join(Job).where(Job.job_key=='isolated-patch'))
+    run.result = {**run.result, 'maintenance_reboot': {'status':'canceled'}}
+""")
+    _reload(page)
+    page.text("rb-count", "2 unscheduled")
+    page.click("rb-all")
+    page.text("rb-selected", "2 selected")
+
+
+PROBE = DB_SETUP + """
+import json
+from app.services.cve_maintenance import queue_cve_maintenance_reboots, reboot_claim_allowed
+from app.services.jobs import claim_queued_job_for_agent
+from starlette.requests import Request
+from app.routers.agent import agent_job_event
+from app.schemas import JobEvent
+with SessionLocal() as db:
+    assert not queue_cve_maintenance_reboots(db, now)
+    for aid in ('fixture','fixture2'):
+        key = db.scalar(select(Job.job_key).join(JobRun).where(JobRun.agent_id == aid,
+                        Job.job_type == "check-reboot", Job.payload["manual_reboot_owner"].as_string().is_not(None)))
+        assert key
+        wire = claim_queued_job_for_agent(db, aid, key)
+        assert wire["type"] == "check-reboot" and wire["run_before_unix"] == 0
+        request = Request({'type':'http','headers':[]})
+        request.state.agent_auth_kind, request.state.agent_auth_agent_id = 'per_agent', aid
+        event = JobEvent(agent_id=aid, job_id=wire['job_id'], job_nonce=wire['job_nonce'],
+                         status='success', exit_code=0, stdout=json.dumps({
+                             'boot_id':'11111111-2222-3333-4444-555555555555',
+                             'reboot_required':True, 'checked_at':now.isoformat()}))
+        assert agent_job_event(event, request, db) == {'ok':True}
+"""
+
+
+def test_bulk_immediate_reboot_requires_confirmation_and_fresh_probe(reboot_page):
+    page, execute = reboot_page
+    _unscheduled_pair(page, execute)
+    page.click("rb-now")
+    page.text("rb-message", "fixture2")
+    assert not page.visible("rb-confirm").is_enabled()
+    page.click("rb-cancel")
+    assert not page.get("/scheduled-reboots")["body"]["items"]
+    page.click("rb-now")
+    page.click("rb-ack")
+    page.click("rb-confirm")
+    page.text("rb-count", "2 pending")
+    page.text("rb-list", "Checking reboot requirement")
+    execute("python", "-c", PROBE + """
+    jobs = queue_cve_maintenance_reboots(db, now)
+    assert {aid for aid, _ in jobs} == {'fixture','fixture2'}
+    assert all(reboot_claim_allowed(db, j.job, aid, now) for aid, j in jobs)
+    assert not queue_cve_maintenance_reboots(db, now)
+""")
+    _reload(page)
+    page.text("rb-list", "Waiting for reboot confirmation")
+    assert not page.visible("rb-list").find_elements(By.TAG_NAME, "button")
+
+
+def test_bulk_next_window_and_cancel_one_time_reboot(reboot_page):
+    page, execute = reboot_page
+    _unscheduled_pair(page, execute)
+    state = page.get("/scheduled-reboots")["body"]
+    page.click("rb-schedule")
+    assert Select(page.visible("rb-when")).first_selected_option.get_attribute("value") == "window"
+    page.text("rb-window", "UTC")
+    page.click("rb-confirm")
+    page.text("rb-count", "2 pending")
+    page.text("rb-list", "Next maintenance window")
+    items = page.get("/scheduled-reboots")["body"]["items"]
+    assert len(items) == 2 and all(i["start"] == state["next_window"]["start"] for i in items)
+    page.visible("rb-list").find_element(By.CSS_SELECTOR, '[data-action="cancel"]').click()
+    page.click("rb-confirm")
+    page.text("rb-count", "1 unscheduled")
+    page.text("rb-list", "CVE-2026-80000")
+    execute("python", "-c", PROBE + """
+    import sys
+    due = datetime.fromisoformat(sys.argv[1].replace('Z','+00:00'))
+    for host in db.scalars(select(Host)):
+        host.last_seen = due - timedelta(seconds=1)
+    db.commit()
+    assert not queue_cve_maintenance_reboots(db, due - timedelta(seconds=1))
+    [(aid, reboot)] = queue_cve_maintenance_reboots(db, due)
+    assert aid == 'fixture2' and reboot_claim_allowed(db, reboot.job, aid, due)
+""", state["next_window"]["start"])
+    _reload(page)
+    page.text("rb-list", "Waiting for reboot confirmation")
+
+
+def test_automatic_permission_only_expedites_future_critical_fixes(reboot_page):
+    page, execute = reboot_page
+    page.visible("rb-settings").find_element(By.TAG_NAME, "summary").click()
+    Select(page.visible("rb-mode")).select_by_value("custom")
+    page.click("rb-add")
+    page.click("rb-critical")
+    page.click("rb-save")
+    page.text("rb-title", "future critical updates")
+    page.text("rb-message", "does not reboot any host now")
+    page.click("rb-ack")
+    page.click("rb-confirm")
+    page.text("rb-summary", "future critical updates ON")
+    assert page.get("/scheduled-reboots")["body"]["items"][0]["reason"] == "Reboot window"
+    execute("python", "-c", DB_SETUP + """
+with SessionLocal.begin() as db:
+    host = db.scalar(select(Host))
+    host.last_seen = now
+    run = db.scalar(select(JobRun).join(Job).where(Job.job_key=='isolated-patch'))
+    run.finished_at = now
+""")
+    _reload(page)
+    page.text("rb-list", "Critical · immediate")
+    execute("python", "-c", DB_SETUP + """
+from app.services.cve_maintenance import queue_cve_maintenance_reboots, reboot_claim_allowed
+with SessionLocal() as db:
+    due = now + timedelta(seconds=32)
+    db.scalar(select(Host)).last_seen = due
+    db.commit()
+    [(aid, reboot)] = queue_cve_maintenance_reboots(db, due)
+    assert aid == 'fixture' and reboot_claim_allowed(db, reboot.job, aid, due)
+""")
+    _reload(page)
+    page.text("rb-list", "Waiting for reboot confirmation")

@@ -4,12 +4,13 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+from pydantic import Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import AppUser, CronJob, CVEPatchPolicy, Host, Job, JobRun
-from ..schemas import CVEAutoPatchResult
+from ..schemas import CVEAutoPatchResult, RebootCheck
 from .audit import log_event
 from .cve_patch_policy import PICKUP_WINDOW, lock_policy, next_nightly_run, utc
 from .db_utils import transaction
@@ -95,7 +96,43 @@ def _authorized_cron(db: Session, job: Job, agent_id: str, policy) -> CronJob | 
     return cron
 
 
+class RebootProbe(RebootCheck):
+    boot_id: str = Field(pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+
+
+def requirement_id(host):
+    since = utc(host.reboot_required_since).isoformat() if host.reboot_required_since else ""
+    return f"{host.id}/{since}"
+
+
+def _probe_ready(run, slot):
+    if not slot.get("start"):
+        set_maintenance_reboot(run, "expired", error="One-time reboot window missed")
+        return False
+    if run.status in ("queued", "running"):
+        return False
+    if run.status == "success":
+        if run.result.get("reboot_boot_id"):
+            return True
+        try:
+            check = RebootProbe.model_validate_json(run.stdout or "")
+        except ValueError:
+            check = None
+        if check and check.reboot_required is True:
+            run.result = {**run.result, "reboot_boot_id": check.boot_id}
+            return True
+    set_maintenance_reboot(run, "failed", error="Agent did not confirm the reboot requirement and boot ID")
+    return False
+
+
 def permitted_source(db, job, aid, policy, now):
+    if job.job_type == "check-reboot":
+        owner = db.get(AppUser, UUID(job.payload["manual_reboot_owner"]))
+        host = db.scalar(select(Host).where(Host.agent_id == aid))
+        return bool(owner and owner.is_active and is_admin(owner)
+                    and aid in job.selector["agent_ids"] and host and host.reboot_required
+                    and host.update_mode not in ("monitor", "os")
+                    and requirement_id(host) == job.payload["requirement"])
     if (job.payload or {}).get("watch_id"):
         from ..models import CVEWatch
         from .cve_watch import authorized, excluded
@@ -136,7 +173,8 @@ def reboot_claim_allowed(db, job, aid, now):
 
 def source_query(*states):
     return select(Job, JobRun).join(JobRun, JobRun.job_id == Job.id).where(
-        Job.job_type.in_((CVE_AUTO_PATCH, "dist-upgrade")),
+        or_(Job.job_type.in_((CVE_AUTO_PATCH, "dist-upgrade")),
+            (Job.job_type == "check-reboot") & Job.payload["manual_reboot_owner"].as_string().is_not(None)),
         or_(JobRun.recovery_state.is_(None), JobRun.recovery_state == "committed"),
         JobRun.result["maintenance_reboot"]["status"].as_string().in_(states),
     ).order_by(JobRun.agent_id, JobRun.finished_at.desc())
@@ -174,16 +212,21 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
 
         pending: dict[str, list[tuple[Job, JobRun, datetime]]] = defaultdict(list)
         for job, run in candidates:
+            one_time = job.job_type == "check-reboot"
             if not permitted_source(db, job, run.agent_id, policy, now):
-                set_maintenance_reboot(run, "canceled", error="The patch schedule no longer authorizes this reboot")
+                error = ("Reboot requirement or permission changed" if one_time else
+                         "The patch schedule no longer authorizes this reboot")
+                set_maintenance_reboot(run, "canceled", error=error)
                 continue
-            manual = not job.payload.get("watch_id") and job.payload.get("policy_revision") is None
+            manual = not one_time and not job.payload.get("watch_id") and job.payload.get("policy_revision") is None
             if manual and (
                 datetime.fromtimestamp(job.payload["run_before_unix"], timezone.utc) < now + MIN_REBOOT_TIME
             ):
                 set_maintenance_reboot(run, "expired", error="The approved maintenance window has ended")
                 continue
             slot = appointment(policy, job, run, now)
+            if one_time and not _probe_ready(run, slot):
+                continue
             if slot.get("start") and slot["start"] <= now:
                 pending[run.agent_id].append((job, run, slot["end"]))
 
@@ -231,7 +274,8 @@ def queue_cve_maintenance_reboots(db: Session, now: datetime) -> list[tuple[str,
                 "source_patch_jobs": [job.job_key for job, _, _ in batch],
             }
             key = "watch_id" if newest.payload.get("watch_id") else "cronjob_id"
-            payload[key] = newest.payload[key]
+            if key in newest.payload:
+                payload[key] = newest.payload[key]
             if "policy_revision" in newest.payload:
                 payload["policy_revision"] = newest.payload["policy_revision"]
             reboot = create_job_with_runs(

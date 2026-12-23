@@ -2,17 +2,23 @@
   <div class="admin-card-title rb-line"><strong>Scheduled reboots</strong><span id="rb-count" class="status-muted"></span>
     <button class="btn" type="button" id="rb-reload">Refresh</button></div>
   <div class="admin-card-body">
-    <div id="rb-summary" class="status-muted"></div>
+    <div id="rb-bulk" class="rb-line" hidden>
+      <label><input id="rb-all" type="checkbox">Select all eligible hosts</label>
+      <span class="status-muted" id="rb-selected" role="status"></span>
+      <button class="btn" type="button" id="rb-now" disabled>Reboot selected now…</button>
+      <button class="btn" type="button" id="rb-schedule" disabled>Schedule selected…</button>
+    </div>
     <div id="rb-list"></div>
+    <div id="rb-feedback" role="status"></div>
     <details id="rb-settings">
-      <summary>Reboot maintenance windows</summary>
+      <summary>Automatic reboot policy <span class="status-muted" id="rb-summary"></span></summary>
       <form id="rb-form">
-        <p>Controls required reboots after CVE watch, policy and scheduled patch jobs. Package installation times are unchanged. Security campaigns keep their own maintenance limits.</p>
+        <p>These settings control follow-up reboots for managed patch jobs. Saving a policy does not create jobs for unscheduled hosts. Use the actions above to reboot those hosts.</p>
         <label>Automatic reboots
           <select id="rb-mode" class="host-search">
-            <option value="inherit">Follow patch windows</option>
-            <option value="custom">Custom window · selected hosts only</option>
-            <option value="paused">Pause automatic reboots</option>
+            <option value="inherit">During patch maintenance windows</option>
+            <option value="custom">During a custom window · selected hosts only</option>
+            <option value="paused">Never · pause automatic reboots</option>
           </select>
         </label>
         <fieldset id="rb-custom" hidden disabled>
@@ -35,16 +41,15 @@
             <input id="rb-services" class="host-search" placeholder="sshd.service, systemd-journald.service"></label>
           <small>Only list services expected to be active on every selected host. Affected services are checked automatically.</small>
           <div class="rb-danger">
-            <label><input id="rb-critical" type="checkbox"> <strong>Allow IMMEDIATE reboot after critical fixes</strong></label>
+            <label><input id="rb-critical" type="checkbox"> <strong>Restart immediately after future critical updates</strong></label>
             <div>If a new critical fix requires a reboot, selected servers can restart immediately, outside this window. Active sessions and services will be interrupted. No further prompt.</div>
-            <small>CVSS 9.0–10.0 or a vendor Critical rating without a score. Global restrictions still apply. Existing pending fixes keep their schedule.</small>
+            <small>CVSS 9.0–10.0 or a vendor Critical rating without a score. Global restrictions still apply. Enabling this exception does not expedite existing requests.</small>
           </div>
         </fieldset>
         <div class="rb-line"><button class="btn btn-primary" type="submit" id="rb-save">Save reboot settings</button>
           <button type="button" class="btn" id="rb-discard">Discard changes</button></div>
       </form>
     </details>
-    <div id="rb-feedback" role="status"></div>
     <details id="rb-results"><summary>Reboot verification · last 24 hours</summary><div id="rb-history"></div></details>
   </div>
 </section>
@@ -52,8 +57,17 @@
   <form id="rb-confirmation">
     <h3 id="rb-title"></h3>
     <p id="rb-message"></p>
-    <label id="rb-picker">One-time start <span id="rb-local-zone"></span>
-      <input class="host-search" id="rb-at" type="datetime-local"></label>
+    <fieldset id="rb-picker" hidden>
+      <legend>One-time reboot</legend>
+      <label><select class="host-search" id="rb-when" aria-label="Schedule type">
+        <option value="window">Next maintenance window</option>
+        <option value="at">Specific date and time</option>
+      </select></label>
+      <p id="rb-window"></p>
+      <label id="rb-specific"><span>Start in browser time (<span id="rb-local-zone"></span>)</span>
+        <input class="host-search" id="rb-at" type="datetime-local"></label>
+      <small id="rb-time-note"></small>
+    </fieldset>
     <label class="rb-danger" id="rb-warning"><input type="checkbox" id="rb-ack"> <strong id="rb-ack-label"></strong></label>
     <div id="rb-error" role="alert" class="status-error"></div>
     <div class="rb-line"><button class="btn" type="button" id="rb-cancel" autofocus>Cancel</button>

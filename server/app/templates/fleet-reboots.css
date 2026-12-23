@@ -25,3 +25,15 @@
 #rb-dialog::backdrop {background:rgb(0 0 0 / 55%)}
 #rb-dialog .rb-line {justify-content:flex-end}
 .rb [role=status]:empty {display:none}
+#rb-panel,#rb-panel :is(button,input,select) {scroll-margin-top:5rem}
+#rb-bulk {justify-content:flex-start;gap:.8rem}
+#rb-selected {margin-right:auto}
+#rb-settings {border-top:1px solid var(--border);padding-top:.4rem}
+#rb-summary {display:block;font-weight:400;margin-top:.4rem;line-height:1.55}
+#rb-picker legend {font-weight:600;margin-bottom:.6rem}
+#rb-dialog :is(form,fieldset,label,select,.btn),.rb-entry .btn,#rb-bulk .btn {min-width:0;max-width:100%;white-space:normal}
+.rb-entry>.rb-info {flex:1 1 18rem}
+.rb .rb-entry>label {align-self:flex-start;margin-top:.2rem}
+.rb .rb-entry:has(>label:has(:checked)) {background:color-mix(in srgb,var(--accent,#69baff) 7%,transparent)}
+#rb-message {white-space:pre-line}
+#rb-confirm.rb-immediate {background:#a1262e;color:white;border-color:#ce404a}
