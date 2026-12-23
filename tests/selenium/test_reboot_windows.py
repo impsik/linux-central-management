@@ -26,8 +26,8 @@ with SessionLocal.begin() as db:
     host.labels = {'team': 'Test servers'}
     db.add(CVEPatchPolicy(id=1, mode='dry-run', timezone='UTC',
                           night_time=(now + timedelta(hours=4)).strftime('%H:%M')))
-    watch = CVEWatch(cve='CVE-2026-80000', config={'mode':'immediate','minutes':5,'agent_ids':['fixture'],
-                     'channels':[]}, owner_id=db.scalar(select(AppUser.id)), next_at=now)
+    watch = CVEWatch(cve='CVE-2026-80000', config={'cve':'CVE-2026-80000','mode':'immediate','minutes':5,'agent_ids':['fixture'],
+                     'channels':[]}, states={'fixture':{'state':'reboot_required'}}, owner_id=db.scalar(select(AppUser.id)), next_at=now)
     db.add(watch)
     db.flush()
     job = Job(job_key='isolated-patch', job_type='cve-auto-patch', selector={'agent_ids':['fixture']},
