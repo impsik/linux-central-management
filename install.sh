@@ -947,7 +947,11 @@ progress_start() {
       progress_title=Upgrade
       progress_steps="$progress_steps backup"
     fi
-    progress_steps="$progress_steps packages source config tls build db launch health verify"
+    if [ "$docker_env_existing" = true ] && [ "$resume" != true ]; then
+      progress_steps="$progress_steps packages source build config tls db launch health verify"
+    else
+      progress_steps="$progress_steps packages source config tls build db launch health verify"
+    fi
     if [ -n "$deploy_hosts" ] || [ "$update_agents" != false ]; then
       progress_steps="$progress_steps agents"
     fi
@@ -1070,6 +1074,124 @@ record_install_stage() {
   info "Installation stage: $1"
 }
 
+# --- installer/image.sh ---
+# Use the same Docker daemon as docker_compose, including on sudo installations.
+image_docker() {
+  if docker ps >/dev/null 2>&1; then docker "$@"; else sudo_cmd docker "$@"; fi
+}
+
+# One project per check. The candidate runs its normal entrypoint with no
+# published ports, deployment mounts, live credentials or external network.
+check_server_image() (
+  set -eu
+  umask 077
+  probe_project="guardian-check-$(random_hex 10)"
+  probe_dir="$(mktemp -d)"
+  trap 'rm -rf "$probe_dir"' EXIT
+  probe_compose() (
+    unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROJECT_NAME
+    cd "$probe_dir"
+    docker_compose -p "$probe_project" -f check.yml "$@"
+  )
+  trap 'exit 130' INT
+  trap 'exit 143' HUP TERM
+  probe_password="$(random_hex 24)"
+  cat > "$probe_dir/check.yml" <<YAML
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: fleet
+      POSTGRES_USER: fleet
+      POSTGRES_PASSWORD: "$probe_password"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fleet", "-d", "fleet"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  server:
+    image: "$1"
+    pull_policy: never
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgresql+psycopg://fleet:$probe_password@db:5432/fleet"
+      BOOTSTRAP_PASSWORD: "$(random_hex 24)"
+      AGENT_SHARED_TOKEN: "$(random_hex 32)"
+      MFA_ENCRYPTION_KEY: "$(fernet_key)"
+      FLEET_TELEMETRY_ENABLED: "false"
+      CVE_SYNC_ENABLED: "false"
+      UI_COOKIE_SECURE: "true"
+      DB_AUTO_CREATE_TABLES: "false"
+      DB_REQUIRE_MIGRATIONS_UP_TO_DATE: "true"
+      SERVER_BIND_HOST: "0.0.0.0"
+      EXPECTED_RELEASE: "$2"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client, json, os, sys
+          from app.version import APP_VERSION
+          def get(path):
+              conn = http.client.HTTPConnection('127.0.0.1', 8000, timeout=3)
+              conn.request('GET', path)
+              response = conn.getresponse()
+              if response.status != 200:
+                  sys.exit(1)
+              return response.read()
+          health = json.loads(get('/health'))
+          sys.exit(0 if os.getuid() == 10001 and APP_VERSION == os.environ['EXPECTED_RELEASE']
+                   and health.get('ok') is True and health.get('service') == 'fleet-server'
+                   and b'<html' in get('/login').lower() else 1)
+      interval: 2s
+      timeout: 8s
+      retries: 30
+networks:
+  default:
+    internal: true
+YAML
+  trap 'rc=$?; probe_compose down --volumes --timeout 5 || rc=1; rm -rf "$probe_dir"; exit "$rc"' EXIT
+  probe_compose up -d --no-build --wait --wait-timeout 150 || {
+    rc=$?
+    probe_compose logs --no-color --tail=15 server >&2 || :
+    exit "$rc"
+  }
+)
+
+# A rejected build must not overwrite the tag used by the running installation.
+prepare_server_image() (
+  set -eu
+  cd "$APP_DIR/deploy/docker"
+  candidate="guardian-candidate:$(random_hex 12)"
+  trap 'image_docker image rm "$candidate" >/dev/null 2>&1 || :' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' HUP TERM
+  run_logged "Building application" docker_compose -f docker-compose.yml -f - build server <<YAML
+services:
+  server:
+    image: "$candidate"
+YAML
+  target="$(docker_compose config --format json | python3 -c '
+import json, sys
+config = json.load(sys.stdin)
+target = config["services"]["server"].get("image") or config["name"] + "-server"
+if config["services"]["feed-worker"]["image"] != target:
+    sys.exit("Server and feed worker must use the same image")
+print(target)')"
+  image_id="$(image_docker image inspect --format '{{.Id}}' "$candidate")"
+  release="$(cat "$APP_DIR/VERSION")"
+  valid_release "v$release" || err "Invalid portal VERSION"
+  run_logged "Checking candidate startup, migrations, health and login" check_server_image "$image_id" "$release"
+  image_docker image tag "$image_id" "$target"
+)
+
 # --- installer/upgrade.sh ---
 installation_fingerprint() (
   # Include local changes and saved configuration, without saving their contents.
@@ -1090,12 +1212,18 @@ start_server_stack() {
     info "Resuming: unchanged Master is healthy; skipping Docker rebuild"
     return
   fi
+  if [ "${1:-false}" != true ]; then
+    # Failed probes must never invoke recover_portal (which stops the live server).
+    restore_on_failure="${rollback_armed:-false}"
+    rollback_armed=false
+    record_install_stage "image-check"
+    prepare_server_image
+    rollback_armed="$restore_on_failure"
+  fi
   record_install_stage "server-start"
   info "Starting server with Docker Compose"
   (
     cd "$APP_DIR/deploy/docker"
-    # Do not rotate credentials under a running server during a long build.
-    run_logged "Building application" docker_compose build server
     progress_step db
     run_logged "Starting database" docker_compose up -d db
     if [ "${bundled_db:-true}" = true ]; then sync_postgres_password "$postgres_password"; fi
@@ -1117,6 +1245,7 @@ install_exit_hint() {
       set_env_value "$resume_file" STACK_FINGERPRINT ""
     fi
     case "$(get_env_value "$resume_file" STAGE)" in
+      image-check) warn "Candidate image failed verification. The live services were not replaced. Check the build and startup logs." ;;
       server-start|server-health) warn "Check Docker disk space, Compose logs and proxy availability." ;;
       OS-packages) warn "Check enabled repositories, package locks and internet access." ;;
       backup) warn "Check database availability, backup space and recovery key permissions." ;;
@@ -1854,6 +1983,16 @@ main() {
     set_env_value "$resume_file" NEED_BACKUP false
   fi
   recovery_point="$(get_env_value "$resume_file" RECOVERY_POINT)"
+  image_ready=false
+  rollback_armed=false
+  # Check upgrades before rewriting configuration or arming destructive recovery.
+  # Resume may skip a rebuild only after verifying the saved fingerprint.
+  if [ "$docker_env_existing" = true ] && [ "$resume" != true ]; then
+    progress_step build
+    record_install_stage "image-check"
+    prepare_server_image
+    image_ready=true
+  fi
   if [ "$docker_env_existing" = true ] && [ -n "$recovery_point" ]; then
     rollback_armed=true
     if [ "$install_nginx" != true ] && wait_for_health "$server_url" "$fleet_ca_cert" 1; then require_proxy=true; fi
@@ -2024,8 +2163,8 @@ main() {
 
   [ -z "$deploy_hosts" ] || write_inventory "$deploy_hosts" "$ansible_user"
 
-  progress_step build
-  start_server_stack
+  if [ "$image_ready" != true ]; then progress_step build; fi
+  start_server_stack "$image_ready"
   progress_step health
   server_ready="true"
   health_attempts=60

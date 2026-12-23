@@ -55,7 +55,11 @@ progress_start() {
       progress_title=Upgrade
       progress_steps="$progress_steps backup"
     fi
-    progress_steps="$progress_steps packages source config tls build db launch health verify"
+    if [ "$docker_env_existing" = true ] && [ "$resume" != true ]; then
+      progress_steps="$progress_steps packages source build config tls db launch health verify"
+    else
+      progress_steps="$progress_steps packages source config tls build db launch health verify"
+    fi
     if [ -n "$deploy_hosts" ] || [ "$update_agents" != false ]; then
       progress_steps="$progress_steps agents"
     fi

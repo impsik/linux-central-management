@@ -363,6 +363,16 @@ main() {
     set_env_value "$resume_file" NEED_BACKUP false
   fi
   recovery_point="$(get_env_value "$resume_file" RECOVERY_POINT)"
+  image_ready=false
+  rollback_armed=false
+  # Check upgrades before rewriting configuration or arming destructive recovery.
+  # Resume may skip a rebuild only after verifying the saved fingerprint.
+  if [ "$docker_env_existing" = true ] && [ "$resume" != true ]; then
+    progress_step build
+    record_install_stage "image-check"
+    prepare_server_image
+    image_ready=true
+  fi
   if [ "$docker_env_existing" = true ] && [ -n "$recovery_point" ]; then
     rollback_armed=true
     if [ "$install_nginx" != true ] && wait_for_health "$server_url" "$fleet_ca_cert" 1; then require_proxy=true; fi
@@ -533,8 +543,8 @@ main() {
 
   [ -z "$deploy_hosts" ] || write_inventory "$deploy_hosts" "$ansible_user"
 
-  progress_step build
-  start_server_stack
+  if [ "$image_ready" != true ]; then progress_step build; fi
+  start_server_stack "$image_ready"
   progress_step health
   server_ready="true"
   health_attempts=60

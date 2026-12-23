@@ -14,6 +14,18 @@ def test_server_dockerfile_runs_alembic_before_uvicorn():
             '--host ${SERVER_BIND_HOST:-0.0.0.0} --port 8000') in src
 
 
+def test_image_fixes_private_checkout_modes_before_runtime_imports():
+    src = (Path(__file__).resolve().parents[1] / 'Dockerfile').read_text()
+    # A final COPY could reintroduce root-only files after normalization.
+    final = src[src.rindex('COPY '):]
+    permissions, runtime = final.split('USER fleet', 1)
+    assert 'chgrp -R fleet /app' in permissions
+    assert 'find /app -type d -exec chmod 0750' in permissions
+    assert 'find /app -type f -exec chmod 0640' in permissions
+    assert 'chmod 0750 /app/enrollment-agents/fleet-agent-*' in permissions
+    assert 'import app.wait_for_db, app.main, app.feed_worker' in runtime.split('CMD [', 1)[0]
+
+
 def test_wait_handles_startup_and_read_only_recovery(monkeypatch, capsys):
     engine = MagicMock()
     connect = engine.connect.return_value

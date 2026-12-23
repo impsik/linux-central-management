@@ -39,7 +39,7 @@ def test_upgrade_checklist_tracks_real_compose_steps(tmp_path):
     result = terminal(tmp_path, '''
 progress_start
 init_install_log
-docker_compose() { if [ "$1" = build ]; then sleep 1.3; fi; }
+prepare_server_image() { sleep 1.3; }
 postgres_password=not-for-display
 progress_step build
 start_server_stack

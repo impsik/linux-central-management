@@ -45,6 +45,16 @@ COPY --from=enrollment-agent /out/ /app/enrollment-agents/
 COPY server/alembic.ini ./alembic.ini
 COPY server/alembic ./alembic
 
+# COPY preserves checkout modes, including 0600/0700 with a private umask.
+# Keep the code root-owned and allow only the runtime group to read it.
+# No host files, credentials or runtime mounts are modified.
+RUN chgrp -R fleet /app \
+    && find /app -type d -exec chmod 0750 {} + \
+    && find /app -type f -exec chmod 0640 {} + \
+    && chmod 0750 /app/enrollment-agents/fleet-agent-*
+
 EXPOSE 8000
 USER fleet
+# Fail the build itself for unreadable startup modules, even with plain Compose.
+RUN python -B -c "import app.wait_for_db, app.main, app.feed_worker"
 CMD ["sh","-c","python -m app.wait_for_db && alembic upgrade head && exec uvicorn app.main:app --host ${SERVER_BIND_HOST:-0.0.0.0} --port 8000 --proxy-headers --forwarded-allow-ips='*'"]

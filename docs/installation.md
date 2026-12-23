@@ -604,6 +604,25 @@ cd ~/linux-central-management
 ./install.sh --upgrade
 ```
 
+### Verify the new image before switching
+
+Use `./install.sh --upgrade --local-checkout` to install the code already
+checked out on the host. The installer needs Docker Compose with support
+for `config --format json` and `up --wait --wait-timeout`.
+
+The installer builds under a temporary tag and starts that image in a private
+Compose project. It runs migrations against a fresh PostgreSQL 16 database in
+memory and checks the expected version, runtime user, `/health` and `/login`.
+The check has no published ports, live database credentials or deployment
+mounts. It removes the test containers and network when it finishes. If the
+check fails, the running services and their image tag stay in place. Check
+the installer log, correct the problem and run `./install.sh --resume`.
+
+A direct Compose build also checks that the runtime user can import the
+application. Use the installer for the full startup check. The installer
+still checks the real deployment after switching because the isolated
+database cannot reproduce the live data or proxy configuration.
+
 ### Check the release and recovery point
 
 From a checkout with the new installer, run these independent commands as needed.
@@ -691,13 +710,16 @@ repository or downloaded again with `curl`. For an existing checkout it:
    `install.sh`;
 6. preserves existing configuration and secrets; rotation is offered only in
    advanced mode;
-7. rebuilds and restarts the Docker Compose services;
+7. replaces the Compose services only after the new image passes its startup check;
 8. with `UPDATE_AGENTS=true`, queues HTTPS updates for compatible registered
    agents after the Master health check passes.
 
 Updates fetch from the checkout's configured `origin`.
 
-The portal container runs as UID and GID `10001`. Use the installer when
+The portal container runs as UID and GID `10001`. The build sets read
+permissions for this group inside the image even if the checkout used
+`umask 077`. Source files and secrets on the host keep their permissions.
+Use the installer when
 upgrading an existing deployment so it prepares the enrollment directory and
 the existing Ansible log directory for this user. For a manually managed
 Compose deployment, grant GID `10001` traversal on the read-only enrollment
