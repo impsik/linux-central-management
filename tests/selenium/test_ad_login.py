@@ -46,15 +46,14 @@ def _ad_form(url, host_ip, username, password):
 
 
 @pytest.fixture
-def fresh_ad_login(config):
-    if os.environ.get("GUARDIAN_UI_LOGIN", "ad") != "ad":
-        pytest.skip("Run with an Active Directory test account to verify AD login.")
+def fresh_ad_login(config, request):
     url, username, password, host_ip = config
-
-    def open_form():
-        return _ad_form(url, host_ip, username, password)
-
-    return open_form
+    if os.environ.get("GUARDIAN_UI_LOGIN", "ad") == "ad":
+        yield lambda: _ad_form(url, host_ip, username, password)
+    else:
+        launch = request.getfixturevalue("isolated_ad_portal")
+        with launch("success") as fixture_url:
+            yield lambda: _ad_form(fixture_url, "127.0.0.1", "selenium-ad", "fixture-user-password")
 
 
 def _submissions(driver):
@@ -101,10 +100,10 @@ def test_simultaneous_ad_logins_succeed_on_first_submission(fresh_ad_login):
 
 
 @pytest.fixture
-def isolated_ad_portal(portal_ssh):
+def isolated_ad_portal(lab_server):
     @contextmanager
     def launch(scenario):
-        with isolated_portal(portal_ssh, "ad_failure_portal.py", scenario) as (url, _):
+        with isolated_portal(lab_server, "ad_failure_portal.py", scenario) as (url, _):
             yield url
 
     return launch

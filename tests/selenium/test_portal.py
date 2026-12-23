@@ -435,11 +435,19 @@ def test_admin_permissions_or_view(page):
         assert page.get("/auth/admin/users").get("status") == 403
 
 
-def test_cve_history_and_exports(page):
+def test_cve_history_and_exports(open_role_portal, portal_fixtures):
+    prefix, _, _ = portal_fixtures
+    with open_role_portal("admin") as page:
+        check_cve_history_exports(page, prefix)
+
+
+def check_cve_history_exports(page, prefix):
     page.nav("nav-reports", "reports-tab")
     page.text("reports-tab", "Installed fixes linked to a CVE")
     cve = os.environ.get("GUARDIAN_UI_CVE", "CVE-2026-66046")
     page.enter("reports-cve-history-query", cve)
+    if "GUARDIAN_UI_CVE" not in os.environ:
+        page.enter("reports-cve-history-host", f"{prefix}-ubuntu")
     find(page, "#reports-cve-history-form button[type=submit]").click()
     page.text("reports-cve-history-body", cve, timeout=35)
     page.visible("reports-cve-history-exports")
@@ -543,7 +551,8 @@ def test_host_console(page):
     page.wait(lambda driver: "login:" in terminal.text.lower(), timeout=35, message="Console login prompt missing")
 
 
-def test_host_console_sign_in(page, console_credentials):
+def test_host_console_sign_in(console_page, console_credentials):
+    page = console_page
     username, password = console_credentials
     open_host_view(page, "terminal", "terminal-tab")
     terminal = find(page, "#terminal .xterm-rows", timeout=25)

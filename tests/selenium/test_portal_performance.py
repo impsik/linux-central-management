@@ -54,8 +54,8 @@ def test_portal_performance_live_readings_and_refresh(open_role_portal):
 
 
 @pytest.fixture
-def schedule_page(portal_ssh):
-    with isolated_portal(portal_ssh, "performance_portal.py") as (url, execute):
+def schedule_page(lab_server):
+    with isolated_portal(lab_server, "performance_portal.py") as (url, execute):
         password, secret = execute("cat", "/tmp/selenium-login").splitlines()
         with brave() as (browser, downloads):
             page = Portal(browser, url, "127.0.0.1", downloads)
