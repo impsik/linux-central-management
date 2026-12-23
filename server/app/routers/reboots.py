@@ -85,6 +85,20 @@ def overview(db: Session = Depends(get_db), user=Depends(admin)):
                       "cves": sorted({c for j, _ in pairs for c in [j.payload.get("cve") or j.job_type,
                                                                      *j.payload.get("related_cves", [])]}),
                       "packages": sorted({pkg for _, r in pairs for pkg in r.result.get("packages", [])})})
+    # An older server may have canceled a follow-up when its watch was
+    # removed. Show evidence from the current reboot requirement only.
+    manual = [aid for aid, h in hosts.items() if h["required"] and aid not in grouped]
+    if manual:
+        evidence = select(JobRun.agent_id, Job.payload["cve"].as_string()).join(
+            Job, JobRun.job_id == Job.id).join(Host, Host.agent_id == JobRun.agent_id).where(
+            JobRun.agent_id.in_(manual), Job.job_type == "cve-auto-patch",
+            JobRun.finished_at >= Host.reboot_required_since,
+            JobRun.result["outcome"].as_string() == "applied",
+            JobRun.result["maintenance_reboot"]["status"].as_string() == "canceled",
+        ).distinct()
+        for aid, cve in db.execute(evidence):
+            if cve:
+                hosts[aid].setdefault("unscheduled_cves", []).append(cve)
     recent = []
     for aid, status, finished, units, error in db.execute(select(
         JobRun.agent_id, JobRun.status, JobRun.finished_at, Job.payload["verify_services"], JobRun.error

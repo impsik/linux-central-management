@@ -439,7 +439,7 @@
     rows.onclick = e => {
       const btn = e.target.closest('button[data-action]');
       if (!btn) return;
-      if (btn.dataset.action==='delete' && !confirm('Remove this watch and its status history?')) return;
+      if (btn.dataset.action==='delete' && !confirm('Remove this watch and its status history? Reboots for installed patches will stay scheduled.')) return;
       load('/'+btn.dataset.id+'/'+btn.dataset.action);
     };
     card.updateTargets = hosts => {

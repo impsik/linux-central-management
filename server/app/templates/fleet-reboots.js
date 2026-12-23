@@ -130,13 +130,23 @@
       (ok ? 'Reboot verified' + (item.services.length ? ' · Services active: ' + item.services.join(', ') : '')
           : 'Verification failed · ' + (item.error || 'Check job logs')),ok?'status-ok':'status-error');
   }
+  function unscheduled(host) {
+    const node = el('div',null,'rb-entry rb-line');
+    const info = el('div');
+    info.append(el('strong',[host.name, ...(host.unscheduled_cves || [])].join(' · ')),
+      el('span','Reboot required · No automatic reboot scheduled','status-warn'));
+    node.append(info);
+    return node;
+  }
   function renderHost() {
     const root = by('host');
     const item = data?.items.find(i => i.id === agent);
     const latest = data?.recent.find(i => i.id === agent);
-    root.hidden = !enabled || !(item || latest);
+    const manual = data?.hosts.find(h=>h.id === agent && h.required);
+    root.hidden = !enabled || !(item || manual || latest);
     root.replaceChildren();
     if (item) root.append(el('strong','Reboot schedule'),entry(item));
+    else if (manual) root.append(el('strong','Reboot schedule'),unscheduled(manual));
     else if (latest) root.append(result(latest));
   }
   function render() {
@@ -144,23 +154,24 @@
     const upcoming = items.filter(i=>i.start && !i.queued).sort((a,b)=>a.start.localeCompare(b.start));
     const missed = items.filter(i=>i.missed).map(i=>i.name);
     const waiting = new Set([...hosts.filter(h=>h.required).map(h=>h.id),...items.map(i=>i.id)]);
-    const manual = [...waiting].filter(id=>!items.some(i=>i.id===id)).map(id=>hosts.find(h=>h.id===id).name);
+    const scheduled = new Set(items.map(i => i.id));
+    const manual = hosts.filter(h => h.required && !scheduled.has(h.id));
     const summary = by('dashboard');
     const group = el('div');
     group.append(el('strong','Reboots required · ' + waiting.size),
       el('div',upcoming.length ? 'Next window · ' + upcoming[0].name + ' · ' + windowText(upcoming[0]) : 'No upcoming reboot window','status-muted'));
     if (missed.length) group.append(el('div','Missed window · '+missed.join(', '),'status-error'));
-    if (manual.length) group.append(el('div','No automatic job · '+manual.join(', '),'status-warn'));
+    if (manual.length) group.append(el('div','No automatic job · '+manual.map(h=>h.name).join(', '),'status-warn'));
     summary.replaceChildren(group,button('Scheduled reboots',()=>open(false)));
     summary.hidden = false;
     by('panel').hidden = false;
-    by('count').textContent = items.length + ' pending · ' + missed.length + ' missed';
+    by('count').textContent = items.length + ' pending · ' + missed.length + ' missed' + (manual.length ? ' · ' + manual.length + ' unscheduled' : '');
     const mode = cfg.mode === 'custom' ? cfg.start+'–'+cfg.end+' '+cfg.zone+' · '+cfg.hosts.length+' selected · max '+cfg.parallel+' at once'
       : cfg.mode === 'paused' ? 'Automatic reboots paused' : 'Follow patch windows · ' + (data.guard || data.night+' '+data.zone+' · 2 hours for watch and policy jobs');
     by('summary').textContent = [mode, data.guard && 'Global limit '+data.guard, cfg.critical ? 'Immediate critical reboots ON' : 'Immediate critical reboots OFF'].filter(Boolean).join(' · ');
     by('list').replaceChildren(...items.map(entry));
-    if (!items.length) by('list').append(el('p','No pending automatic reboots.'));
-    if (manual.length) by('list').append(el('p','No automatic job · '+manual.join(', ')));
+    if (!items.length && !manual.length) by('list').append(el('p','No pending automatic reboots.'));
+    by('list').append(...manual.map(unscheduled));
     by('history').replaceChildren(...recent.map(result));
     if (!recent.length) by('history').append(el('p','No completed reboots in the last 24 hours.'));
     renderHost();

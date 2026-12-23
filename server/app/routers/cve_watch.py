@@ -14,11 +14,11 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import CVEWatch, Host, Job
+from ..models import CVEWatch, Host, Job, JobRun
 from ..services.cve_visibility import display_row
 from ..services.audit import log_event
 from ..services.cve_patch_policy import utc
-from ..services.jobs import fail_queued_cve_patches
+from ..services.jobs import CVE_AUTO_PATCH, fail_queued_cve_patches
 from ..services.watch_alerts import configured
 from .cve_patch_policy import _require_policy_admin
 
@@ -71,8 +71,21 @@ def manage(key: UUID, action: Literal["pause", "resume", "check", "delete"], req
     now = datetime.now(timezone.utc)
     if action in ("pause", "delete"):
         watch.enabled = False
-        fail_queued_cve_patches(db, select(Job.id).where(Job.payload["watch_id"].as_string() == str(key)),
-                                "Watch paused", now)
+        installs = select(Job.id).where(Job.job_type == CVE_AUTO_PATCH,
+                                        Job.payload["watch_id"].as_string() == str(key))
+        fail_queued_cve_patches(db, installs, "Watch paused", now)
+        # Older installs lack the durable owner ID. Preserve only running
+        # installations and outstanding follow-ups, never canceled history.
+        if watch.owner_id and watch.config["mode"] in ("window", "immediate"):
+            legacy = select(Job).join(JobRun, JobRun.job_id == Job.id).where(
+                Job.id.in_(installs), Job.payload["watch_reboot_owner_id"].as_string().is_(None),
+                Job.payload["reboot_if_needed"].as_boolean().is_(True),
+                Job.payload["cve"].as_string() == watch.cve,
+                JobRun.agent_id.in_(watch.config["agent_ids"]),
+                (JobRun.status == "running") |
+                JobRun.result["maintenance_reboot"]["status"].as_string().in_(("pending", "queued")))
+            for job in db.scalars(legacy):
+                job.payload = {**job.payload, "watch_reboot_owner_id": str(watch.owner_id)}
         if action == "delete":
             db.delete(watch)
     else:

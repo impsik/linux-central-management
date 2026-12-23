@@ -30,8 +30,8 @@ with SessionLocal.begin() as db:
                      'channels':[]}, owner_id=db.scalar(select(AppUser.id)), next_at=now)
     db.add(watch)
     db.flush()
-    job = Job(job_key='isolated-patch', job_type='cve-auto-patch', selector={},
-              payload={'watch_id':str(watch.id),'cve':watch.cve,'critical_hosts':['fixture']})
+    job = Job(job_key='isolated-patch', job_type='cve-auto-patch', selector={'agent_ids':['fixture']},
+              payload={'watch_id':str(watch.id),'reboot_if_needed':True,'cve':watch.cve,'critical_hosts':['fixture']})
     db.add(job)
     db.flush()
     db.add(JobRun(job_id=job.id,agent_id='fixture',status='success',finished_at=now-timedelta(minutes=2),
@@ -163,4 +163,39 @@ with SessionLocal() as db:
     page.text("rb-list", "No pending automatic reboots", timeout=30)
     page.visible("rb-results").find_element(By.TAG_NAME, "summary").click()
     page.text("rb-history", "Services active: sshd.service")
+    assert not page.get("/scheduled-reboots")["body"]["items"]
+
+
+def test_watch_removal_preserves_scheduled_reboot_and_shows_unscheduled_need(reboot_page):
+    """Exercise the actual watch API in the isolated portal, without dispatching a reboot."""
+    from selenium.webdriver.common.keys import Keys
+    from selenium.webdriver.support import expected_conditions as EC
+
+    page, execute = reboot_page
+    before = page.get("/scheduled-reboots")["body"]["items"]
+    assert len(before) == 1 and before[0]["start"]
+    page.text("watch-rows", "CVE-2026-80000")
+    page.browser.find_element(By.CSS_SELECTOR, '#watch-rows [data-action="pause"]').send_keys(Keys.ENTER)
+    page.text("watch-rows", "Paused")
+    page.browser.find_element(By.CSS_SELECTOR, '#watch-rows [data-action="delete"]').send_keys(Keys.ENTER)
+    alert = page.wait(EC.alert_is_present())
+    assert "stay scheduled" in alert.text
+    alert.accept()
+    page.text("watch-rows", "No CVEs watched")
+    page.browser.refresh()
+    page.nav("nav-cronjobs", "cronjobs-tab")
+    page.text("rb-list", "CVE-2026-80000")
+    assert page.get("/scheduled-reboots")["body"]["items"] == before
+    # Simulate the canceled historical record left by an older portal.
+    execute("python", "-c", DB_SETUP + """
+with SessionLocal.begin() as db:
+    host = db.scalar(select(Host))
+    host.reboot_required_since = now - timedelta(minutes=5)
+    run = db.scalar(select(JobRun).join(Job).where(Job.job_key=='isolated-patch'))
+    run.result = {**run.result, 'maintenance_reboot': {'status':'canceled'}}
+""")
+    page.click("rb-reload")
+    page.text("rb-list", "Reboot required · No automatic reboot scheduled")
+    page.text("rb-list", "CVE-2026-80000")
+    assert not page.visible("rb-list").find_elements(By.TAG_NAME, "button")
     assert not page.get("/scheduled-reboots")["body"]["items"]

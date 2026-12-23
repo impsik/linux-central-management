@@ -98,7 +98,17 @@ def _authorized_cron(db: Session, job: Job, agent_id: str, policy) -> CronJob | 
 def permitted_source(db, job, aid, policy, now):
     if (job.payload or {}).get("watch_id"):
         from ..models import CVEWatch
-        from .cve_watch import authorized
+        from .cve_watch import authorized, excluded
+        # The original install owns the follow-up. A new watch for the same CVE
+        # must neither grant nor revoke a reboot on this host.
+        owner_id = job.payload.get("watch_reboot_owner_id")
+        if owner_id:
+            owner = db.get(AppUser, UUID(owner_id))
+            return bool(job.job_type == CVE_AUTO_PATCH and job.payload.get("reboot_if_needed")
+                        and aid in (job.selector or {}).get("agent_ids", [])
+                        and settings.cve_patch_policy_scan_seconds > 0
+                        and owner and owner.is_active and is_admin(owner)
+                        and not excluded(policy, aid, job.payload["cve"], now))
         return authorized(db, db.get(CVEWatch, UUID(job.payload["watch_id"])), aid, now)
     return _authorized_cron(db, job, aid, policy) is not None
 
