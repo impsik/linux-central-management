@@ -38,8 +38,8 @@ curl --fail --silent --show-error --connect-timeout 5 --max-time 10 "${tls_optio
   "${GUARDIAN_UI_URL%/}/health" >/dev/null || exit 0
 [[ "$(running_deployment)" == "$container_id" ]] || exit 0
 
-# Retrieve only the immutable server image. Never exec into the deployment or
-# export its environment, writable layer, database, keys or bind mounts.
+# The isolated lab receives only the immutable image. The separate post-run
+# check reads counts inside the deployment without exporting database access.
 remote_docker() {
   ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=5 \
     -- "$GUARDIAN_UI_PORTAL_SSH" sudo -n docker "$@"
@@ -91,6 +91,14 @@ if len(cases) < 105 or skipped or any(case.find("failure") is not None or case.f
     raise SystemExit(f"Full suite incomplete: {len(cases)} collected, {skipped} skipped.")
 PY
 fi
+
+# The lab process has exited, including its teardown. Run even on test failure.
+# Only this trusted runner supplies the probe. No lab output is executed.
+checker="$repo_dir/scripts/portal_isolation.py"
+probe_status=0
+remote_docker exec -i "$container_id" python -I -B - --probe < "$checker" \
+  > "$report_dir/portal-isolation.json" 2>> "$report_dir/results.txt" || probe_status=$?
+python3 "$checker" --record "$report_dir" "$probe_status" >> "$report_dir/results.txt" 2>&1 || status=1
 
 if [[ "$(running_deployment)" != "$container_id" ]]; then
   printf '\nThe portal deployment could not be confirmed after testing.\n' >> "$report_dir/results.txt"

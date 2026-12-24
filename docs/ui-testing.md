@@ -27,7 +27,7 @@ The AD tests use a simulated directory inside a disposable server, including con
 
 The workstation timer checks the running Compose server container and the deployment's HTTPS health endpoint. A new container triggers the suite. The runner compares the server image configuration and layer digests with its local cache. If needed, it transfers the immutable server image over SSH. It never uses the deployed portal for Selenium logins, agent jobs or fixture setup.
 
-Create `~/.config/linux-guardian/selenium.env` with absolute paths and the following settings. The SSH account needs noninteractive access to the relevant Compose status, Docker inspect and image save commands. Keep SSH host verification enabled. Set `GUARDIAN_UI_CA` for a private deployment CA. An optional `GUARDIAN_UI_IMAGE` supplies an existing local image if its fingerprint matches the deployment.
+Create `~/.config/linux-guardian/selenium.env` with absolute paths and the following settings. The SSH account needs noninteractive access to the relevant Compose status, Docker inspect and image save commands and the read-only post-run check described below. Keep SSH host verification enabled. Set `GUARDIAN_UI_CA` for a private deployment CA. An optional `GUARDIAN_UI_IMAGE` supplies an existing local image if its fingerprint matches the deployment.
 
 ```ini
 GUARDIAN_UI_REPO_DIR=/path/to/linux-central-management
@@ -50,9 +50,28 @@ systemctl --user enable --now linux-guardian-selenium.timer
 
 Use `bash scripts/test-portal-after-update.sh --rerun` in the configured environment to repeat the run. The same lock prevents parallel deployment checks. The latest completed results are in `~/.local/state/linux-guardian/selenium/automatic/latest/` by default. See `results.txt`, `junit.xml`, `lab.json` and `ansible-access.txt`. A failed, missing or skipped test prevents a successful full report. The configuration variable `GUARDIAN_UI_DEPLOYMENT_REPORT_DIR` changes the report directory.
 
+### Deployment isolation check
+
+After the lab exits, even when a browser test fails, the automatic runner runs
+`scripts/portal_isolation.py` in the original server container using
+`docker exec -i <container-id> python -I -B - --probe`. Only run the automatic
+service from a trusted checkout. Its SSH account needs permission for this
+command. The standalone lab command does not access the deployment.
+
+The check uses the portal's configured PostgreSQL connection in a read-only
+transaction. It checks for case-insensitive `gqa` prefixes in identity fields,
+historical snapshots, jobs and their output, notifications, reports and both
+audit tables. The probe returns only per-table counts in `portal-isolation.json`.
+Matching rows fail the check. It never deletes records. If access fails or
+counts are incomplete, the run fails with a verification error.
+
+The final JUnit case `deployment.test_portal_has_no_gqa_records_after_teardown`
+is separate from the 105 required browser tests. A full run therefore reports
+at least 106 cases. See `results.txt` for the data and audit totals.
+
 ## CVE policy scenarios
 
-The automatic runner expects at least 105 test cases and rejects skipped tests. Update the minimum in `scripts/test-portal-after-update.sh` when the suite grows.
+The automatic runner expects at least 105 browser test cases and rejects skipped tests. Update the minimum in `scripts/test-portal-after-update.sh` when the suite grows.
 
 Run `bash scripts/test-portal-ui.sh -k test_cve_patch_policy` to check the policy UI. The dry-run and scheduling scenarios pass sample RPM advisories through the portal planner in disposable databases. Warning and progress scenarios use synthetic job history. They do not require a specific enrolled host, recent installations or pending jobs on the deployed portal.
 
