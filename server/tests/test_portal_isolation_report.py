@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 import runpy
-from xml.etree import ElementTree as ET
+from defusedxml import ElementTree as ET
 
 import pytest
 
@@ -13,7 +13,9 @@ probe = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/portal
 @pytest.fixture
 def report(tmp_path):
     (tmp_path / "junit.xml").write_text(
-        '<testsuites><testsuite tests="1"><testcase name="browser"/></testsuite></testsuites>'
+        '<testsuites><testsuite tests="105"><testcase name="browser"/>'
+        + "".join(f'<testcase name="test_{i}"/>' for i in range(104))
+        + '</testsuite></testsuites>'
     )
     return tmp_path
 
@@ -23,7 +25,7 @@ def run_check(report, counts, ok=True):
     status = probe["record"](report, ok)
     tree = ET.parse(report / "junit.xml")
     suite = tree.find("testsuite")
-    assert tree.getroot().get("tests") == suite.get("tests") == "2"
+    assert tree.getroot().get("tests") == suite.get("tests") == "106"
     assert suite.find("testcase").get("name") == "browser"
     return status, suite.find("testcase[@classname='deployment']")
 
@@ -52,3 +54,24 @@ def test_inconclusive_query_is_an_error(report, fault):
         counts["hosts"] = False
     status, case = run_check(report, counts, ok=fault != "connection")
     assert status == 1 and case.find("error") is not None
+
+@pytest.mark.parametrize("data", [
+    '<!DOCTYPE testsuites [<!ENTITY token "text">]><testsuites><testsuite/></testsuites>',
+    '<!DOCTYPE testsuites><testsuites><testsuite/></testsuites>',
+    '<invalid',
+])
+def test_unsafe_or_malformed_report_is_rejected_without_rewriting(report, data):
+    path = report / "junit.xml"
+    path.write_text(data)
+    (report / "portal-isolation.json").write_text(json.dumps(dict.fromkeys(probe["FIELDS"], 0)))
+    assert probe["record"](report, True) == 1
+    assert path.read_text() == data
+
+
+@pytest.mark.parametrize("replacement", ["", "<testcase><skipped/></testcase>",
+                                        "<testcase><failure/></testcase>", "<testcase><error/></testcase>"])
+def test_clean_database_does_not_mask_incomplete_browser_suite(report, replacement):
+    path = report / "junit.xml"
+    path.write_text(path.read_text().replace('<testcase name="browser"/>', replacement))
+    (report / "portal-isolation.json").write_text(json.dumps(dict.fromkeys(probe["FIELDS"], 0)))
+    assert probe["record"](report, True) == 1

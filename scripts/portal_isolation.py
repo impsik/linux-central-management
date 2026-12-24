@@ -45,35 +45,33 @@ AUDIT = {"audit_events", "audit_log"}
 
 
 def count_matches(connection):
-    from psycopg import sql
+    from sqlalchemy import column, func, select, table
 
     counts = {}
-    for table, fields in FIELDS.items():
-        query = sql.SQL("SELECT count(*) FROM public.{} WHERE concat_ws(' ', {}) ~* %s").format(
-            sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, fields.split()))
-        )
+    for name, fields in FIELDS.items():
+        source = table(name, *(column(key) for key in fields.split()), schema="public")
         # PostgreSQL word start matches gqa-, gqa_ and lab VM names in JSON too.
-        counts[table] = connection.execute(query, (r"\mgqa",)).fetchone()[0]
+        matches = func.concat_ws(" ", *source.c).op("~*")(r"\mgqa")
+        counts[name] = connection.scalar(select(func.count()).select_from(source).where(matches))
     return counts
 
 
 def probe():
-    # Executed inside the exact server container. Use the actual database URL
-    # even when the deployment overrides Compose's bundled PostgreSQL server.
-    import psycopg
+    # Use the deployed server's configured URL, including external PostgreSQL.
+    from sqlalchemy import create_engine
 
-    url = os.environ["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-    with psycopg.connect(url, connect_timeout=5, autocommit=True) as db:
-        db.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        try:
-            db.execute("SET LOCAL statement_timeout = '15s'")
-            db.execute("SET LOCAL lock_timeout = '3s'")
-            return count_matches(db)
-        finally:
-            db.execute("ROLLBACK")
+    engine = create_engine(os.environ["DATABASE_URL"], connect_args={"connect_timeout": 5})
+    with engine.connect() as db:
+        db.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        db.exec_driver_sql("SET LOCAL statement_timeout = '15s'")
+        db.exec_driver_sql("SET LOCAL lock_timeout = '3s'")
+        return count_matches(db)
 
 
 def record(report, probe_ok):
+    # This dependency is needed only on the workstation, not in deployed images.
+    from defusedxml import ElementTree as safe_xml
+
     outcome = "error"
     message = "Could not verify the deployed portal database and audit logs."
     try:
@@ -94,14 +92,22 @@ def record(report, probe_ok):
     # Count this separately from the minimum number of browser tests.
     path = report / "junit.xml"
     try:
-        tree = ET.parse(path)
+        tree = safe_xml.parse(path, forbid_dtd=True)
         root = tree.getroot()
         suite = root.find("testsuite")
-        if root.tag != "testsuites" or suite is None:
+        if root.tag != "testsuites" or suite is None or len(root.findall("testsuite")) != 1:
             raise ValueError("Unexpected pytest report")
     except (ET.ParseError, OSError, ValueError):
         print("Missing or unreadable browser report. Cannot publish a complete run.")
         return 1
+    cases = list(suite.iter("testcase"))
+    complete = len(cases) >= 105 and all(
+        case.get("classname") != "deployment"
+        and all(case.find(tag) is None for tag in ("skipped", "failure", "error"))
+        for case in cases
+    )
+    if not complete:
+        print(f"Expected at least 105 successful browser tests, found {len(cases)} cases.")
     case = ET.SubElement(suite, "testcase", classname="deployment",
                          name="test_portal_has_no_gqa_records_after_teardown")
     if outcome != "passed":
@@ -114,7 +120,7 @@ def record(report, probe_ok):
     tmp = path.with_suffix(".xml.tmp")
     tree.write(tmp, encoding="utf-8", xml_declaration=True)
     tmp.replace(path)
-    return int(outcome != "passed")
+    return int(not complete or outcome != "passed")
 
 
 if __name__ == "__main__":

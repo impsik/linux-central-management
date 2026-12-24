@@ -22,6 +22,7 @@ pillow @ https://codeload.github.com/python-pillow/Pillow/tar.gz/f1d7ae17507a913
 aiohttp==3.14.4
 
 # tests
+defusedxml==0.7.1
 pytest==9.0.3
 httpx==0.27.2
 alembic==1.14.1

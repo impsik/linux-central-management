@@ -58,6 +58,10 @@ After the lab exits, even when a browser test fails, the automatic runner runs
 service from a trusted checkout. Its SSH account needs permission for this
 command. The standalone lab command does not access the deployment.
 
+Install `defusedxml` for the workstation’s `python3` interpreter (for example,
+`python3-defusedxml` on Debian or Ubuntu). The runner rejects DTDs and XML
+entities when reading the JUnit report.
+
 The check uses the portal's configured PostgreSQL connection in a read-only
 transaction. It checks for case-insensitive `gqa` prefixes in identity fields,
 historical snapshots, jobs and their output, notifications, reports and both
@@ -71,7 +75,7 @@ at least 106 cases. See `results.txt` for the data and audit totals.
 
 ## CVE policy scenarios
 
-The automatic runner expects at least 105 browser test cases and rejects skipped tests. Update the minimum in `scripts/test-portal-after-update.sh` when the suite grows.
+The automatic runner expects at least 105 browser test cases and rejects skipped tests. Update the minimum in `scripts/portal_isolation.py` when the suite grows.
 
 Run `bash scripts/test-portal-ui.sh -k test_cve_patch_policy` to check the policy UI. The dry-run and scheduling scenarios pass sample RPM advisories through the portal planner in disposable databases. Warning and progress scenarios use synthetic job history. They do not require a specific enrolled host, recent installations or pending jobs on the deployed portal.
 
