@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import mimetypes
+import re
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -82,19 +82,38 @@ def login_page(request: Request):
     )
 
 
+# Only publish scripts/styles referenced by the portal shells. The template
+# directory also contains enrollment helpers and private HTML fragments.
+_PUBLIC_ASSETS = frozenset(
+    filename
+    for shell in ("index.html", "login.html", "terminal_popup.html", "performance.html", "update-management.html")
+    for filename in re.findall(r"""(?:href|src)=["']/assets/([a-zA-Z0-9_-]+\.(?:css|js))[?"']""", _read_template(shell))
+) | {
+    "fleet-console-licenses.txt",
+    "fleet-ui-v2.css",  # Attached dynamically by fleet-theme-bootstrap.js.
+}
+_STATIC_ASSETS = frozenset({"css/xterm.css", "js/xterm.js", "js/xterm-addon-fit.js"})
+STATIC_DIR = TEMPLATES_DIR.parent / "static"
+
+
+def _asset(root: Path, allowed: frozenset[str], name: str) -> FileResponse:
+    if name not in allowed:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    path = root / name
+    if not path.is_file() or path.resolve() != path:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    media_type = {".css": "text/css", ".js": "application/javascript", ".txt": "text/plain"}[path.suffix]
+    return FileResponse(path, media_type=media_type)
+
+
 @router.get("/assets/{asset_path:path}")
 def ui_asset_file(asset_path: str):
-    # Serve additional UI assets from templates/ without adding one route per file.
-    requested = (TEMPLATES_DIR / asset_path).resolve()
-    if TEMPLATES_DIR not in requested.parents:
-        raise HTTPException(status_code=404, detail="Asset not found")
-    if not requested.is_file():
-        raise HTTPException(status_code=404, detail="Asset not found")
+    return _asset(TEMPLATES_DIR, _PUBLIC_ASSETS, asset_path)
 
-    media_type = {".css": "text/css", ".js": "application/javascript"}.get(requested.suffix.lower())
-    if media_type is None:
-        media_type, _ = mimetypes.guess_type(str(requested))
-    return FileResponse(str(requested), media_type=media_type)
+
+@router.api_route("/static/{path:path}", methods=["GET", "HEAD"], name="static", include_in_schema=False)
+def static_asset_file(path: str):
+    return _asset(STATIC_DIR, _STATIC_ASSETS, path)
 
 
 @router.get("/terminal", response_class=HTMLResponse)

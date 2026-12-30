@@ -93,6 +93,9 @@ EOF
   server_names="$server_host"
   if [ "$server_host" != "$server_ip" ]; then server_names="$server_names $server_ip"; fi
   cat > "$work_dir/nginx-fleet" <<EOF
+# Do not log OIDC codes, state, search strings or Referer query data.
+log_format fleet_portal '\$remote_addr [\$time_local] "\$request_method \$uri \$server_protocol" \$status \$body_bytes_sent';
+
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
     '' close;
@@ -102,13 +105,17 @@ server {
     listen 80 default_server;
     listen [::]:80 default_server;
     server_name $server_names _;
-    return 301 https://\$host\$request_uri;
+    server_tokens off;
+    access_log /var/log/nginx/access.log fleet_portal;
+    return 301 https://$server_host\$request_uri;
 }
 
 server {
     listen 443 ssl default_server;
     listen [::]:443 ssl default_server;
     server_name $server_names _;
+    server_tokens off;
+    access_log /var/log/nginx/access.log fleet_portal;
 
     ssl_certificate $pki_dir/fleet-server.crt;
     ssl_certificate_key $pki_dir/fleet-server.key;
@@ -123,7 +130,8 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Host \$host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection \$connection_upgrade;

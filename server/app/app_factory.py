@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import ipaddress
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import delete, inspect, select, text
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 # NOTE: DB schema should be managed by Alembic in production.
 
 from .db import Base, SessionLocal, engine
@@ -132,7 +132,12 @@ def _enforce_non_local_security_guardrails() -> None:
         raise RuntimeError("Startup blocked by production guardrails: " + "; ".join(failures))
 
 
-def _default_content_security_policy(nonce: str) -> str:
+def _default_content_security_policy(nonce: str, *, host: str = "", https: bool = True) -> str:
+    # Some browsers do not match WebSockets against 'self'. Allow only the
+    # Console's own authority, never a general ws: or wss: source.
+    connect = "'self'"
+    if re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", host):
+        connect += f" {'wss' if https else 'ws'}://{host}/ws/terminal/"
     return (
         "default-src 'self'; "
         "script-src 'self' 'nonce-" + str(nonce) + "'; "
@@ -140,13 +145,52 @@ def _default_content_security_policy(nonce: str) -> str:
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; "
         "font-src 'self' data:; "
-        "connect-src 'self' ws: wss:; "
+        f"connect-src {connect}; "
         "form-action 'self'; "
         "frame-src 'none'; "
         "manifest-src 'self'; "
         "worker-src 'none'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     )
+
+
+# Validation errors can include the entire request, arbitrary dictionary
+# keys and exception text containing submitted values. Use fixed messages.
+_VALIDATION_MESSAGES = {
+    "missing": "Field required",
+    "json_invalid": "Invalid JSON",
+    "extra_forbidden": "Unexpected field",
+    "string_type": "Expected text",
+    "string_too_long": "Text is too long",
+    "string_too_short": "Text is too short",
+    "string_pattern_mismatch": "Invalid format",
+    "int_type": "Expected an integer",
+    "int_parsing": "Expected an integer",
+    "bool_type": "Expected true or false",
+    "literal_error": "Select an allowed value",
+    "value_error": "Invalid value",
+}
+
+
+def _public_validation_errors(request: Request, exc: RequestValidationError) -> list[dict]:
+    # Only include declared top-level fields. Nested keys may be user input.
+    field = getattr(request.scope.get("route"), "body_field", None)
+    body_fields = getattr(field.field_info.annotation, "model_fields", {}) if field else {}
+    detail = []
+    for error in exc.errors():
+        kind = error["type"] if error.get("type") in _VALIDATION_MESSAGES else "value_error"
+        loc = error.get("loc", ())
+        if not loc or loc[0] not in ("path", "query", "header", "cookie", "body"):
+            path = []
+        elif kind == "extra_forbidden" or (loc[0] == "body" and (len(loc) < 2 or loc[1] not in body_fields)):
+            path = [loc[0]]
+        else:
+            path = list(loc[:2])
+        message = _VALIDATION_MESSAGES[kind]
+        if kind == "value_error" and len(path) == 2 and path[0] == "body":
+            message = f"Check the {path[1].replace('_', ' ')} field."
+        detail.append({"type": kind, "loc": path, "msg": message})
+    return detail
 
 
 def _startup() -> None:
@@ -516,11 +560,6 @@ def _resolve_ui_auth_state(token: str | None) -> _UIAuthState | None:
 def create_app() -> FastAPI:
     app = FastAPI(title="Fleet Ubuntu MVP", lifespan=lifespan)
 
-    # Static assets (xterm.js/css and other UI files)
-    static_dir = Path(__file__).resolve().parent / "static"
-    if static_dir.exists():
-        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
-
     # CORS for separate-origin frontend. Off by default.
     from .config import settings
 
@@ -548,7 +587,16 @@ def create_app() -> FastAPI:
         path = request.url.path or ""
         if request.method == "POST" and path in (enrollment.PROVISIONING_PATH, "/dashboard/recovery-worker"):
             return await call_next(request)
-        if path.startswith("/agent/") or path.startswith("/patching/cve/") or path == "/health" or path.startswith("/auth/") or path == "/login":
+        if path.startswith("/agent/") or path.startswith("/patching/cve/") or path in ("/health", "/login"):
+            return await call_next(request)
+
+        # Only the sign-in flow, session introspection and logout may precede
+        # MFA. /auth/me and /auth/mfa/verify validate their own sessions.
+        # All account management and saved-view routes use the usual gate.
+        if path in {
+            "/auth/login", "/auth/ad/login", "/auth/admin-info", "/auth/oidc/login",
+            "/auth/oidc/callback", "/auth/me", "/auth/mfa/verify", "/auth/logout",
+        }:
             return await call_next(request)
 
         # Allow unauthenticated UI shell assets and websocket upgrade endpoints.
@@ -575,13 +623,16 @@ def create_app() -> FastAPI:
             # Keep the authenticated shell accessible for MFA enrollment.
             if path in ("/", "/terminal"):
                 return await call_next(request)
-            if any(path.endswith(ext) for ext in (".css", ".js", ".map", ".png", ".jpg", ".jpeg", ".svg", ".ico", ".woff", ".woff2", ".ttf")):
-                return await call_next(request)
             if not auth_state.mfa_enabled:
+                if path in ("/auth/mfa/enroll/start", "/auth/mfa/enroll/confirm"):
+                    return await call_next(request)
                 return JSONResponse(status_code=403, content={"detail": "MFA enrollment required"})
             if not auth_state.mfa_verified:
                 return JSONResponse(status_code=403, content={"detail": "MFA verification required"})
 
+        # Auth handlers own their cookies, including session invalidation.
+        if path.startswith("/auth/"):
+            return await call_next(request)
         response = await call_next(request)
 
         # Refresh idle cookies using immutable auth data; no DB transaction is
@@ -634,43 +685,50 @@ def create_app() -> FastAPI:
 
         return await call_next(request)
 
-    @app.middleware("http")
-    async def security_headers_middleware(request: Request, call_next):
-        """Set basic security headers.
+    def secure_response(request: Request, resp: Response) -> Response:
+        # Keep browser caching for public scripts, styles and fonts. Session
+        # data, enrollment credentials, reports and errors must not be stored.
+        public_asset = (
+            request.method in ("GET", "HEAD")
+            and request.scope["path"].startswith(("/assets/", "/static/"))
+            and resp.status_code in (200, 206, 304)
+            and "set-cookie" not in resp.headers
+        )
+        if not public_asset:
+            resp.headers["Cache-Control"] = "no-store"
 
-        Kept intentionally conservative to avoid breaking the single-page UI.
-        """
-
-        from .config import settings
-
-        request.state.csp_nonce = secrets.token_urlsafe(16)
-        resp = await call_next(request)
-
-        if not bool(getattr(settings, "security_headers_enabled", True)):
+        if not settings.security_headers_enabled:
             return resp
 
-        # Basic hardening headers
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         resp.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
-        # Prevent clickjacking by default.
         resp.headers.setdefault("X-Frame-Options", "DENY")
 
-        # HSTS only when behind HTTPS (or proxy indicates HTTPS) and cookie_secure is enabled.
-        # Avoid setting this on HTTP dev deployments.
-        xfp = (request.headers.get("x-forwarded-proto") or "").lower()
-        is_https = (request.url.scheme == "https") or (xfp == "https")
-        if is_https and bool(getattr(settings, "ui_cookie_secure", False)):
+        xfp = request.headers.get("x-forwarded-proto", "").lower()
+        is_https = request.scope.get("scheme") == "https" or xfp == "https"
+        if is_https and settings.ui_cookie_secure:
             resp.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
 
-        csp = getattr(settings, "content_security_policy", None)
-        if csp:
-            resp.headers.setdefault("Content-Security-Policy", str(csp))
-        else:
-            nonce = getattr(getattr(request, "state", None), "csp_nonce", "")
-            resp.headers.setdefault("Content-Security-Policy", _default_content_security_policy(str(nonce)))
-
+        if "Content-Security-Policy" not in resp.headers:
+            resp.headers["Content-Security-Policy"] = settings.content_security_policy or _default_content_security_policy(
+                request.state.csp_nonce, host=request.headers.get("host", ""), https=is_https
+            )
         return resp
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        request.state.csp_nonce = secrets.token_urlsafe(16)
+        return secure_response(request, await call_next(request))
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        return JSONResponse(status_code=422, content={"detail": _public_validation_errors(request, exc)})
+
+    @app.exception_handler(500)
+    async def server_error(request: Request, exc: Exception):
+        # Starlette generates unhandled errors outside the HTTP middleware.
+        return secure_response(request, PlainTextResponse("Internal Server Error", status_code=500))
 
     # Routers
     app.include_router(ui.router)

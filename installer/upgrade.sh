@@ -80,6 +80,8 @@ with SessionLocal() as db:
         sys.exit("Incomplete database migration")
     active, total = db.execute(text("SELECT count(*) FILTER (WHERE last_seen > now() - make_interval(secs => 120)), count(*) FROM hosts")).one()
     print(f"Running version {APP_VERSION}, schema {revision}, recent heartbeats {active}/{total}")
+    if db.execute(text("SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = current_user")).scalar():
+        print("WARNING: Portal database account has cluster-wide privileges. See docs/security-baseline.md before migrating.")
     if active < total:
         print("Review offline hosts in Host Inventory.")
 ' "$release"

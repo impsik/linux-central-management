@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -9,6 +9,7 @@ from ..db import get_db
 from ..deps import get_current_session_from_request, require_admin_user, require_ui_user
 from ..models import AppSession, AppUser
 from ..services.audit import log_event
+from ..services.auth_limits import limit_auth_attempt
 from ..services.db_utils import transaction
 from ..services.mfa import (
     decrypt_secret,
@@ -26,7 +27,7 @@ router = APIRouter(prefix="/auth/mfa", tags=["mfa"])
 
 
 class CodePayload(BaseModel):
-    code: str
+    code: str = Field(max_length=128)
 
 
 @router.post("/enroll/start")
@@ -79,6 +80,7 @@ def enroll_confirm(payload: CodePayload, request: Request, db: Session = Depends
     if not getattr(user, "totp_secret_pending_enc", None):
         raise HTTPException(400, "No pending MFA enrollment")
 
+    limit_auth_attempt(request, str(user.id), mfa=True)
     try:
         secret = decrypt_secret(user.totp_secret_pending_enc)
     except RuntimeError as e:
@@ -125,6 +127,7 @@ def verify(payload: CodePayload, request: Request, db: Session = Depends(get_db)
     if not getattr(user, "mfa_enabled", False) or not getattr(user, "totp_secret_enc", None):
         raise HTTPException(403, "MFA enrollment required")
 
+    limit_auth_attempt(request, str(user.id), mfa=True)
     try:
         secret = decrypt_secret(user.totp_secret_enc)
     except RuntimeError as e:

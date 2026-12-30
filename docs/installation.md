@@ -25,8 +25,10 @@ Admin node:
   described below;
 - root or `sudo` access;
 - outbound access to the Git repository and operating-system package sources;
-- Docker Engine with Compose support. The installer installs Docker and other
-  required packages where supported;
+- Docker Engine with Docker Compose 2.23.1 or later for the bundled PostgreSQL
+  [initialization config](https://docs.docker.com/reference/compose-file/configs/).
+  The installer installs Docker and other required packages where supported.
+  Before upgrading an older database, review the [database role guidance](security-baseline.md#bundled-postgresql-roles).
 - a hostname for the application, for example `fleet.example.internal` or
   `fleet.local`, which clients and managed hosts can resolve to the admin node.
 

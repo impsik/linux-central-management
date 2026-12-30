@@ -372,6 +372,12 @@ prepare_https "https://$4" 192.0.2.10 /test-ca/fleet-ca.crt true
     names = [line.strip().rstrip(';').split()[1:] for line in site.splitlines()
              if line.strip().startswith('server_name ')]
     assert names == [expected, expected]
+    assert f'return 301 https://{host}$request_uri;' in site
+    assert 'proxy_set_header X-Forwarded-Host $host;' in site
+    assert 'proxy_set_header X-Forwarded-For $remote_addr;' in site
+    assert site.count('access_log /var/log/nginx/access.log fleet_portal;') == 2
+    log_format = next(line for line in site.splitlines() if line.startswith("log_format "))
+    assert '$uri ' in log_format and '$request_uri' not in log_format and '$http_referer' not in log_format
     commands = trace.read_text()
     if family == 'apt':
         assert 'update-ca-certificates' in commands

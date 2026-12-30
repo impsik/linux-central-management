@@ -15,6 +15,8 @@ from ..services.audit import log_event
 from ..services.db_utils import transaction
 from ..services.jobs import create_job_with_runs, push_job_to_agents
 from ..services.patching import create_patch_campaign
+from ..services.rbac import permissions_for
+from ..services.user_scopes import filter_agent_ids_for_user
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
@@ -212,19 +214,29 @@ async def approve_request(request_id: str, request: Request, db: Session = Depen
             }
 
         if action == "security-campaign":
+            # Never expand a pending request by reevaluating labels as the approver.
+            # Scope or permissions can change while the request awaits a decision.
+            requester = db.get(AppUser, req.user_id)
+            targets = p.get("agent_ids") or []
+            if not (
+                requester and requester.is_active and permissions_for(requester).get("can_manage_packages")
+                and targets and set(targets) == set(filter_agent_ids_for_user(db, requester, targets))
+            ):
+                raise HTTPException(403, "Requester no longer has access to all campaign targets")
             with transaction(db):
                 c = create_patch_campaign(
                     db=db,
                     created_by=getattr(admin, "username", None) or "admin",
                     kind="security-updates",
                     labels=p.get("labels"),
-                    agent_ids=p.get("agent_ids"),
+                    agent_ids=targets,
                     rings=p.get("rings"),
                     window_start=datetime.fromisoformat(str(p.get("window_start")).replace("Z", "+00:00")),
                     window_end=datetime.fromisoformat(str(p.get("window_end")).replace("Z", "+00:00")),
                     concurrency=int(p.get("concurrency") or 5),
                     reboot_if_needed=bool(p.get("reboot_if_needed") or False),
                     include_kernel=bool(p.get("include_kernel") or False),
+                    rollout_controls=p.get("rollout_controls"),
                 )
                 req.status = "executed"
                 req.execution_ref = c.campaign_key

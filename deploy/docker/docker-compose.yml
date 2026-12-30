@@ -4,8 +4,15 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DB: fleet
-      POSTGRES_USER: fleet
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env}
+      # Bootstrap admin only. Never reuse the application password for it,
+      # even if first-time initialization is interrupted.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
+      FLEET_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env}
+    configs:
+      - source: init_fleet_role
+        target: /docker-entrypoint-initdb.d/10-fleet.sql
+        mode: 0444
     # Do not publish Postgres by default; keep it internal to the compose network.
     # If you need local DB access for debugging, add a compose override with:
     #   ports:
@@ -163,3 +170,18 @@ services:
 
 volumes:
   fleet_postgres_data:
+    # Preserve the normal Compose volume name unless migrating to another volume.
+    name: ${FLEET_POSTGRES_VOLUME:-${COMPOSE_PROJECT_NAME}_fleet_postgres_data}
+
+# Only processed on an empty data volume. For pre-existing volumes see
+# docs/security-baseline.md. Keep credentials out of the generated SQL file.
+configs:
+  init_fleet_role:
+    content: |
+      \set ON_ERROR_STOP on
+      \getenv fleet_password FLEET_POSTGRES_PASSWORD
+      BEGIN;
+      ALTER ROLE postgres PASSWORD NULL;
+      CREATE ROLE fleet LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'fleet_password';
+      ALTER DATABASE fleet OWNER TO fleet;
+      COMMIT;

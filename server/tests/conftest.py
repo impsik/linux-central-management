@@ -12,6 +12,10 @@ if str(ROOT) not in sys.path:
 # Test-suite guardrails:
 # CI workflow exports production-like env defaults globally for backend jobs.
 # SQLite tests in this suite require local in-memory bootstrap behavior instead.
+# Settings and SQLAlchemy engines may be constructed during test collection.
+# Never inherit the portal database here. PostgreSQL integration tests use
+# FLEET_TEST_POSTGRES_URL explicitly with their own isolated engines.
+os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
 os.environ["DB_AUTO_CREATE_TABLES"] = "true"
 os.environ["DB_REQUIRE_MIGRATIONS_UP_TO_DATE"] = "false"
 os.environ["AGENT_SHARED_TOKEN"] = ""

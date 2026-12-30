@@ -32,7 +32,7 @@ sync_postgres_password() {
   info "Synchronizing bundled Postgres role password"
   i=0
   while [ "$i" -lt 60 ]; do
-    if docker_compose exec -T db pg_isready -U fleet -d fleet >/dev/null 2>&1; then
+    if docker_compose exec -T db pg_isready -h 127.0.0.1 -U fleet -d fleet >/dev/null 2>&1; then
       break
     fi
     i=$((i + 1))

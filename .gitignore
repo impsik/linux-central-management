@@ -69,3 +69,17 @@ test-results/
 # Private installer artifacts
 *.gdb
 guardian-support.*.tar.gz
+
+# Private exports, credential files and local database dumps
+*.cred
+*.dump
+*.sql.gz
+*.sql.bz2
+*.sql.xz
+*.pgpass
+id_rsa
+id_ed25519
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm

@@ -137,7 +137,13 @@ def test_auth_database_wait_does_not_block_event_loop(auth_stack):
     ("/protected", "readonly", 200, None),
     ("/", "unenrolled", 200, None),
     ("/terminal", "unenrolled", 200, None),
-    ("/shell.css", "unenrolled", 200, None),
+    ("/shell.css", "unenrolled", 403, "MFA enrollment required"),
+    ("/auth/views", "unverified", 403, "MFA verification required"),
+    ("/auth/admin/users", "unenrolled", 403, "MFA enrollment required"),
+    ("/auth/admin/users", "ready", 200, None),
+    ("/auth/mfa/enroll/start", "unenrolled", 200, None),
+    ("/auth/mfa/enroll/start", "unverified", 403, "MFA verification required"),
+    ("/auth/mfa/enroll/confirm", "unverified", 403, "MFA verification required"),
 ])
 def test_auth_denials_and_mfa_shell_exemptions_remain(auth_stack, path, token, status, detail):
     _, engine, _, dispatch = auth_stack
@@ -168,6 +174,7 @@ def test_existing_unauthenticated_bypasses_do_not_open_sessions(auth_stack, monk
 
 
 def test_cookie_refresh_preserves_csrf_absolute_expiry_and_https_security(auth_stack, monkeypatch):
+    from email.utils import parsedate_to_datetime
     from http.cookies import SimpleCookie
 
     _, _, _, dispatch = auth_stack
@@ -184,6 +191,9 @@ def test_cookie_refresh_preserves_csrf_absolute_expiry_and_https_security(auth_s
     assert cookies["fleet_csrf"].value == "existing-csrf"
     assert not cookies["fleet_csrf"]["httponly"]
     assert cookies["fleet_csrf"]["secure"]
+    for key in ("fleet_session", "fleet_csrf"):
+        expiry = parsedate_to_datetime(cookies[key]["expires"])
+        assert 1700 <= (expiry - datetime.now(timezone.utc)).total_seconds() <= 1800
 
 
 @pytest.mark.parametrize("csrf_header", [None, "wrong", "existing-csrf"])

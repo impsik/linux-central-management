@@ -26,9 +26,18 @@ Mode selection:
 ## 2) Authentication hardening
 - MFA (TOTP) is required for `admin` and `operator` by default.
 - Set `MFA_ENCRYPTION_KEY` (Fernet key) via environment (do not commit it).
-- Consider shortening `UI_SESSION_DAYS` in production.
+- `UI_SESSION_DAYS` and `UI_SESSION_MAX_HOURS` bound the server session.
+  `UI_SESSION_IDLE_MINUTES` controls the rolling browser cookie lifetime.
+  A local password reset revokes the target user's sessions.
+- Local and AD login attempts share per-IP and per-IP/account limits.
+  MFA attempts have separate per-IP and per-account limits. These counters
+  are process-local. Configure a shared rate limit at the trusted proxy
+  for multiple workers or replicas.
 
 ## 3) Authorization / RBAC
+- Check that an active administrator has the actual `admin` role before upgrading.
+  The bootstrap username seeds the initial account. A matching name alone
+  grants no admin access to the API or Console.
 - Keep RBAC (admin/operator/readonly). MFA reduces takeover risk but does not replace least privilege.
 - High-risk features:
   - Terminal access
@@ -48,6 +57,47 @@ docker compose up -d --build
 ```
 
 The standard Docker server container now runs `alembic upgrade head` automatically before uvicorn starts. Manual Alembic commands should only be needed for unusual recovery or debugging work.
+
+### Bundled PostgreSQL roles
+
+The bundled database uses the [Compose inline config](https://docs.docker.com/reference/compose-file/configs/)
+feature available from Docker Compose 2.23.1. Check `docker compose version` and
+`docker compose config -q` in the deployment directory before an upgrade.
+
+On a new, empty volume, the portal and feed worker connect as `fleet`. This role
+owns the application database so Alembic can migrate it. The role has no
+cluster administration, replication or row security bypass privileges. The
+bootstrap role `postgres` has no network password. Local maintenance uses
+the DB container's Unix socket. Restrict Docker access to trusted administrators.
+
+An existing volume keeps its original roles. An upgrade alone does not remove a
+legacy superuser grant. To review the bundled role from `deploy/docker`, run
+
+```bash
+docker compose exec -T db psql -X -U fleet -d fleet -c \
+  'SELECT current_user, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = current_user;'
+```
+
+All five flags should be false. If the role is also the bootstrap administrator,
+do not strip its permissions in place. You could lose the only maintenance account.
+See [PostgreSQL role attributes](https://www.postgresql.org/docs/16/role-attributes.html).
+
+1. Verify an encrypted backup and keep a separate copy of the recovery key.
+2. Rehearse a logical database restore on an isolated, newly initialized volume.
+   Restore the application objects as `fleet`. Exclude global roles and privileges
+   from the old cluster. Prevent the trial server from dispatching jobs or reporting usage.
+3. Check role flags, schema revision, application health and login, host identities,
+   audit history and scheduled work. Run the switch in a maintenance window
+   with writes stopped and a final consistent backup.
+4. For a side-by-side migration, persist the exact destination volume name in
+   `FLEET_POSTGRES_VOLUME` in `deploy/docker/.env`. Verify the resolved volume
+   before starting any services. An unset value preserves the existing Compose
+   project default. A wrong name may create an empty database.
+5. Retain the old volume offline for rollback. Keep its credentials protected.
+   If a custom `DATABASE_URL` is used, coordinate permissions with its database owner.
+
+The CI check `bash scripts/test-bundled-postgres.sh` exercises password login,
+database privileges and a staged restore inside a disposable Docker project.
 
 ## 5) Secrets management
 Do not commit secrets. Prefer:
@@ -96,10 +146,22 @@ break-glass operation.
 ## 8) Network controls (recommended)
 - Restrict UI access to VPN/LAN.
 - Restrict agent-to-server access to expected networks.
-- Consider firewall rules and rate limiting at the proxy.
+- Keep the application listener private. Overwrite client-supplied forwarding
+  headers at the trusted proxy. Configure upstream proxy trust explicitly if
+  another load balancer is present. Use the actual peer IP for rate limits.
+- Omit query strings and referrers from access logs, including upstream logs.
+  OIDC redirect URLs can contain short-lived credentials. Existing proxy
+  configurations need a separate review when the installer does not manage them.
 
 ## 9) Browser security headers
 The default `Content-Security-Policy` uses per-response script nonces, blocks
 inline script attributes, disallows framing, blocks plugins/workers by default,
 and restricts form targets to the app origin. Inline styles remain allowed
 because the current server-rendered UI uses inline style attributes heavily.
+
+
+The default policy permits the Console WebSocket on this portal's own host
+and port under `/ws/terminal/`. A custom `CONTENT_SECURITY_POLICY` replaces
+the default. Check Console access after changing the proxy or policy.
+Keep responses containing sessions, reports and enrollment details out of
+browser and reverse-proxy caches.

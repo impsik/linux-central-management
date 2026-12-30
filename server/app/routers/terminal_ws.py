@@ -203,9 +203,9 @@ async def ws_terminal(ws: WebSocket, agent_id: str) -> None:
         # - operator: full terminal by default
         # - readonly: no terminal
         # Hosts can opt-out via host label terminal_access=admin|none.
-        admin_username = (getattr(settings, "bootstrap_username", None) or "").strip()
-        role = getattr(user, "role", "") or "operator"
-        is_admin = (role == "admin") or (admin_username and user.username == admin_username)
+        # Match the role already checked for MFA. A configured login name
+        # cannot override an operator's host policy or a read-only role.
+        is_admin = role == "admin"
 
         host_labels = (host.labels or {}) if hasattr(host, "labels") else {}
         term_access = str(host_labels.get("terminal_access") or "all").strip().lower()

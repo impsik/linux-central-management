@@ -7,7 +7,6 @@ from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .config import settings
 from .db import get_db
 from .models import AppSession, AppUser
 
@@ -56,12 +55,7 @@ def require_ui_user(request: Request, db: Session = Depends(get_db)) -> AppUser:
 def require_admin_user(request: Request, db: Session = Depends(get_db)) -> AppUser:
     user = require_ui_user(request, db)
 
-    # Backward compat: bootstrap_username is considered admin.
-    admin_username = (getattr(settings, "bootstrap_username", None) or "").strip()
-    if admin_username and user.username == admin_username:
-        return user
-
-    # New RBAC path
+    # Bootstrap names seed the first local account, never grant privileges.
     try:
         from .services.rbac import require_admin
 

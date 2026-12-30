@@ -147,7 +147,7 @@ def test_new_deployments_require_generated_postgres_password():
     env_example = (root / "deploy/docker/env.example").read_text(encoding="utf-8")
     install_script = (root / "install.sh").read_text(encoding="utf-8")
 
-    assert "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env}" in compose
+    assert "FLEET_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env}" in compose
     assert "fleet:fleet@db" not in compose
     assert "POSTGRES_PASSWORD=change-me-postgres-password" in env_example
     assert 'set_env_value "$docker_env" "POSTGRES_PASSWORD" "$postgres_password"' in install_script

@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from passlib.context import CryptContext
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from ..config import settings
 from ..db import get_db
 from ..deps import CSRF_COOKIE, SESSION_COOKIE, get_current_session_from_request, get_current_user_from_request, require_admin_user, require_ui_user, sha256_hex
 from ..models import AppAuthSettings, AppSavedView, AppSession, AppUser, AppUserScope, Host, OIDCAuthEvent
+from ..services.auth_limits import limit_auth_attempt
 from ..services.ad_auth import authenticate_ad, encrypt_password
 from ..services.user_scopes import get_user_scope_selectors, selector_matches_labels, user_has_scope_limits
 from ..services.audit import log_event
@@ -102,7 +103,7 @@ def _set_auth_cookies(
         httponly=True,
         samesite="lax",
         secure=secure_flag,
-        expires=int(cookie_expires.timestamp()),
+        expires=cookie_expires.astimezone(timezone.utc),
         max_age=max_age,
         path="/",
     )
@@ -114,25 +115,25 @@ def _set_auth_cookies(
         httponly=False,
         samesite="lax",
         secure=secure_flag,
-        expires=int(cookie_expires.timestamp()),
+        expires=cookie_expires.astimezone(timezone.utc),
         max_age=max_age,
         path="/",
     )
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=512)
+    password: str = Field(max_length=4096)
 
 
 class RegisterRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=512)
+    password: str = Field(max_length=4096)
 
 
 class ResetPasswordRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=512)
+    password: str = Field(max_length=4096)
 
 
 class ADSettingsRequest(BaseModel):
@@ -200,7 +201,7 @@ def _session_response_for_user(user: AppUser, request: Request, db: Session, *, 
     db.commit()
 
     mfa_enabled = bool(getattr(user, "mfa_enabled", False))
-    has_pending_enroll = bool(getattr(user, "totp_secret_pending_enc", None))
+    has_pending_enroll = not mfa_enabled and bool(getattr(user, "totp_secret_pending_enc", None))
 
     body: dict = {"ok": True, "username": user.username}
     if require_mfa or has_pending_enroll:
@@ -220,30 +221,7 @@ def auth_login(payload: LoginRequest, request: Request, db: Session = Depends(ge
     if not username or not password:
         raise HTTPException(400, "username and password are required")
 
-    # Apply both focused-account and IP-wide limits. The IP-wide bucket prevents
-    # an attacker from bypassing the guard by rotating usernames.
-    from ..services.rate_limit import FixedWindowRateLimiter
-
-    account_limit = max(1, int(getattr(settings, "login_rate_limit_per_minute", 10) or 10))
-    ip_limit = max(1, int(getattr(settings, "login_ip_rate_limit_per_minute", 30) or 30))
-    app_state = request.app.state
-    account_limiter = getattr(app_state, "login_account_limiter", None)
-    ip_limiter = getattr(app_state, "login_ip_limiter", None)
-    if account_limiter is None or getattr(account_limiter, "limit", None) != account_limit:
-        account_limiter = FixedWindowRateLimiter(limit=account_limit, window_seconds=60)
-        app_state.login_account_limiter = account_limiter
-    if ip_limiter is None or getattr(ip_limiter, "limit", None) != ip_limit:
-        ip_limiter = FixedWindowRateLimiter(limit=ip_limit, window_seconds=60)
-        app_state.login_ip_limiter = ip_limiter
-
-    ip = (getattr(request.client, "host", None) or "unknown").strip()
-    ip_rl = ip_limiter.check(f"login-ip:{ip}")
-    rl = account_limiter.check(f"login-account:{ip}:{username.lower()}")
-    ip_limiter.cleanup()
-    account_limiter.cleanup()
-    if not ip_rl.allowed or not rl.allowed:
-        retry_after = max(ip_rl.retry_after_seconds, rl.retry_after_seconds)
-        raise HTTPException(429, f"Too many login attempts. Try again in {retry_after}s")
+    limit_auth_attempt(request, username)
 
     user = db.execute(
         select(AppUser).where(AppUser.username == username, AppUser.is_active == True)  # noqa: E712
@@ -265,6 +243,7 @@ def auth_ad_login(payload: LoginRequest, request: Request, db: Session = Depends
     if not username or not password:
         raise HTTPException(400, "username and password are required")
 
+    limit_auth_attempt(request, username)
     row = _get_auth_settings(db)
     if not bool(getattr(row, "ad_enabled", False)):
         raise HTTPException(404, "Active Directory login is disabled")
@@ -273,8 +252,8 @@ def auth_ad_login(payload: LoginRequest, request: Request, db: Session = Depends
         ad_user = authenticate_ad(row, username, password)
     except ValueError:
         raise HTTPException(401, "Invalid username or password")
-    except RuntimeError as e:
-        raise HTTPException(502, str(e))
+    except RuntimeError:
+        raise HTTPException(502, "Active Directory is temporarily unavailable") from None
 
     existing = db.execute(select(AppUser).where(AppUser.username == ad_user.username)).scalar_one_or_none()
     if existing and (getattr(existing, "auth_provider", "local") or "local") != "ad":
@@ -329,8 +308,8 @@ def _oidc_discovery() -> dict:
         resp = httpx.get(url, timeout=8.0)
         resp.raise_for_status()
         data = resp.json()
-    except Exception as e:
-        raise HTTPException(502, f"OIDC discovery failed: {e}")
+    except Exception:
+        raise HTTPException(502, "OIDC discovery failed") from None
     if not isinstance(data, dict) or not data.get("authorization_endpoint"):
         raise HTTPException(502, "OIDC discovery document is invalid")
     return data
@@ -360,11 +339,11 @@ def _oidc_validate_id_token(disc: dict, id_token: str, expected_nonce: str | Non
             issuer=issuer,
             options={"require": ["exp", "iat", "iss", "aud"]},
         )
-    except Exception as e:
-        raise HTTPException(401, f"OIDC id_token validation failed: {e}")
+    except Exception:
+        raise HTTPException(401, "OIDC id_token validation failed") from None
 
     nonce = str(claims.get("nonce") or "").strip()
-    if expected_nonce and nonce != expected_nonce:
+    if not expected_nonce or nonce != expected_nonce:
         raise HTTPException(401, "OIDC nonce mismatch")
 
     return claims if isinstance(claims, dict) else {}
@@ -599,7 +578,8 @@ def auth_oidc_callback(request: Request, code: str | None = None, state: str | N
         raise HTTPException(400, "missing authorization code")
 
     expected_state = request.cookies.get("fleet_oidc_state")
-    if not expected_state or not state or state != expected_state:
+    expected_nonce = request.cookies.get("fleet_oidc_nonce")
+    if not expected_state or not state or state != expected_state or not expected_nonce:
         _log_oidc_event(
             db,
             correlation_id=correlation_id,
@@ -674,10 +654,10 @@ def auth_oidc_callback(request: Request, code: str | None = None, state: str | N
             stage="token_exchange",
             status="error",
             error_code="token_exchange_failed",
-            error_message=str(e),
+            error_message=type(e).__name__,
             commit=True,
         )
-        raise HTTPException(502, f"OIDC token exchange failed: {e}")
+        raise HTTPException(502, "OIDC token exchange failed") from None
 
     access_token = str((token_data or {}).get("access_token") or "").strip()
     id_token = str((token_data or {}).get("id_token") or "").strip()
@@ -706,7 +686,6 @@ def auth_oidc_callback(request: Request, code: str | None = None, state: str | N
         )
         raise HTTPException(502, "OIDC token response missing id_token")
 
-    expected_nonce = request.cookies.get("fleet_oidc_nonce")
     try:
         id_claims = _oidc_validate_id_token(disc, id_token, expected_nonce)
         _log_oidc_event(
@@ -724,7 +703,7 @@ def auth_oidc_callback(request: Request, code: str | None = None, state: str | N
             stage="id_token_validate",
             status="error",
             error_code="id_token_invalid",
-            error_message=str(e),
+            error_message=type(e).__name__,
             commit=True,
         )
         raise
@@ -752,10 +731,10 @@ def auth_oidc_callback(request: Request, code: str | None = None, state: str | N
             stage="userinfo",
             status="error",
             error_code="userinfo_failed",
-            error_message=str(e),
+            error_message=type(e).__name__,
             commit=True,
         )
-        raise HTTPException(502, f"OIDC userinfo fetch failed: {e}")
+        raise HTTPException(502, "OIDC userinfo fetch failed") from None
 
     if not isinstance(claims, dict):
         _log_oidc_event(
@@ -1055,6 +1034,13 @@ def auth_admin_save_ad_settings(
     return {"ok": True, "enabled": row.ad_enabled, "bind_password_set": bool(row.ad_bind_password_enc)}
 
 
+def _check_account_rank(actor: AppUser, target: AppUser) -> None:
+    bootstrap = (settings.bootstrap_username or "admin").strip()
+    if (target.role or "").lower() == "admin" or target.username == bootstrap:
+        if not permissions_for(actor)["can_manage_users"]:
+            raise HTTPException(403, "Admin privileges required to manage an administrator")
+
+
 @router.post("/users/{username}/delete")
 def delete_user(username: str, request: Request, db: Session = Depends(get_db), user: AppUser = Depends(require_ui_user)):
     """Deactivate an app user.
@@ -1083,6 +1069,8 @@ def delete_user(username: str, request: Request, db: Session = Depends(get_db), 
     target = db.execute(select(AppUser).where(AppUser.username == uname)).scalar_one_or_none()
     if not target:
         raise HTTPException(404, "user not found")
+
+    _check_account_rank(user, target)
 
     # Guardrail: never allow deactivating the last active admin.
     role_norm = (getattr(target, "role", "operator") or "operator").lower()
@@ -1121,6 +1109,7 @@ def activate_user(username: str, request: Request, db: Session = Depends(get_db)
     if not target:
         raise HTTPException(404, "user not found")
 
+    _check_account_rank(user, target)
     with transaction(db):
         target.is_active = True
         log_event(db, action="user.activate", actor=user, request=request, target_type="app_user", target_name=uname)
@@ -1155,7 +1144,7 @@ def auth_register(payload: RegisterRequest, request: Request, db: Session = Depe
 
 @router.post("/reset-password")
 def auth_reset_password(payload: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
-    require_admin_user(request, db)
+    admin = require_admin_user(request, db)
     username = (payload.username or "").strip()
     password = payload.password or ""
     if not username or not password:
@@ -1170,11 +1159,22 @@ def auth_reset_password(payload: ResetPasswordRequest, request: Request, db: Ses
         raise HTTPException(400, "Password reset is only available for local users")
 
     user.password_hash = pwd_context.hash(password)
-    # Audit
-    admin = require_ui_user(request, db)
-    log_event(db, action="user.reset_password", actor=admin, request=request, target_type="app_user", target_name=username)
+    # The previous password may already have been used on another device.
+    revoked = db.execute(delete(AppSession).where(AppSession.user_id == user.id)).rowcount or 0
+    log_event(db, action="user.reset_password", actor=admin, request=request, target_type="app_user",
+              target_name=username, meta={"sessions_revoked": revoked})
+    own_account = admin.id == user.id
     db.commit()
-    return {"ok": True, "username": username}
+    resp = JSONResponse({"ok": True, "username": username, "login_required": own_account})
+    if own_account:
+        _clear_auth_cookies(resp, request)
+    return resp
+
+
+def _clear_auth_cookies(resp: Response, request: Request) -> None:
+    secure = _cookie_secure_for(request)
+    resp.delete_cookie(SESSION_COOKIE, path="/", secure=secure, httponly=True)
+    resp.delete_cookie(CSRF_COOKIE, path="/", secure=secure)
 
 
 @router.post("/logout")
@@ -1192,8 +1192,7 @@ def auth_logout(request: Request, db: Session = Depends(get_db)):
             log_event(db, action="auth.logout", actor=u, request=request)
         db.commit()
     resp = JSONResponse({"ok": True})
-    resp.delete_cookie(SESSION_COOKIE, path="/")
-    resp.delete_cookie(CSRF_COOKIE, path="/")
+    _clear_auth_cookies(resp, request)
     return resp
 
 
@@ -1653,7 +1652,7 @@ def auth_me(request: Request, db: Session = Depends(get_db), user: AppUser = Dep
     role = (perms.get("role") or "operator").lower()
     require_mfa = bool(getattr(settings, "mfa_require_for_privileged", True)) and role in ("admin", "operator")
     mfa_enabled = bool(getattr(user, "mfa_enabled", False))
-    has_pending_enroll = bool(getattr(user, "totp_secret_pending_enc", None))
+    has_pending_enroll = not mfa_enabled and bool(getattr(user, "totp_secret_pending_enc", None))
 
     sess_res = get_current_session_from_request(request, db)
     mfa_verified = False
@@ -1689,6 +1688,7 @@ def auth_me(request: Request, db: Session = Depends(get_db), user: AppUser = Dep
             resp,
             token=token,
             session_expires=sess.expires_at,
+            request=request,
             csrf=(request.cookies.get(CSRF_COOKIE) or None),
         )
     elif not request.cookies.get(CSRF_COOKIE):
