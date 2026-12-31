@@ -7,6 +7,7 @@ import time
 
 import uvicorn
 from cryptography.fernet import Fernet
+from fastapi import FastAPI
 from ldap3 import MOCK_SYNC, Connection
 from ldap3.core.results import RESULT_BUSY
 
@@ -86,11 +87,15 @@ def run(scenario, ldap_port):
         return conn
 
     ad_auth.Connection = connect
-    app = create_app()
+    # A failed login has no session. Keep the fixture's observation endpoint
+    # outside the production auth router, only in this disposable process.
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/auth/__selenium_ad_binds")
     def get_binds():
         return binds
+
+    app.mount("/", create_app())
 
     # The fixture has set up the schema. Portal background jobs have no role here.
     uvicorn.run(app, host="0.0.0.0", port=8000, lifespan="off")

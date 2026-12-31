@@ -285,3 +285,20 @@ def test_oidc_callback_rejects_local_username_collision(monkeypatch):
         conflict = client.get(f"/auth/oidc/callback?code=ok&state={state}")
         assert conflict.status_code == 409
         assert "conflicts" in conflict.text.lower()
+
+
+def test_oidc_callback_requires_nonce_before_provider_exchange(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    _base_env(monkeypatch)
+    _reload_app_modules()
+    app = importlib.import_module("app.app_factory").create_app()
+    auth = importlib.import_module("app.routers.auth")
+    monkeypatch.setattr(auth, "_oidc_discovery", lambda: {"authorization_endpoint": "https://issuer.example/sign-in"})
+    with TestClient(app) as client:
+        assert client.get("/auth/oidc/login", follow_redirects=False).status_code == 302
+        state = client.cookies["fleet_oidc_state"]
+        client.cookies.delete("fleet_oidc_nonce")
+        result = client.get("/auth/oidc/callback", params={"state": state, "code": "fixture"})
+        assert result.status_code == 400
+        assert "fleet_session" not in client.cookies

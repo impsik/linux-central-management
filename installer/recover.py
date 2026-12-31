@@ -89,7 +89,6 @@ def restore(name, database, restore_db, temp):
     if m["project"] != project:
         raise ValueError("Wrong Compose project")
     db = ["docker", "exec", database]
-    query = [*db, "psql", "-XAt", "-U", "fleet", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c"]
     schema = output(*db, "psql", "-XAt", "-U", "fleet", "-d", "fleet", "-c",
                     "SELECT version_num FROM alembic_version")
     if not restore_db and schema != m["schema"]:
@@ -113,7 +112,14 @@ def restore(name, database, restore_db, temp):
     if restore_db:
         dump = work / "database.dump"
         verify(dump, m["schema"], m["db_image"])
-        run(*db, "createdb", "-U", "fleet", "-T", "template0", staged)
+        # Only the local maintenance account can create and rename databases.
+        # Older installations used fleet itself as the bootstrap superuser.
+        admin = output(*db, "psql", "-XAt", "-U", "fleet", "-d", "fleet", "-v", "ON_ERROR_STOP=1",
+                       "-c", "SELECT rolname FROM pg_roles WHERE oid = 10 AND rolsuper")
+        if admin not in ("postgres", "fleet"):
+            raise ValueError("Unexpected bundled PostgreSQL administrator")
+        query = [*db, "psql", "-XAt", "-U", admin, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c"]
+        run(*db, "createdb", "-U", admin, "-O", "fleet", "-T", "template0", staged)
         with dump.open("rb") as src:
             run("docker", "exec", "-i", database, "pg_restore", "--exit-on-error", "--single-transaction",
                 "-U", "fleet", "-d", staged, stdin=src)

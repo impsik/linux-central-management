@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [2.9.4] - Unreleased
+
+- Enforce account roles and MFA across management endpoints and Console. Limit password and MFA attempts and revoke sessions on local password reset.
+- Apply host visibility and approval checks to patch campaigns. Protect exported spreadsheet cells and restrict public assets.
+- Limit sensitive data in logs, validation errors and browser caches. Restrict default Console connections to the portal origin.
+- Use a non-superuser database owner on new PostgreSQL volumes. Test staged restore and warn about privileged legacy accounts during upgrades.
+- Review [the migration guidance](docs/security-baseline.md#bundled-postgresql-roles) before switching an existing database.
+
 ## [2.9.3] - Unreleased
 
 - Report APT, DNF and DNF5 automatic installers and warn about overlapping patch policies.

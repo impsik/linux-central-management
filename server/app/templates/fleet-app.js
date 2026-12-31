@@ -593,8 +593,10 @@
       let filename;
       if (kind === 'csv') {
         const esc = (v) => {
-          const s = String(v == null ? '' : v);
-          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+          let s = String(v ?? '');
+          // CSV quotes alone do not keep spreadsheet applications from evaluating text.
+          if (typeof v !== 'number' && /^[\s\x00-\x1f]*[=+\-@＝＋－＠\t\r\n]/u.test(s)) s = "'" + s;
+          return /[",;\t\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
         };
         const headers = ['time','job_id','job_type','status','exit_code','started_at','finished_at','created_by'];
         const rows = [headers.join(',')].concat(items.map((it) => headers.map((h) => esc(it?.[h] ?? '')).join(',')));

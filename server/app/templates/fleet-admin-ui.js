@@ -138,7 +138,9 @@
           const created = formatShortTime(u.created_at || '');
           const uname = String(u.username || '');
           const bootstrap = String(adminUsername || 'admin');
-          const canToggleActive = !!(currentPermissions && currentPermissions.can_delete_app_users) && uname && uname !== bootstrap && uname !== currentUsername;
+          const canToggleActive = !!(currentPermissions && currentPermissions.can_delete_app_users)
+            && (role.toLowerCase() !== 'admin' || currentPermissions.can_manage_users)
+            && uname && uname !== bootstrap && uname !== currentUsername;
           const canResetMfa = !!(currentPermissions && currentPermissions.can_manage_users) && uname && uname !== currentUsername;
           const isActive = (u.active !== false);
 

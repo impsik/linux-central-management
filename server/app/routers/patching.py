@@ -10,6 +10,7 @@ from ..db import get_db
 from ..deps import require_ui_user
 from ..models import HighRiskActionRequest, Host, HostPackageUpdate, PatchCampaign, PatchCampaignHost, CVEDefinition
 from ..services.audit import log_event
+from ..services.baseline import visible_hosts
 from ..services.db_utils import transaction
 from ..services.high_risk_approval import is_approval_required
 from ..services.maintenance import assert_action_allowed_now
@@ -20,15 +21,44 @@ from ..services.patching import (
     get_rollout_summary,
     set_rollout_meta,
 )
+from ..services.rbac import is_admin, permissions_for
 from ..services.targets import resolve_agent_ids
+from ..services.user_scopes import filter_agent_ids_for_user
 
 router = APIRouter(prefix="/patching", tags=["patching"])
+
+
+def _campaign_writer(user=Depends(require_ui_user)):
+    if not permissions_for(user).get("can_manage_packages"):
+        raise HTTPException(403, "Insufficient permissions to manage patch campaigns")
+    return user
+
+
+def _visible_campaign(db: Session, user, campaign_id: str) -> PatchCampaign:
+    campaign = db.scalar(select(PatchCampaign).where(PatchCampaign.campaign_key == campaign_id))
+    if campaign is None:
+        raise HTTPException(404, "unknown campaign")
+    if not is_admin(user):
+        # A rollout is one operation across all rings. Partial visibility must
+        # neither expose the other hosts nor allow controlling their jobs.
+        members = set(db.scalars(select(PatchCampaignHost.agent_id).where(
+            PatchCampaignHost.campaign_id == campaign.id
+        )))
+        if not members:
+            raise HTTPException(404, "unknown campaign")
+        # Legacy selectors and ring metadata can also refer to other agents.
+        for group in [campaign.selector, *(campaign.rings or [])]:
+            members.update((group or {}).get("agent_ids") or [])
+        if members != set(filter_agent_ids_for_user(db, user, list(members))):
+            raise HTTPException(404, "unknown campaign")
+    return campaign
 
 
 @router.get("/dashboard")
 def patching_dashboard(
     labels: str | None = None,
     db: Session = Depends(get_db),
+    user=Depends(require_ui_user),
 ):
     """High-level patching posture.
 
@@ -47,40 +77,19 @@ def patching_dashboard(
             k, v = part.split("=", 1)
             label_filter[k.strip()] = v.strip()
 
-    host_q = select(func.count()).select_from(Host)
-    if label_filter:
-        # naive JSON contains filter (Postgres supports @> nicely; keep generic via python-side filter fallback)
-        # We implement Postgres path; for sqlite dev this will likely be ignored.
-        try:
-            host_q = host_q.where(Host.labels.contains(label_filter))  # type: ignore[attr-defined]
-        except Exception:
-            pass
-
-    hosts_total = int(db.execute(host_q).scalar_one() or 0)
-
-    updates_q = select(func.count()).select_from(HostPackageUpdate).where(HostPackageUpdate.update_available == True)  # noqa: E712
-    if label_filter:
-        updates_q = updates_q.join(Host, Host.id == HostPackageUpdate.host_id)
-        try:
-            updates_q = updates_q.where(Host.labels.contains(label_filter))  # type: ignore[attr-defined]
-        except Exception:
-            pass
-
-    updates_total = int(db.execute(updates_q).scalar_one() or 0)
-
-    hosts_with_updates_q = (
-        select(func.count(func.distinct(HostPackageUpdate.host_id)))
-        .select_from(HostPackageUpdate)
-        .where(HostPackageUpdate.update_available == True)  # noqa: E712
-    )
-    if label_filter:
-        hosts_with_updates_q = hosts_with_updates_q.join(Host, Host.id == HostPackageUpdate.host_id)
-        try:
-            hosts_with_updates_q = hosts_with_updates_q.where(Host.labels.contains(label_filter))  # type: ignore[attr-defined]
-        except Exception:
-            pass
-
-    hosts_with_updates = int(db.execute(hosts_with_updates_q).scalar_one() or 0)
+    updates_q = select(
+        func.count(), func.count(func.distinct(HostPackageUpdate.host_id))
+    ).where(HostPackageUpdate.update_available.is_(True))
+    if is_admin(user) and not label_filter:
+        hosts_total = db.scalar(select(func.count()).select_from(Host))
+    else:
+        host_ids = [
+            h.id for h in visible_hosts(db, user)
+            if all((h.labels or {}).get(k) == v for k, v in label_filter.items())
+        ]
+        hosts_total = len(host_ids)
+        updates_q = updates_q.where(HostPackageUpdate.host_id.in_(host_ids))
+    updates_total, hosts_with_updates = db.execute(updates_q).one()
 
     return {
         "ts": datetime.now(timezone.utc).isoformat(),
@@ -97,7 +106,7 @@ def create_security_updates_campaign(
     payload: dict,
     request: Request,
     db: Session = Depends(get_db),
-    user=Depends(require_ui_user),
+    user=Depends(_campaign_writer),
 ):
     """Create a patch campaign.
 
@@ -150,6 +159,17 @@ def create_security_updates_campaign(
     scoped_targets = resolve_agent_ids(db, agent_ids, labels, user=user)
     if not scoped_targets:
         raise HTTPException(400, "No targets resolved within your scope")
+
+    if rings is not None:
+        allowed = set(scoped_targets)
+        if not isinstance(rings, list) or any(
+            not isinstance(ring, dict)
+            or not isinstance(ring.get("agent_ids"), list)
+            or not ring["agent_ids"]
+            or any(not isinstance(aid, str) or aid not in allowed for aid in ring["agent_ids"])
+            for ring in rings
+        ):
+            raise HTTPException(400, "Each ring must contain selected hosts within your scope")
 
     if is_approval_required("security-campaign"):
         with transaction(db):
@@ -230,14 +250,14 @@ def preview_security_updates_campaign_wave_plan(
     except ValueError as e:
         raise HTTPException(400, str(e))
 
+    if agent_ids:
+        plan["selector"]["agent_ids"] = plan["resolved_agent_ids"]
     return plan
 
 
 @router.get("/campaigns/{campaign_id}")
-def get_campaign(campaign_id: str, db: Session = Depends(get_db)):
-    c = db.execute(select(PatchCampaign).where(PatchCampaign.campaign_key == campaign_id)).scalar_one_or_none()
-    if not c:
-        raise HTTPException(404, "unknown campaign")
+def get_campaign(campaign_id: str, db: Session = Depends(get_db), user=Depends(require_ui_user)):
+    c = _visible_campaign(db, user, campaign_id)
 
     hosts = (
         db.execute(
@@ -282,18 +302,14 @@ def get_campaign(campaign_id: str, db: Session = Depends(get_db)):
     }
 
 @router.get("/campaigns/{campaign_id}/rollout")
-def get_campaign_rollout(campaign_id: str, db: Session = Depends(get_db), _=Depends(require_ui_user)):
-    c = db.execute(select(PatchCampaign).where(PatchCampaign.campaign_key == campaign_id)).scalar_one_or_none()
-    if not c:
-        raise HTTPException(404, "unknown campaign")
+def get_campaign_rollout(campaign_id: str, db: Session = Depends(get_db), user=Depends(require_ui_user)):
+    c = _visible_campaign(db, user, campaign_id)
     return get_rollout_summary(db, c)
 
 
 @router.post("/campaigns/{campaign_id}/pause")
-def pause_campaign_rollout(campaign_id: str, request: Request, db: Session = Depends(get_db), user=Depends(require_ui_user)):
-    c = db.execute(select(PatchCampaign).where(PatchCampaign.campaign_key == campaign_id)).scalar_one_or_none()
-    if not c:
-        raise HTTPException(404, "unknown campaign")
+def pause_campaign_rollout(campaign_id: str, request: Request, db: Session = Depends(get_db), user=Depends(_campaign_writer)):
+    c = _visible_campaign(db, user, campaign_id)
     if c.status not in ("scheduled", "running"):
         raise HTTPException(409, f"campaign not active (status={c.status})")
 
@@ -320,10 +336,8 @@ def pause_campaign_rollout(campaign_id: str, request: Request, db: Session = Dep
 
 
 @router.post("/campaigns/{campaign_id}/resume")
-def resume_campaign_rollout(campaign_id: str, request: Request, db: Session = Depends(get_db), user=Depends(require_ui_user)):
-    c = db.execute(select(PatchCampaign).where(PatchCampaign.campaign_key == campaign_id)).scalar_one_or_none()
-    if not c:
-        raise HTTPException(404, "unknown campaign")
+def resume_campaign_rollout(campaign_id: str, request: Request, db: Session = Depends(get_db), user=Depends(_campaign_writer)):
+    c = _visible_campaign(db, user, campaign_id)
     if c.status not in ("scheduled", "running"):
         raise HTTPException(409, f"campaign not active (status={c.status})")
 
@@ -350,10 +364,8 @@ def resume_campaign_rollout(campaign_id: str, request: Request, db: Session = De
 
 
 @router.post("/campaigns/{campaign_id}/approve-next")
-def approve_next_wave(campaign_id: str, request: Request, db: Session = Depends(get_db), user=Depends(require_ui_user)):
-    c = db.execute(select(PatchCampaign).where(PatchCampaign.campaign_key == campaign_id)).scalar_one_or_none()
-    if not c:
-        raise HTTPException(404, "unknown campaign")
+def approve_next_wave(campaign_id: str, request: Request, db: Session = Depends(get_db), user=Depends(_campaign_writer)):
+    c = _visible_campaign(db, user, campaign_id)
 
     meta = get_rollout_meta(c)
     if not bool(meta.get("progressive")):

@@ -174,7 +174,7 @@ main() {
       acquire_lock
       sudo_cmd systemctl start docker
       (cd "$APP_DIR/deploy/docker" && docker_compose up -d db &&
-        docker_compose exec -T db sh -c 'for i in $(seq 1 60); do pg_isready -U fleet -d fleet && exit 0; sleep 1; done; exit 1')
+        docker_compose exec -T db sh -c 'for i in $(seq 1 60); do pg_isready -h 127.0.0.1 -U fleet -d fleet && exit 0; sleep 1; done; exit 1')
       ;;
   esac
   if [ "$backup_only" = true ]; then

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
@@ -558,28 +559,28 @@ def hosts_updates_xlsx(
 
     ws.append(["Host", "Agent ID", "IP Address", "OS", "Kernel", "Security Updates", "All Updates", "Online", "Last Seen"])
 
-    for r in rows:
-      last_seen = r.get("last_seen")
-      # openpyxl/Excel does not support timezone-aware datetimes reliably.
-      # Normalize to readable UTC-ish string for portability.
-      if isinstance(last_seen, datetime):
-          last_seen = last_seen.isoformat()
-      elif last_seen is None:
-          last_seen = ""
-      else:
-          last_seen = str(last_seen)
-
-      ws.append([
-          r.get("hostname") or r.get("agent_id") or "",
-          r.get("agent_id") or "",
-          r.get("ip_address") or "",
-          ((r.get("os_id") or "") + " " + (r.get("os_version") or "")).strip(),
-          r.get("kernel") or "",
-          int(r.get("security_updates") or 0),
-          int(r.get("updates") or 0),
-          "online" if r.get("is_online") else "offline",
-          last_seen,
-      ])
+    for row_index, r in enumerate(rows, start=2):
+        last_seen = r.get("last_seen")
+        # Excel does not support timezone-aware datetime cells.
+        values = (
+            r.get("hostname") or r.get("agent_id") or "",
+            r.get("agent_id") or "",
+            r.get("ip_address") or "",
+            ((r.get("os_id") or "") + " " + (r.get("os_version") or "")).strip(),
+            r.get("kernel") or "",
+            int(r.get("security_updates") or 0),
+            int(r.get("updates") or 0),
+            "online" if r.get("is_online") else "offline",
+            last_seen.isoformat() if isinstance(last_seen, datetime) else str(last_seen or ""),
+        )
+        for column, value in enumerate(values, start=1):
+            cell = ws.cell(row=row_index, column=column)
+            if isinstance(value, str):
+                # Remove XML-invalid characters and override openpyxl's formula/error inference.
+                cell.value = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", value)
+                cell.data_type = "s"
+            else:
+                cell.value = value
 
     # Simple width tuning for readability in Excel.
     widths = {"A": 28, "B": 28, "C": 18, "D": 24, "E": 22, "F": 16, "G": 14, "H": 10, "I": 28}

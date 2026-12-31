@@ -93,6 +93,9 @@ function initAdminPanel() {
             setResetStatus(`Password updated for ${resetUser}.`, 'success');
             showToast(`Password updated for ${resetUser}.`, 'success');
             resetPasswordInput.value = '';
+            if (data.login_required) {
+              window.location.replace('/login');
+            }
           } catch (e) {
             const msg = e.message || String(e);
             setResetStatus(msg, 'error');

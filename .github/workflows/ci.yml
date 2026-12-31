@@ -111,6 +111,8 @@ jobs:
           DB_AUTO_CREATE_TABLES: "false"
           DB_REQUIRE_MIGRATIONS_UP_TO_DATE: "false"
         run: pytest server/tests -q
+      - name: Verify bundled PostgreSQL permissions and restore
+        run: bash scripts/test-bundled-postgres.sh
       - name: Migrate isolated PostgreSQL test database
         working-directory: server
         env:

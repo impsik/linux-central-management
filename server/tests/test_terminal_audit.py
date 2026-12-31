@@ -124,6 +124,10 @@ def test_terminal_policy_denial_is_audited(monkeypatch):
     with TestClient(app) as client:
         token = _create_session("operator2", "operator", labels={"terminal_access": "admin"})
         client.cookies.set("fleet_session", token)
+        # A renamed bootstrap setting must not elevate an existing operator.
+        settings = importlib.import_module("app.config").settings
+        monkeypatch.setattr(settings, "bootstrap_username", "operator2")
+        assert client.get("/auth/admin/users").status_code == 403
         try:
             with client.websocket_connect("/ws/terminal/srv-terminal") as ws:
                 ws.receive_text()

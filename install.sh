@@ -671,7 +671,7 @@ sync_postgres_password() {
   info "Synchronizing bundled Postgres role password"
   i=0
   while [ "$i" -lt 60 ]; do
-    if docker_compose exec -T db pg_isready -U fleet -d fleet >/dev/null 2>&1; then
+    if docker_compose exec -T db pg_isready -h 127.0.0.1 -U fleet -d fleet >/dev/null 2>&1; then
       break
     fi
     i=$((i + 1))
@@ -825,6 +825,9 @@ EOF
   server_names="$server_host"
   if [ "$server_host" != "$server_ip" ]; then server_names="$server_names $server_ip"; fi
   cat > "$work_dir/nginx-fleet" <<EOF
+# Do not log OIDC codes, state, search strings or Referer query data.
+log_format fleet_portal '\$remote_addr [\$time_local] "\$request_method \$uri \$server_protocol" \$status \$body_bytes_sent';
+
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
     '' close;
@@ -834,13 +837,17 @@ server {
     listen 80 default_server;
     listen [::]:80 default_server;
     server_name $server_names _;
-    return 301 https://\$host\$request_uri;
+    server_tokens off;
+    access_log /var/log/nginx/access.log fleet_portal;
+    return 301 https://$server_host\$request_uri;
 }
 
 server {
     listen 443 ssl default_server;
     listen [::]:443 ssl default_server;
     server_name $server_names _;
+    server_tokens off;
+    access_log /var/log/nginx/access.log fleet_portal;
 
     ssl_certificate $pki_dir/fleet-server.crt;
     ssl_certificate_key $pki_dir/fleet-server.key;
@@ -855,7 +862,8 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Host \$host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection \$connection_upgrade;
@@ -1275,6 +1283,8 @@ with SessionLocal() as db:
         sys.exit("Incomplete database migration")
     active, total = db.execute(text("SELECT count(*) FILTER (WHERE last_seen > now() - make_interval(secs => 120)), count(*) FROM hosts")).one()
     print(f"Running version {APP_VERSION}, schema {revision}, recent heartbeats {active}/{total}")
+    if db.execute(text("SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = current_user")).scalar():
+        print("WARNING: Portal database account has cluster-wide privileges. See docs/security-baseline.md before migrating.")
     if active < total:
         print("Review offline hosts in Host Inventory.")
 ' "$release"
@@ -1794,7 +1804,7 @@ main() {
       acquire_lock
       sudo_cmd systemctl start docker
       (cd "$APP_DIR/deploy/docker" && docker_compose up -d db &&
-        docker_compose exec -T db sh -c 'for i in $(seq 1 60); do pg_isready -U fleet -d fleet && exit 0; sleep 1; done; exit 1')
+        docker_compose exec -T db sh -c 'for i in $(seq 1 60); do pg_isready -h 127.0.0.1 -U fleet -d fleet && exit 0; sleep 1; done; exit 1')
       ;;
   esac
   if [ "$backup_only" = true ]; then
